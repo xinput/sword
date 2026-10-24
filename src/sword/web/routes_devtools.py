@@ -50,7 +50,8 @@ def _dashboard_ctx(st: AppState, device: Device) -> dict:
 def device_dashboard(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device(st, name)
-    return render(request, "device_dashboard.html", device=device, **_dashboard_ctx(st, device))
+    # the page itself never waits for the device: the partial loads on `load`
+    return render(request, "device_dashboard.html", device=device)
 
 
 @router.get("/devices/{name}/dashboard/live")

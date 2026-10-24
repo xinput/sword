@@ -72,8 +72,15 @@ class Dashboard:
 
 def parse_df(text: str) -> list[Mount]:
     mounts = []
+    pending: list[str] = []
     for line in text.splitlines():
         parts = line.split()
+        # toybox wraps a long filesystem name onto its own line: join it with the numbers on the next line
+        if len(parts) == 1:
+            pending = parts
+            continue
+        parts = pending + parts if len(parts) == 5 else parts
+        pending = []
         # header and error lines have no numeric size columns
         if len(parts) < 6 or not (parts[1].isdigit() and parts[2].isdigit() and parts[3].isdigit()):
             log.debug("skipped df line %r", line)
@@ -137,11 +144,19 @@ def parse_ip(text: str) -> list[Net]:
 
 
 def parse_wifi(text: str) -> Wifi | None:
-    """The connected network from the `mWifiInfo` line; None when Wi-Fi is off or disconnected (Ethernet)."""
-    m = re.search(r'mWifiInfo SSID: (?:"(.*?)"|(\S+?)),.*?Supplicant state: COMPLETED.*?RSSI: (-?\d+)', text)
-    if m is None or m.group(1) is None:
+    """The connected network from the `mWifiInfo` line; None when Wi-Fi is off or disconnected (Ethernet).
+
+    Android 8/9 print the SSID with or without quotes; the text up to `, BSSID:` is the SSID, so commas survive.
+    """
+    m = re.search(r"mWifiInfo SSID: (.*?), BSSID: .*?Supplicant state: COMPLETED.*?RSSI: (-?\d+)", text)
+    if m is None:
         return None
-    return Wifi(m.group(1), int(m.group(3)))
+    ssid = m.group(1)
+    if len(ssid) >= 2 and ssid.startswith('"') and ssid.endswith('"'):
+        ssid = ssid[1:-1]
+    if ssid in ("", "<unknown ssid>", "0x"):
+        return None
+    return Wifi(ssid, int(m.group(2)))
 
 
 def parse_power(text: str) -> str | None:
@@ -151,7 +166,8 @@ def parse_power(text: str) -> str | None:
 
 def read_dashboard(adb: Any, device: Device, config: Config | None) -> Dashboard:
     """One shell call for all sections; raises DeviceOffline when the device cannot be reached."""
-    sections = run_sections(adb, open_device(adb, device), SECTIONS)
+    # dumpsys output is big and slow on a busy device: allow twice the default for the one call
+    sections = run_sections(adb, open_device(adb, device), SECTIONS, timeout=20)
     total, avail = parse_meminfo(sections["meminfo"])
     return Dashboard(
         mounts=parse_df(sections["df"]),

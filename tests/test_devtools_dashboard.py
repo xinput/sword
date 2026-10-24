@@ -28,9 +28,11 @@ class DeviceAdb(FakeAdb):
     def __init__(self, model: str | None):
         super().__init__()
         self.model = model
+        self.timeouts: list = []
 
     def shell(self, serial, *args, timeout=None):
         self.calls.append(("shell", serial, " ".join(args)))
+        self.timeouts.append(timeout)
         mark = re.search(r"echo (@@SWORD\w+?@@)\w+@@", args[0]).group(1)
         return self._ok(raw(self.model).replace("@@SWORDfixture@@", mark))
 
@@ -45,21 +47,32 @@ def test_thermal_loop_command_verbatim():
 
 
 def test_parse_df():
-    assert d.parse_df(sections("darcy")["df"])[0] == d.Mount("/data", 4521300, 7356568, 11890252)
-    mounts = d.parse_df(sections("mdarcy")["df"])
-    assert [m.mount for m in mounts] == ["/data", "/storage/emulated"]
+    assert d.parse_df(sections("darcy")["df"]) == [
+        d.Mount("/data", 4521300, 7356568, 11890252),
+        d.Mount("/storage/emulated", 4521300, 7356568, 11890252),
+    ]
+    assert d.parse_df(sections("mdarcy")["df"]) == [
+        d.Mount("/data", 2310644, 3510740, 5821384),
+        d.Mount("/storage/emulated", 2310644, 3510740, 5821384),
+    ]
 
 
-@pytest.mark.parametrize("model", MODELS)
-def test_thermal_skips_negative_and_unreadable(model):
-    zones = d.parse_thermal(sections(model)["thermal"])
-    assert d.Thermal("CPU-therm", 52.0) in zones or d.Thermal("CPU-therm", 44.5) in zones
-    names = [z.zone_type for z in zones]
-    assert "AO-therm" not in names  # negative
-    assert "Tboard_tegra" not in names  # temp read failed
-    assert all(z.celsius >= 0 for z in zones)
-    if model == "darcy":
-        assert names == ["CPU-therm", "GPU-therm", "Tdiode_tegra", "PLL-therm"]
+def test_parse_df_joins_wrapped_filesystem_line():
+    text = "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/platform/soc/very-long-name\n  100 40 60 40% /data\n"
+    assert d.parse_df(text) == [d.Mount("/data", 40, 60, 100)]
+
+
+def test_thermal_skips_negative_and_unreadable():
+    assert d.parse_thermal(sections("darcy")["thermal"]) == [
+        d.Thermal("CPU-therm", 52.0),
+        d.Thermal("GPU-therm", 49.5),
+        d.Thermal("Tdiode_tegra", 47.25),
+        d.Thermal("PLL-therm", 50.0),
+    ]  # AO-therm is negative, Tboard_tegra's read failed
+    assert d.parse_thermal(sections("mdarcy")["thermal"]) == [
+        d.Thermal("CPU-therm", 44.5),
+        d.Thermal("GPU-therm", 43.0),
+    ]
 
 
 def test_thermal_missing_temp_line_does_not_shift_pairs():
@@ -112,6 +125,13 @@ def test_parse_wifi_connected():
     assert d.parse_wifi(sections("mdarcy")["wifi"]) == d.Wifi("HomeNet", -55)
 
 
+def test_parse_wifi_unquoted_and_comma_ssid():
+    line = sections("mdarcy")["wifi"]
+    assert d.parse_wifi(line.replace('"HomeNet"', "HomeNet")) == d.Wifi("HomeNet", -55)
+    assert d.parse_wifi(line.replace('"HomeNet"', '"Home, Net"')) == d.Wifi("Home, Net", -55)
+    assert d.parse_wifi(line.replace('"HomeNet"', "Home, Net")) == d.Wifi("Home, Net", -55)
+
+
 def test_wifi_hidden_on_ethernet():
     assert d.parse_wifi(sections("darcy")["wifi"]) is None
 
@@ -145,15 +165,23 @@ def _device(client) -> str:
 def test_dashboard_page_renders(make_client):
     client = make_client()
     client.app.state.sword.manager.adb = adb = DeviceAdb("mdarcy")
-    name = _device(client)
-    r = client.get(f"/devices/{name}/dashboard")
+    r = client.get(f"/devices/{_device(client)}/dashboard")
     assert r.status_code == 200
+    assert 'hx-get="/devices/' in r.text and 'hx-trigger="load, every 10s"' in r.text
+    assert 'aria-current="page"' in r.text
+    assert adb.calls == []  # the page never waits for the device
+
+
+def test_dashboard_live_partial_renders(make_client):
+    client = make_client()
+    client.app.state.sword.manager.adb = adb = DeviceAdb("mdarcy")
+    r = client.get(f"/devices/{_device(client)}/dashboard/live")
     for text in ("HomeNet", "-55 dBm", "wlan0", "192.0.2.58", "Asleep", "1d 2h 3m", "CPU-therm", "44.5 °C", "/data"):
         assert text in r.text, text
-    assert 'hx-get="/devices/' in r.text and 'hx-trigger="every 10s"' in r.text
-    assert 'aria-current="page"' in r.text
+    assert 'hx-trigger="every 10s"' in r.text
     assert "AO-therm" not in r.text
     assert len([c for c in adb.calls if c[0] == "shell"]) == 1
+    assert adb.timeouts == [20]
 
 
 def test_dashboard_unknown_device_404(make_client):
@@ -171,13 +199,11 @@ def test_dashboard_offline_banner(make_client):
     with sw.sessions() as s:
         s.add(Snapshot(device=name, taken_at=datetime.now(UTC) - timedelta(hours=2)))
         s.commit()
-    r = client.get(f"/devices/{name}/dashboard")
-    assert r.status_code == 200
-    assert "banner" in r.text and "offline" in r.text
-    assert "Latest snapshot" in r.text and "2h" in r.text
-    assert 'hx-trigger="every 10s"' in r.text  # keeps polling
     live = client.get(f"/devices/{name}/dashboard/live")
-    assert live.status_code == 200 and "banner" in live.text and 'hx-trigger="every 10s"' in live.text
+    assert live.status_code == 200
+    assert "banner" in live.text and "offline" in live.text
+    assert "Latest snapshot" in live.text and "2h" in live.text
+    assert 'hx-trigger="every 10s"' in live.text  # keeps polling
 
 
 def test_dashboard_live_partial_one_shell_call(make_client):
