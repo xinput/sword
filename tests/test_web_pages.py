@@ -52,12 +52,24 @@ def write_backup(client, name, file=BACKUP, text="# model fw\n## pm list package
     return d / file
 
 
+def _device_free(client, device):
+    """The worker has left the device: it is not active and its lock is free (both come after the status commit)."""
+    manager = state(client).manager
+    if device in manager.active():
+        return False
+    lock = manager._lock(device)
+    if not lock.acquire(blocking=False):
+        return False
+    lock.release()
+    return True
+
+
 def wait_finished(client, run_id, timeout=5.0):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         with state(client).sessions() as s:
             run = s.get(Run, run_id)
-            if run.status != "running":
+            if run.status != "running" and _device_free(client, run.device):
                 return run
         time.sleep(0.02)
     raise AssertionError("run did not finish")

@@ -417,6 +417,8 @@ def _rollback_context(st: AppState, app_id: str, app: App) -> dict[str, Any]:
     """Offered targets and devices of the rollback form; the POST validates against the same targets.
 
     Targets: cached versions first, then history releases that are not cached; blocked versions are left out.
+    `offered` also hides the versions installed on the profile devices; devices are preselected against its first
+    entry, never against a hidden one. Devices without the app installed are not preselected (nothing to roll back).
     History is listed for the ABI of the first preselected device (else of the first device with a snapshot).
     """
     assert st.config is not None
@@ -443,9 +445,13 @@ def _rollback_context(st: AppState, app_id: str, app: App) -> dict[str, Any]:
         except SourceError as e:
             log.info("no history for %s: %s", app_id, e)
             error = "GitHub not reachable, showing cached versions only"
-    newest = options[0]["version"] if options else None
+    preselected = {n for n in pre if installed[n] is not None}
+    hidden = {installed[n] for n in preselected}
+    offered = [o for o in options if o["version"] not in hidden]
+    newest = offered[0]["version"] if offered else None
     return {
         "options": options,
+        "offered": offered,
         "history_error": error,
         "note": note,
         "installed": installed,
@@ -453,11 +459,10 @@ def _rollback_context(st: AppState, app_id: str, app: App) -> dict[str, Any]:
             {
                 "name": d.name,
                 "installed": installed[d.name] or "–",
-                "checked": in_profile[d.name] and installed[d.name] != newest,
+                "checked": in_profile[d.name] and installed[d.name] not in (None, newest),
             }
             for d in cfg_.devices
         ],
-        "preselected": {n for n in pre if installed[n] is not None},
     }
 
 
@@ -465,8 +470,7 @@ def _rollback_context(st: AppState, app_id: str, app: App) -> dict[str, Any]:
 def rollback_form(request: Request, app_id: str) -> Response:
     app = _rollback_app(request, app_id)
     ctx = _rollback_context(get_state(request), app_id, app)
-    hidden = {ctx["installed"][n] for n in ctx["preselected"]}
-    ctx["options"] = [o for o in ctx["options"] if o["version"] not in hidden]
+    ctx["options"] = ctx.pop("offered")
     return render(request, "app_rollback.html", 200, app_id=app_id, app=app, **ctx)
 
 
@@ -489,6 +493,10 @@ def rollback_submit(
     names = list(dict.fromkeys(device or []))
     if not names or any(n not in ctx["installed"] for n in names):
         raise HTTPException(400, "select at least one configured device")
+    missing = [n for n in names if ctx["installed"][n] is None]
+    if missing:
+        # nothing to roll back there; refused before any skip entry is written or any run starts
+        raise HTTPException(400, f"{app.name} is not installed on {', '.join(missing)}; an apply installs it")
     if block:
         new = [
             v

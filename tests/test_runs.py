@@ -237,6 +237,23 @@ def test_start_many_notifies_once_and_reports_busy(mk):
     assert len(spy.sent) == 1 and "a: changed" in spy.sent[0][1]
 
 
+def test_start_many_all_busy_no_notification(mk):
+    make, fake, spy, _, _ = mk
+    m = make()
+    fake.gate("a")
+    fake.gate("b")
+    fake.status = {"a": "changed", "b": "changed"}
+    m.start(RunRequest(kind="plan", device="a", trigger="manual"))
+    m.start(RunRequest(kind="plan", device="b", trigger="manual"))
+    assert fake.started["a"].wait(5) and fake.started["b"].wait(5)
+    ids, busy = m.start_many([RunRequest(kind="rollback", device=d, trigger="manual") for d in ("a", "b")])
+    assert ids == [] and busy == ["a", "b"]
+    fake.gates["a"].set()
+    fake.gates["b"].set()
+    m.shutdown(wait=True)
+    assert spy.sent == []
+
+
 def test_start_many_two_devices_one_summary(mk):
     make, fake, spy, _, _ = mk
     m = make()

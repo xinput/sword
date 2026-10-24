@@ -567,6 +567,39 @@ def test_rollback_submit_rejects_unknown_target(rb) -> None:
     assert "skip" not in yaml.safe_load(state(rb).settings.config_path.read_text())["apps"]["smarttube"]
 
 
+def test_rollback_form_preselects_with_installed_version_cached(rb) -> None:
+    # after an apply the broken installed version is cached too: it is hidden and never the preselection target
+    st = state(rb)
+    st.sources = RollbackSources(
+        cached=[("30.0", "arm64-v8a", "u30"), ("29.0", "arm64-v8a", "u29")],
+        history=[hist("30.0", "u30", cached="30.0"), hist("29.0", "u29", cached="29.0")],
+    )
+    t = rb.get("/apps/smarttube/rollback").text
+    assert 'value="30.0"' not in t
+    assert '<input type="radio" name="target" value="29.0" checked' in t
+    assert 'name="device" value="Lounge" checked' in t and 'name="device" value="Study" checked' in t
+
+
+def test_rollback_not_installed_device(rb) -> None:
+    from sword.db import Snapshot
+
+    with state(rb).sessions() as s:
+        s.add(Snapshot(device="Study", abi="arm64-v8a", app_versions={}))
+        s.commit()
+    t = rb.get("/apps/smarttube/rollback").text
+    assert 'name="device" value="Lounge" checked' in t
+    assert 'name="device" value="Study" checked' not in t
+    calls = patch_start(rb)
+    r = rb.post("/apps/smarttube/rollback", data={"target": "29.0", "device": ["Lounge", "Study"], "block": "1"})
+    assert r.status_code == 400 and "SmartTube is not installed on Study" in r.text
+    assert calls == []
+    assert "skip" not in yaml.safe_load(state(rb).settings.config_path.read_text())["apps"]["smarttube"]
+
+
+def test_rollback_submit_unknown_app_404(rb) -> None:
+    assert rb.post("/apps/nope/rollback", data={"target": "29.0", "device": "Lounge"}).status_code == 404
+
+
 def test_remove_blocked_version(client) -> None:
     def block(c):
         c.apps["smarttube"].skip = ["1.0", "2.0"]
