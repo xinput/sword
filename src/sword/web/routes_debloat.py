@@ -17,7 +17,6 @@ from sword.config import (
     Config,
     ConfigError,
     Device,
-    is_protected,
     profile_rows,
     resolve_profile,
     set_member,
@@ -25,6 +24,7 @@ from sword.config import (
 from sword.db import Snapshot
 from sword.state import DeviceState, read_state
 from sword.web.deps import AppState, get_state, redirect, render, require_config
+from sword.web.protection import component_package, profile_roles, protection_reason, snapshot_live
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -45,13 +45,6 @@ class Source:
     home: str | None
     live: bool
     taken_at: datetime | None = None
-
-
-def _pkg(component: str | None) -> set[str]:
-    """Package part of `pkg/.Class` (IME id, home activity)."""
-    if not component:
-        return set()
-    return {component.split("/", 1)[0].strip()} - {""}
 
 
 def _latest_snapshot(st: AppState, device: str) -> Snapshot | None:
@@ -132,12 +125,8 @@ def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None
 
 def _profile_roles(config: Config, profile: str) -> dict[str, str]:
     """Packages of the profile's configured keyboard and launcher apps -> lock reason."""
-    prof = resolve_profile(config, profile)
-    roles: dict[str, str] = {}
-    for role, app_id in (("keyboard", prof.keyboard), ("launcher", prof.launcher.app if prof.launcher else None)):
-        if app_id is not None and app_id in config.apps:
-            roles[config.apps[app_id].package] = f"{role} of profile {profile}"
-    return roles
+    roles = profile_roles(config, profile)
+    return {pkg: protection_reason(config, profile, pkg, frozenset(), roles) or "" for pkg in roles}
 
 
 def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
@@ -150,8 +139,8 @@ def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
             for r in section:
                 if r["marker"] is not None:
                     marks.setdefault(r["item"], []).append((field, r["marker"]))
-    extras = (_pkg(src.ime) | _pkg(src.home)) if src else set()
-    roles = _profile_roles(config, profile)
+    extras = (component_package(src.ime) | component_package(src.home)) if src else set()
+    roles = profile_roles(config, profile)
     rows = []
     for pkg in sorted((src.known if src else frozenset()) | set(current) | set(marks)):
         if src is None or pkg not in src.known:
@@ -162,11 +151,7 @@ def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
             status = "disabled"
         else:
             status = "installed"
-        reason = None
-        if pkg in roles:
-            reason = roles[pkg]
-        elif is_protected(pkg, config, extras):
-            reason = "current keyboard or launcher" if pkg in extras else "protected package"
+        reason = protection_reason(config, profile, pkg, extras, roles)
         rows.append(
             {
                 "pkg": pkg,
@@ -242,12 +227,9 @@ def _save(request: Request, config: Config, profile: str, items: list[tuple[str,
             raise HTTPException(400, f"choice for {pkg} must be keep, disable or uninstall")
         picks[pkg] = what
     # keyboard and launcher of the devices using this profile (from the latest snapshots) are protected too
-    extras: set[str] = set()
-    for d in config.devices:
-        if d.profile == profile and (snap := _latest_snapshot(st, d.name)) is not None:
-            extras |= _pkg(snap.ime) | _pkg(snap.home)
-    extras |= set(_profile_roles(config, profile))
-    bad = sorted(p for p, c in picks.items() if c != "keep" and is_protected(p, config, extras))
+    extras = snapshot_live(st.sessions, config, profile)
+    roles = profile_roles(config, profile)
+    bad = sorted(p for p, c in picks.items() if c != "keep" and protection_reason(config, profile, p, extras, roles))
     if bad:
         raise HTTPException(400, "protected packages cannot be disabled or uninstalled: " + ", ".join(bad))
 

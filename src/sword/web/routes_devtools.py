@@ -1,17 +1,26 @@
 """Device tools: dashboard, package explorer and file browser."""
 
+import logging
+import shlex
+from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Annotated
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy import select
 
-from sword.config import Device
+from sword.adb import Result
+from sword.config import PACKAGE_RE, Config, ConfigError, Device, Profile, resolve_profile, set_member
 from sword.db import Snapshot
 from sword.devtools import dashboard as dash
-from sword.devtools.live import DeviceOffline
-from sword.web.deps import AppState, get_state, render, templates
+from sword.devtools import packages as pk
+from sword.devtools.live import DeviceOffline, audit, open_device
+from sword.web.deps import AppState, get_state, redirect, render, templates
+from sword.web.protection import component_package, profile_roles, protection_reason, snapshot_live
 
+log = logging.getLogger(__name__)
 router = APIRouter()
 
 templates.env.filters["uptime"] = dash.fmt_uptime
@@ -59,3 +68,212 @@ def device_dashboard_live(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device(st, name)
     return render(request, "partials/dashboard_live.html", device=device, **_dashboard_ctx(st, device))
+
+
+# -- package explorer ------------------------------------------------------------------
+
+CHOICES = ("keep", "disable", "uninstall")
+NO_ACTIVITY = "No activities found to run"
+
+
+def _package(name: str) -> str:
+    # before any shell call: the name goes into device commands (quoted as well)
+    if not PACKAGE_RE.fullmatch(name):
+        raise HTTPException(404, "unknown package")
+    return name
+
+
+def _statuses(status: list[str]) -> set[str]:
+    bad = set(status) - set(pk.STATUSES)
+    if bad:
+        raise HTTPException(400, "status must be one of " + ", ".join(pk.STATUSES))
+    return set(status)
+
+
+def _role(config: Config, prof: Profile, profile: str, pkg: str, live: set[str], roles: dict[str, str]) -> str:
+    """keyboard / launcher / protected / app / uninstall / disable / keep from the device's resolved profile."""
+    if pkg in roles:
+        return roles[pkg]
+    if protection_reason(config, profile, pkg, live, {}):
+        return "protected"
+    if pkg in {config.apps[a].package for a in prof.apps if a in config.apps}:
+        return "app"
+    if pkg in prof.uninstall:
+        return "uninstall"
+    return "disable" if pkg in prof.disable else "keep"
+
+
+def _app_names(config: Config) -> dict[str, str]:
+    return {a.package: a.name for a in config.apps.values()}
+
+
+@router.get("/devices/{name}/packages")
+def device_packages(
+    request: Request,
+    name: str,
+    q: str = "",
+    status: Annotated[list[str], Query()] = [],  # noqa: B006
+) -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    statuses = _statuses(status)
+    # the page itself never waits for the device: the list loads on `load`
+    params = [("q", q)] if q else []
+    query = urlencode(params + [("status", s) for s in pk.STATUSES if s in statuses])
+    return render(
+        request, "device_packages.html", device=device, q=q, statuses=statuses, all_statuses=pk.STATUSES, query=query
+    )
+
+
+@router.get("/devices/{name}/packages/live")
+def device_packages_live(
+    request: Request,
+    name: str,
+    q: str = "",
+    status: Annotated[list[str], Query()] = [],  # noqa: B006
+) -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    statuses = _statuses(status)
+    config = st.config
+    assert config is not None  # _device answered 404 otherwise
+    try:
+        found = pk.read_packages(st.manager.adb, device)
+    except DeviceOffline as e:
+        return render(request, "partials/packages_live.html", device=device, offline=e.reason, rows=[], total=0)
+    live = component_package(found.ime) | component_package(found.home)
+    roles = profile_roles(config, device.profile)
+    prof = resolve_profile(config, device.profile)
+    names = _app_names(config)
+    for r in found.rows:
+        r.app_name = names.get(r.package)
+        r.role = _role(config, prof, device.profile, r.package, live, roles)
+    rows = pk.filter_rows(found.rows, q, statuses)
+    return render(request, "partials/packages_live.html", device=device, offline=None, rows=rows, total=len(found.rows))
+
+
+@router.get("/devices/{name}/packages/{package}")
+def device_package(request: Request, name: str, package: str) -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    pkg = _package(package)
+    config = st.config
+    assert config is not None
+    try:
+        info = pk.read_package(st.manager.adb, device, pkg)
+        offline = None
+    except DeviceOffline as e:
+        info, offline = None, e.reason
+    if info is None and offline is None:
+        raise HTTPException(404, f"{pkg} is not on {device.name}")
+    prof = resolve_profile(config, device.profile)
+    choice = "uninstall" if pkg in prof.uninstall else "disable" if pkg in prof.disable else "keep"
+    return render(
+        request,
+        "device_package.html",
+        device=device,
+        pkg=pkg,
+        info=info,
+        offline=offline,
+        app_name=_app_names(config).get(pkg),
+        choice=choice,
+        choices=CHOICES,
+        locked=protection_reason(config, device.profile, pkg, snapshot_live(st.sessions, config, device.profile)),
+    )
+
+
+@router.post("/devices/{name}/packages/{package}/profile")
+def package_profile(request: Request, name: str, package: str, choice: Annotated[str, Form()] = "") -> Response:
+    """Keep / disable / uninstall via the device's profile: writes config.yaml only, no device lock."""
+    st = get_state(request)
+    device = _device(st, name)
+    pkg = _package(package)
+    config = st.config
+    assert config is not None
+    if choice not in CHOICES:
+        raise HTTPException(400, "choice must be keep, disable or uninstall")
+    profile = device.profile
+    # like the debloat page: the keyboard and launcher of the profile's devices from their latest snapshots
+    reason = protection_reason(config, profile, pkg, snapshot_live(st.sessions, config, profile))
+    if choice != "keep" and reason:
+        raise HTTPException(400, f"{pkg} cannot be disabled or uninstalled: {reason}")
+
+    def apply(c: Config) -> Config:
+        # set_member writes deltas for a child profile; keep clears both lists
+        set_member(c, profile, "disable", pkg, choice == "disable")
+        set_member(c, profile, "uninstall", pkg, choice == "uninstall")
+        return c
+
+    try:
+        st.update_config(apply)
+    except ConfigError as e:
+        raise HTTPException(400, "; ".join(e.errors)) from e
+    log.info("profile %s: %s set to %s from the package explorer", profile, pkg, choice)
+    return redirect(f"/devices/{device.name}/packages/{pkg}", f"profile {profile}: {pkg} set to {choice}")
+
+
+def _device_write(st: AppState, device: Device, action: str, pkg: str, run: Callable[[str], str | None]) -> Response:
+    """Run `run(serial) -> error | None` under the device lock (never waiting) and audit the result.
+
+    409 while a run holds the lock, 503 when the device is offline; a failed command flashes its error.
+    """
+    with st.manager.device_lock(device.name) as held:
+        if not held:
+            raise HTTPException(409, f"a run is active on {device.name}")
+        try:
+            error = run(open_device(st.manager.adb, device))
+        except DeviceOffline as e:
+            audit(st.sessions, device.name, action, pkg, e.reason)
+            raise HTTPException(503, f"{device.name} is offline: {e.reason}") from None
+    audit(st.sessions, device.name, action, pkg, error)
+    url = f"/devices/{device.name}/packages/{pkg}"
+    return redirect(url, f"{action} {pkg}: ok" if error is None else f"{action} failed: {error}")
+
+
+def _failure(r: Result) -> str:
+    lines = (r.stderr or r.stdout).strip().splitlines()
+    return lines[0] if lines else f"exit {r.exit_code}"
+
+
+@router.post("/devices/{name}/packages/{package}/launch")
+def package_launch(request: Request, name: str, package: str) -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    pkg = _package(package)
+    adb = st.manager.adb
+
+    def run(ser: str) -> str | None:
+        # TV apps declare LEANBACK_LAUNCHER; phone apps sideloaded onto the Shield only LAUNCHER
+        for category in ("LEANBACK_LAUNCHER", "LAUNCHER"):
+            r = adb.shell(
+                ser, "monkey", "-p", shlex.quote(pkg), "-c", f"android.intent.category.{category}", "1", timeout=10
+            )
+            if NO_ACTIVITY in r.stdout + r.stderr:
+                continue
+            return None if r.ok else _failure(r)
+        return "no launchable activity"
+
+    return _device_write(st, device, "launch", pkg, run)
+
+
+@router.post("/devices/{name}/packages/{package}/force-stop")
+def package_force_stop(request: Request, name: str, package: str) -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    pkg = _package(package)
+    config = st.config
+    assert config is not None
+    if reason := protection_reason(config, device.profile, pkg, frozenset(), {}):
+        raise HTTPException(400, f"{pkg} cannot be force-stopped: {reason}")
+    adb = st.manager.adb
+
+    def run(ser: str) -> str | None:
+        # the current keyboard and launcher, read live in one extra shell call; a refusal is not audited
+        ime, home = pk.read_live(adb, ser)
+        live = component_package(ime) | component_package(home)
+        if reason := protection_reason(config, device.profile, pkg, live, {}):
+            raise HTTPException(400, f"{pkg} cannot be force-stopped: {reason}")
+        r = adb.shell(ser, "am", "force-stop", shlex.quote(pkg), timeout=10)
+        return None if r.ok else _failure(r)
+
+    return _device_write(st, device, "force-stop", pkg, run)
