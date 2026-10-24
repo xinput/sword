@@ -90,3 +90,22 @@ def test_invalid_tz_falls_back_to_local(monkeypatch, tmp_settings):
     sch.reload()
     assert sch.next_run() is not None
     sch.shutdown()
+
+
+def test_check_job_follows_drift_schedule(env):
+    sch, mgr, state, _ = env
+    state["config"] = Config(schedule="0 4 * * *", drift_schedule="15 */6 * * *")
+    sch.reload()
+    nxt = sch.next_check()
+    assert nxt is not None and nxt.minute == 15 and nxt.hour % 6 == 0
+    assert sch.next_run().hour == 4
+    state["config"] = Config(schedule="0 4 * * *", drift_schedule="45 2 * * *")
+    sch.reload()
+    assert sch.next_check().hour == 2 and sch.next_check().minute == 45
+    sch._scheduler.get_job("check").func()
+    assert mgr.calls == [("check", "schedule")]
+    for empty in ("", None):
+        state["config"] = Config(schedule="0 4 * * *", drift_schedule=empty)
+        sch.reload()
+        assert sch.next_check() is None
+        assert sch.next_run() is not None

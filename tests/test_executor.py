@@ -1,13 +1,15 @@
+import json
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 from sqlalchemy import select
 
+from sword import executor as ex
 from sword.adb import FakeAdb, Result
 from sword.backup import write_backup
 from sword.config import App, Config, Device, Launcher, Profile, Setting
-from sword.db import BackupRow, Run, Snapshot, StepRow, init_db
+from sword.db import BackupRow, DeviceStatus, Run, Snapshot, StepRow, init_db
 from sword.executor import Event, RestoreSpec, RunRequest, run_device
 from sword.settings import Settings
 from sword.sources import ApkInfo, Release, SourceError
@@ -732,3 +734,89 @@ def test_scheduled_run_never_opens_the_play_store(env, tmp_path):
     adb2 = make_adb(installed={STOCK, BLOAT}, home=[STOCK_HOME] * 4)
     go(env, adb2, default_sources(tmp_path), trigger="manual")
     assert any(c.startswith("am start") for c in mutating(adb2))
+
+
+# -- drift status --------------------------------------------------------------
+
+
+def status_row(sm, device="tv") -> DeviceStatus | None:
+    with sm() as s:
+        return s.get(DeviceStatus, device)
+
+
+def test_check_run_records_status_and_writes_nothing(env, tmp_path):
+    settings, sm = env
+    adb = make_adb()
+    status, _ = go(env, adb, default_sources(tmp_path), kind="check")
+    assert status == "ok"
+    assert mutating(adb) == []
+    assert not any(c[0] in ("install", "pull") for c in adb.calls)
+    assert not settings.backups_dir.exists() or list(settings.backups_dir.rglob("*")) == []
+    with sm() as s:
+        assert s.scalars(select(BackupRow)).all() == []
+    rows = steps(sm)
+    assert rows and all(r.status == "planned" for r in rows.values())
+    row = status_row(sm)
+    assert row is not None and row.reachable and row.drift_fp
+    run = runs(sm)[0]
+    assert run.kind == "check" and row.last_run_id == run.id
+    drift = [e["step_id"] for e in json.loads(row.drift)]
+    assert set(drift) | {e["step_id"] for e in json.loads(row.updates)} == set(rows)
+    assert "install_apk:smarttube" in drift and f"disable_pkg:{BLOAT}" in drift
+
+
+def test_plan_run_records_status(env, tmp_path):
+    go(env, make_adb(), default_sources(tmp_path), kind="plan")
+    row = status_row(env[1])
+    assert row is not None and row.drift_fp
+
+
+def test_apply_rewrites_status_from_replan(env, tmp_path, monkeypatch):
+    adb = make_adb()
+    done = up_to_date_adb()
+    apply = ex._Runner.apply
+
+    def apply_all(self, p):
+        apply(self, p)
+        adb.replies = done.replies  # the device now looks fully applied
+
+    monkeypatch.setattr(ex._Runner, "apply", apply_all)
+    status, _ = go(env, adb, default_sources(tmp_path))
+    assert status in ("changed", "partial")
+    row = status_row(env[1])
+    assert row is not None
+    assert row.drift_fp == "" and json.loads(row.drift) == []
+    assert row.last_run_id == runs(env[1])[0].id
+
+
+def test_unreachable_run_marks_status(env, tmp_path):
+    sm = env[1]
+    go(env, make_adb(), default_sources(tmp_path), kind="check")
+    before = status_row(sm)
+    adb = make_adb()
+    adb.states = ["unauthorized"]
+    status, _ = go(env, adb, default_sources(tmp_path), kind="check")
+    assert status == "unreachable"
+    row = status_row(sm)
+    assert row.reachable is False
+    assert row.drift == before.drift and row.drift_fp == before.drift_fp
+    assert row.last_run_id == max(r.id for r in runs(sm))
+
+
+def test_restore_does_not_write_status(env, tmp_path):
+    cfg = make_config(disable=[BLOAT])
+    adb = make_adb(disabled={BLOAT})
+    go(env, adb, default_sources(tmp_path), kind="plan", config=cfg, restore=RestoreSpec("profile", None))
+    go(env, adb, default_sources(tmp_path), kind="restore", config=cfg, restore=RestoreSpec("profile", None))
+    assert status_row(env[1]) is None
+
+
+def test_status_write_failure_keeps_run_status(env, tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(ex.drift, "record", boom)
+    status, _ = go(env, make_adb(), default_sources(tmp_path), kind="check")
+    assert status == "ok"
+    run = runs(env[1])[0]
+    assert run.status == "ok" and "planned" in run.summary

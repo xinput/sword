@@ -11,6 +11,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
+from sword import drift
 from sword.config import Config
 from sword.db import LogRow, Run, abort_running
 from sword.executor import Event, RestoreSpec, RunRequest, run_device
@@ -22,7 +23,7 @@ log = logging.getLogger(__name__)
 SCHEDULE_LOCK_TIMEOUT = 1800.0  # a scheduled run waits this long for a busy device
 HISTORY_RUNS = 50  # runs whose event history stays in memory
 MAX_WORKERS = 32
-NOTIFY_KINDS = ("apply", "restore")
+NOTIFY_KINDS = ("apply", "restore")  # kinds with the v1 summary notification
 
 
 class RunBusy(Exception):
@@ -92,16 +93,28 @@ class RunManager:
         run_id, future = self._submit(req)
         if req.kind in NOTIFY_KINDS:
             threading.Thread(target=self._notify, args=([future], req.kind), daemon=True).start()
+        if req.kind == "check":
+            threading.Thread(target=self._notify_drift, args=([future],), daemon=True).start()
         return run_id
 
     def start_all(self, kind: str, trigger: str) -> list[int]:
-        """Start one run per configured device, in parallel; one notification when all are done."""
+        """Start one run per configured device, in parallel; one notification when all are done.
+
+        A check skips a busy device (no run row); other kinds wait for it as in v1.
+        """
         config = self.get_config()
         ids: list[int] = []
         futures: list[Future[tuple[str, str]]] = []
         for device in config.devices:
+            req = RunRequest(kind=kind, device=device.name, trigger=trigger)  # type: ignore[arg-type]
+            held = False
+            if kind == "check":
+                if not self._lock(device.name).acquire(blocking=False):
+                    log.info("check skipped on %s: a run is active", device.name)
+                    continue
+                held = True
             try:
-                run_id, future = self._submit(RunRequest(kind=kind, device=device.name, trigger=trigger))  # type: ignore[arg-type]
+                run_id, future = self._submit(req, held)
             except RunBusy as e:
                 log.warning("%s", e)
                 continue
@@ -109,12 +122,14 @@ class RunManager:
             futures.append(future)
         if kind in NOTIFY_KINDS and futures:
             threading.Thread(target=self._notify, args=(futures, kind), daemon=True).start()
+        if (kind == "check" or (kind == "apply" and trigger == "schedule")) and futures:
+            threading.Thread(target=self._notify_drift, args=(futures,), daemon=True).start()
         return ids
 
-    def _submit(self, req: RunRequest) -> tuple[int, Future[tuple[str, str]]]:
+    def _submit(self, req: RunRequest, held: bool = False) -> tuple[int, Future[tuple[str, str]]]:
+        """Create the run row and queue the run. With `held` the caller already holds the device lock."""
         lock = self._lock(req.device)
-        held = False
-        if req.trigger == "manual":
+        if not held and req.trigger == "manual":
             if not lock.acquire(blocking=False):
                 raise RunBusy(f"a run is already active on {req.device}")
             held = True
@@ -201,6 +216,24 @@ class RunManager:
                 notifier.send(*summary)
         except Exception:
             log.exception("notification failed")
+
+    def _notify_drift(self, futures: list[Future[tuple[str, str]]]) -> None:
+        """Send the drift notices of each device once the runs are done (check runs, scheduled applies)."""
+        try:
+            devices = [f.result()[0] for f in futures]
+            config = self.get_config()
+            notifier = self.notifier_factory(config)
+        except Exception:
+            log.exception("drift notification failed")
+            return
+        if notifier is None:
+            return
+        for device in devices:
+            try:
+                with self.session_factory() as session:
+                    drift.send_notices(session, device, notifier, config.notify_updates)
+            except Exception:  # one device's failure must not hold back the others
+                log.exception("drift notification of %s failed", device)
 
     # -- event bus ------------------------------------------------------------
 

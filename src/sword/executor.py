@@ -1,4 +1,4 @@
-"""Executor: one device run end to end (connect, read state, plan, back up, apply, re-read)."""
+"""Executor: one device run end to end (connect, read state, plan, back up, apply, re-read, status)."""
 
 import logging
 import shlex
@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from sqlalchemy.orm import Session, sessionmaker
 
+from sword import drift
 from sword.adb import Adb, FakeAdb, Result, serial
 from sword.backup import BackupError, oldest_values, parse_backup, write_backup
 from sword.config import Config, Device, Profile
@@ -49,7 +50,7 @@ class RestoreSpec:
 
 @dataclass(frozen=True)
 class RunRequest:
-    kind: Literal["plan", "apply", "backup", "restore"]
+    kind: Literal["plan", "check", "apply", "backup", "restore"]
     device: str
     trigger: Literal["schedule", "manual"]
     restore: RestoreSpec | None = None
@@ -99,6 +100,8 @@ class _Runner:
         self.failed = 0
         self.skipped = 0
         self.releases: dict[str, Release] = {}
+        # device status to store once the run went through: (plan, the state it was made from)
+        self.final: tuple[Plan, DeviceState] | None = None
 
     # -- plumbing -------------------------------------------------------------
 
@@ -354,18 +357,28 @@ class _Runner:
         p = self.make_plan(state)
         for w in p.warnings:
             self.event("warn", w)
-        if self.req.kind == "plan":
+        if self.req.kind in ("plan", "check"):
+            # read only: no backup, no step runs; a restore plan is not drift, so it stores no status
             for step in p.steps:
                 self.record(step, "planned")
+            if self.req.restore is None:
+                self.final = (p, state)
             summary = f"{len(p.steps)} planned" + (f", {self.failed} failed" if self.failed else "")
             return ("partial" if self.failed else "ok"), summary
+        if self.req.kind not in ("apply", "restore"):
+            raise _RunFailed("failed", f"unknown run kind {self.req.kind!r}")
         self.backup()
         self.apply(p)
         try:
-            self.snapshot(self.read())
+            after = self.read()
+            self.snapshot(after)
         except _RunFailed as e:
             self.failed += 1
             self.event("error", f"after the run: {e}")
+        else:
+            if self.req.kind == "apply":
+                # re-plan from the state just read: what is still left to do is the device's drift now
+                self.final = (plan(after, self.config, self.profile, self.releases), after)
         parts = [f"{self.changed} changed"]
         if self.failed:
             parts.append(f"{self.failed} failed")
@@ -373,6 +386,15 @@ class _Runner:
             parts.append(f"{self.skipped} skipped")
         status = "partial" if self.failed else "changed" if self.changed else "ok"
         return status, ", ".join(parts)
+
+
+def _write_status(session_factory: sessionmaker[Session], device: str, write: Callable[[Session], Any]) -> None:
+    """Store the device status in its own session; a failure is logged and never changes the run."""
+    try:
+        with session_factory() as session:
+            write(session)
+    except Exception:
+        log.exception("cannot write the device status of %s", device)
 
 
 def run_device(
@@ -411,6 +433,12 @@ def run_device(
             session.rollback()
             status, summary = "failed", f"{type(e).__name__}: {e}"
             reason = f"run failed: {summary}"
+        rid = run.id
+        if status == "unreachable":
+            _write_status(session_factory, req.device, lambda s: drift.record_unreachable(s, req.device, rid))
+        elif reason is None and runner.final is not None:
+            p, state = runner.final
+            _write_status(session_factory, req.device, lambda s: drift.record(s, req.device, p, state, rid))
         # finalize the row first; events (guarded in runner.event) come after
         run.status = status
         run.summary = summary
