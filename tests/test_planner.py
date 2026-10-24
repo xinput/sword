@@ -1,0 +1,312 @@
+from sword.config import App, Config, Launcher, Profile, Setting
+from sword.planner import Plan, Step, plan, restore_from_profile
+from sword.sources import Release
+from sword.state import DeviceState
+
+STOCK = "com.stock.launcher"
+LAUNCHER_ACT = "com.new.launcher/.Main"
+
+
+def make_state(**kw) -> DeviceState:
+    base: dict = dict(  # noqa: C408
+        model="m",
+        firmware="f",
+        android="11",
+        abi="arm64-v8a",
+        known=frozenset(),
+        installed=frozenset(),
+        disabled=frozenset(),
+        versions={},
+        settings={},
+        imes=[],
+        default_ime=None,
+        home=None,
+    )
+    base.update(kw)
+    return DeviceState(**base)
+
+
+def app(name: str, package: str, playstore: bool = False) -> App:
+    src = {"playstore": True} if playstore else {"url": "https://example.com/a.apk"}
+    return App(name=name, package=package, source=src)
+
+
+def make_config(profile: Profile, **apps: App) -> Config:
+    return Config(apps=apps, profiles={"p": profile})
+
+
+def rel(app_id: str, version: str | None, playstore: bool = False) -> Release:
+    return Release(app_id, version, f"https://example.com/{app_id}.apk", None, playstore)
+
+
+def actions(p: Plan) -> list[str]:
+    return [s.action for s in p.steps]
+
+
+def ids(p: Plan) -> list[str]:
+    return [s.id for s in p.steps]
+
+
+def test_order():
+    profile = Profile(
+        apps=["kb", "lau"],
+        keyboard="kb",
+        launcher=Launcher(app="lau", activity=LAUNCHER_ACT, replaces=STOCK),
+        disable=["com.bloat.a"],
+        uninstall=["com.bloat.b"],
+        settings=[Setting(ns="global", key="k", value="1")],
+    )
+    cfg = make_config(profile, kb=app("KB", "com.kb"), lau=app("L", "com.new.launcher"))
+    state = make_state(
+        known=frozenset({STOCK, "com.bloat.a", "com.bloat.b"}),
+        installed=frozenset({STOCK, "com.bloat.a", "com.bloat.b"}),
+        settings={("global", "k"): "0"},
+        home=f"{STOCK}/.Main",
+    )
+    p = plan(state, cfg, profile, {"kb": rel("kb", "1.0"), "lau": rel("lau", "2.0")})
+    assert actions(p) == [
+        "install_apk",
+        "install_apk",
+        "set_ime",
+        "set_home",
+        "disable_pkg",
+        "disable_pkg",
+        "uninstall_pkg",
+        "put_setting",
+    ]
+    by_id = {s.id: s for s in p.steps}
+    assert by_id["set_ime:kb"].depends_on == ("install_apk:kb",)
+    assert by_id["set_ime:kb"].data == {"package": "com.kb"}
+    assert by_id["set_home:lau"].depends_on == ("install_apk:lau",)
+    assert by_id[f"disable_pkg:{STOCK}"].depends_on == ("set_home:lau",)
+    assert ids(p)[4:] == [
+        f"disable_pkg:{STOCK}",
+        "disable_pkg:com.bloat.a",
+        "uninstall_pkg:com.bloat.b",
+        "put_setting:global/k",
+    ]
+    s = by_id["put_setting:global/k"]
+    assert (s.before, s.after) == ("0", "1")
+    i = by_id["install_apk:kb"]
+    assert (i.before, i.after) == (None, "1.0")
+    assert i.data == {"url": "https://example.com/kb.apk", "package": "com.kb", "extract": None}
+
+
+def test_nothing_to_do():
+    profile = Profile(
+        apps=["kb", "lau"],
+        keyboard="kb",
+        launcher=Launcher(app="lau", activity=LAUNCHER_ACT, replaces=STOCK),
+        disable=["com.bloat.a"],
+        uninstall=["com.bloat.b"],
+        settings=[Setting(ns="global", key="k", value="1")],
+    )
+    cfg = make_config(profile, kb=app("KB", "com.kb"), lau=app("L", "com.new.launcher"))
+    state = make_state(
+        known=frozenset({"com.bloat.b"}),
+        installed=frozenset({"com.kb", "com.new.launcher", STOCK, "com.bloat.a"}),
+        disabled=frozenset({"com.bloat.a", STOCK}),
+        versions={"kb": "1.0", "lau": "2.0"},
+        settings={("global", "k"): "1"},
+        default_ime="com.kb/.Ime",
+        home=LAUNCHER_ACT,
+    )
+    p = plan(state, cfg, profile, {"kb": rel("kb", "1.0"), "lau": rel("lau", "2.0")})
+    assert p == Plan(steps=[], warnings=[])
+
+
+def _one_app(installed_version: str | None, release_version: str | None = "2.0"):
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=app("A", "com.a"))
+    state = make_state(
+        installed=frozenset({"com.a"}) if installed_version is not None else frozenset(),
+        versions={"a": installed_version},
+    )
+    return plan(state, cfg, profile, {"a": rel("a", release_version)})
+
+
+def test_installs_when_version_differs():
+    p = _one_app("1.0")
+    assert ids(p) == ["install_apk:a"]
+    assert (p.steps[0].before, p.steps[0].after) == ("1.0", "2.0")
+
+
+def test_skips_when_same():
+    assert _one_app("2.0").steps == []
+
+
+def test_downgrade_warns_not_installs():
+    p = _one_app("3.0")
+    assert p.steps == []
+    assert len(p.warnings) == 1 and "a" in p.warnings[0]
+
+
+def test_unparseable_versions_install_when_strings_differ():
+    p = _one_app("v-old", "v-new")
+    assert ids(p) == ["install_apk:a"]
+    assert _one_app("weird", "weird").steps == []
+    # one side unparseable: no downgrade check
+    assert ids(_one_app("9.0", "nightly")) == ["install_apk:a"]
+
+
+def test_missing_release_warns():
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=app("A", "com.a"))
+    p = plan(make_state(), cfg, profile, {})
+    assert p.steps == []
+    assert p.warnings == ["no release for a"]
+
+
+def test_disable_skips_not_installed_and_already_disabled():
+    profile = Profile(disable=["com.x", "com.gone", "com.off"])
+    cfg = make_config(profile)
+    state = make_state(
+        installed=frozenset({"com.x", "com.off"}),
+        disabled=frozenset({"com.off"}),
+    )
+    assert ids(plan(state, cfg, profile, {})) == ["disable_pkg:com.x"]
+
+
+def test_uninstall_skips_removed():
+    profile = Profile(uninstall=["com.x", "com.gone"])
+    cfg = make_config(profile)
+    state = make_state(known=frozenset({"com.x", "com.gone"}), installed=frozenset({"com.x"}))
+    assert ids(plan(state, cfg, profile, {})) == ["uninstall_pkg:com.x"]
+
+
+def test_protected_never_planned():
+    profile = Profile(disable=["com.ime", "com.home"], uninstall=["com.ime"])
+    cfg = make_config(profile)
+    state = make_state(
+        installed=frozenset({"com.ime", "com.home"}),
+        default_ime="com.ime/.Svc",
+        home="com.home/.Main",
+    )
+    p = plan(state, cfg, profile, {})
+    assert p.steps == []
+    assert any("com.ime" in w for w in p.warnings)
+    assert any("com.home" in w for w in p.warnings)
+
+
+def test_playstore_app_missing_opens_store():
+    profile = Profile(
+        apps=["lau"],
+        launcher=Launcher(app="lau", activity=LAUNCHER_ACT, replaces=STOCK),
+    )
+    cfg = make_config(profile, lau=app("L", "com.new.launcher", playstore=True))
+    state = make_state(installed=frozenset({STOCK}), home=f"{STOCK}/.Main")
+    p = plan(state, cfg, profile, {"lau": rel("lau", None, playstore=True)})
+    assert ids(p) == ["open_playstore:lau"]
+
+
+def test_playstore_app_installed_is_noop():
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=app("A", "com.a", playstore=True))
+    state = make_state(installed=frozenset({"com.a"}), versions={"a": "1.0"})
+    assert plan(state, cfg, profile, {"a": rel("a", None, playstore=True)}).steps == []
+
+
+def test_set_ime_depends_on_install():
+    profile = Profile(apps=["kb"], keyboard="kb")
+    cfg = make_config(profile, kb=app("KB", "com.kb"))
+    p = plan(make_state(), cfg, profile, {"kb": rel("kb", "1.0")})
+    assert ids(p) == ["install_apk:kb", "set_ime:kb"]
+    assert p.steps[1].depends_on == ("install_apk:kb",)
+
+
+def test_set_ime_installed_no_dependency_and_skipped_when_default():
+    profile = Profile(apps=["kb"], keyboard="kb")
+    cfg = make_config(profile, kb=app("KB", "com.kb"))
+    state = make_state(installed=frozenset({"com.kb"}), versions={"kb": "1.0"}, default_ime="other/.Ime")
+    p = plan(state, cfg, profile, {"kb": rel("kb", "1.0")})
+    assert ids(p) == ["set_ime:kb"]
+    assert p.steps[0].depends_on == ()
+    assert p.steps[0].before == "other/.Ime"
+    state2 = make_state(installed=frozenset({"com.kb"}), versions={"kb": "1.0"}, default_ime="com.kb/.Ime")
+    assert plan(state2, cfg, profile, {"kb": rel("kb", "1.0")}).steps == []
+
+
+def test_launcher_already_home_still_disables_stock():
+    profile = Profile(
+        apps=["lau"],
+        launcher=Launcher(app="lau", activity=LAUNCHER_ACT, replaces=STOCK),
+    )
+    cfg = make_config(profile, lau=app("L", "com.new.launcher"))
+    state = make_state(
+        installed=frozenset({"com.new.launcher", STOCK}),
+        versions={"lau": "2.0"},
+        home=LAUNCHER_ACT,
+    )
+    p = plan(state, cfg, profile, {"lau": rel("lau", "2.0")})
+    assert ids(p) == [f"disable_pkg:{STOCK}"]
+    assert p.steps[0].depends_on == ()
+    assert p.warnings == []
+
+
+def test_stock_launcher_protected_when_set_home_not_planned_and_home_is_stock():
+    # launcher app missing with no release: no set_home, HOME still stock -> protected by HOME rule
+    profile = Profile(
+        apps=["lau"],
+        launcher=Launcher(app="lau", activity=LAUNCHER_ACT, replaces=STOCK),
+    )
+    cfg = make_config(profile, lau=app("L", "com.new.launcher"))
+    state = make_state(installed=frozenset({STOCK}), home=f"{STOCK}/.Main")
+    p = plan(state, cfg, profile, {})
+    assert p.steps == []
+
+
+def test_put_setting_only_when_different():
+    profile = Profile(
+        settings=[
+            Setting(ns="global", key="a", value="1"),
+            Setting(ns="secure", key="b", value="2"),
+            Setting(ns="system", key="c", value="3"),
+        ]
+    )
+    cfg = make_config(profile)
+    state = make_state(settings={("global", "a"): "1", ("secure", "b"): None, ("system", "c"): "9"})
+    p = plan(state, cfg, profile, {})
+    assert ids(p) == ["put_setting:secure/b", "put_setting:system/c"]
+    assert (p.steps[0].before, p.steps[0].after) == (None, "2")
+
+
+def test_restore_profile():
+    profile = Profile(
+        disable=["com.a", "com.b", "com.nvidia.ota"],
+        uninstall=["com.u1", "com.u2", "com.u3"],
+        settings=[
+            Setting(ns="global", key="s1", value="x"),
+            Setting(ns="global", key="s2", value="x"),
+            Setting(ns="global", key="s3", value="x"),
+            Setting(ns="global", key="s4", value="x"),
+        ],
+    )
+    state = make_state(
+        known=frozenset({"com.u1", "com.u2"}),
+        installed=frozenset({"com.u2"}),
+        disabled=frozenset({"com.a", "com.nvidia.ota"}),
+        settings={
+            ("global", "s1"): "x",
+            ("global", "s2"): "x",
+            ("global", "s3"): "x",
+            ("global", "s4"): None,
+        },
+    )
+    backups = {("global", "s1"): "old", ("global", "s2"): None, ("global", "s3"): "x", ("global", "s4"): None}
+    p = restore_from_profile(state, profile, backups)
+    assert ids(p) == [
+        "enable_pkg:com.a",
+        "reinstall_pkg:com.u1",
+        "put_setting:global/s1",
+        "delete_setting:global/s2",
+    ]
+    assert (p.steps[2].before, p.steps[2].after) == ("x", "old")
+    assert any("com.nvidia.ota" in w for w in p.warnings)
+    p2 = restore_from_profile(state, profile, backups, include_ota=True)
+    assert "enable_pkg:com.nvidia.ota" in ids(p2)
+    assert not p2.warnings
+
+
+def test_step_is_frozen():
+    s = Step("a:b", "enable_pkg", "b", None, None)
+    assert s.depends_on == () and s.data == {}
