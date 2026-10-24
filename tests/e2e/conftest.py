@@ -10,6 +10,7 @@ import yaml
 
 from sword.adb import FakeAdb
 from sword.settings import Settings
+from sword.sources.cache import ApkCache
 from sword.web.app import create_app
 
 ROOT = Path(__file__).parent.parent.parent
@@ -17,6 +18,9 @@ BLOAT = "com.google.android.tvrecommendations"  # first package of the example s
 
 
 class StubSources:
+    def __init__(self, cache_dir: Path):
+        self.cache = ApkCache(cache_dir / "apk")
+
     def resolve(self, app_id, app, abi):
         raise RuntimeError("no network in tests")
 
@@ -53,7 +57,7 @@ def live_url(tmp_path: Path):
     for key in ("apps", "keyboard", "launcher"):
         cfg["profiles"]["shield"].pop(key, None)
     settings.config_path.write_text(yaml.safe_dump(cfg))
-    app = create_app(settings, adb=make_adb(), sources=StubSources(), notifier_factory=lambda c: None)
+    app = create_app(settings, adb=make_adb(), sources=StubSources(settings.cache_dir), notifier_factory=lambda c: None)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]

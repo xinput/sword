@@ -233,3 +233,198 @@ def test_list_release_assets():
     assert tag == "25.12"
     assert names[0] == "SmartTube_stable_25.12_arm64-v8a.apk"
     assert len(names) == 3
+
+
+# -- history and unblocked resolution ------------------------------------------
+
+ST = "yuliskov/SmartTube"
+
+
+def releases_api(repo: str) -> str:
+    return f"https://api.github.com/repos/{repo}/releases"
+
+
+def gh_release(tag: str, *, draft: bool = False, prerelease: bool = False, abis=("arm64-v8a", "universal")) -> dict:
+    base = f"https://github.com/{ST}/releases/download/{tag}"
+    return {
+        "tag_name": tag,
+        "draft": draft,
+        "prerelease": prerelease,
+        "published_at": f"2026-10-{tag[-2:]}T00:00:00Z",
+        "assets": [
+            {
+                "name": f"SmartTube_stable_{tag}_{a}.apk",
+                "browser_download_url": f"{base}/SmartTube_stable_{tag}_{a}.apk",
+            }
+            for a in abis
+        ],
+    }
+
+
+def asset_url(tag: str, abi: str = "arm64-v8a") -> str:
+    return f"https://github.com/{ST}/releases/download/{tag}/SmartTube_stable_{tag}_{abi}.apk"
+
+
+@pytest.fixture
+def fake_apks(monkeypatch):
+    """APK files hold 'package|version' text; apk_info reads that instead of a real manifest."""
+    import sword.sources as sources_mod
+    from sword.sources import cache as cache_mod
+    from sword.sources.apk import ApkInfo
+
+    def info(path: Path) -> ApkInfo:
+        try:
+            package, version = path.read_text().split("|")
+        except (ValueError, UnicodeDecodeError) as e:
+            raise SourceError("unreadable") from e
+        return ApkInfo(package, version)
+
+    monkeypatch.setattr(cache_mod, "apk_info", info)
+    monkeypatch.setattr(sources_mod, "apk_info", info)
+
+
+def fake_apk(tmp_path: Path, version: str) -> Path:
+    p = tmp_path / "src" / f"{version}.apk"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(f"org.x|{version}")
+    return p
+
+
+def mock_downloads() -> dict[str, respx.Route]:
+    """One download route per tag; the body is a fake APK whose version is the tag."""
+    routes = {}
+    for tag in ("25.10", "25.11", "25.12", "25.13"):
+        routes[tag] = respx.get(url__regex=rf"https://github\.com/.*/download/{tag}/.*").respond(
+            content=f"org.x|{tag}".encode()
+        )
+    return routes
+
+
+def smarttube(skip: list[str] | None = None) -> App:
+    return App(name="SmartTube", package="org.x", source=GithubSource(github=ST, assets=SMARTTUBE), skip=skip or [])
+
+
+@respx.mock
+def test_history_matches_assets_and_skips_drafts(sources):
+    respx.get(releases_api(ST), params={"per_page": "15"}).respond(
+        json=[
+            gh_release("25.13", draft=True),
+            gh_release("25.12"),
+            gh_release("25.11", abis=("x86_64",)),  # no matching asset: left out
+            gh_release("25.10", abis=("universal",)),
+        ]
+    )
+    hist = sources.history("smarttube", smarttube(), "arm64-v8a")
+    assert [(h.tag, h.url) for h in hist] == [
+        ("25.12", asset_url("25.12")),
+        ("25.10", asset_url("25.10", "universal")),
+    ]
+    assert hist[0].published_at == "2026-10-12T00:00:00Z"
+    url_app = App(name="u", package="p.q", source=UrlSource(url="https://example.org/a.apk"))
+    assert sources.history("u", url_app, "arm64-v8a") == []
+    ps = App(name="p", package="p.q", source=PlaystoreSource(playstore=True))
+    assert sources.history("p", ps, "arm64-v8a") == []
+
+
+@respx.mock
+def test_history_marks_prerelease_and_cached_version(sources, fake_apks, tmp_path):
+    respx.get(releases_api(ST)).respond(json=[gh_release("25.13", prerelease=True), gh_release("25.12")])
+    sources.store("smarttube", "arm64-v8a", fake_apk(tmp_path, "25.12-real"), asset_url("25.12"))
+    hist = sources.history("smarttube", smarttube(), "arm64-v8a")
+    assert [(h.tag, h.prerelease, h.cached_version) for h in hist] == [
+        ("25.13", True, None),
+        ("25.12", False, "25.12-real"),
+    ]
+
+
+@respx.mock
+def test_history_cached_one_hour(sources, monkeypatch):
+    route = respx.get(releases_api(ST)).respond(json=[gh_release("25.12")])
+    app = smarttube()
+    sources.history("smarttube", app, "arm64-v8a")
+    sources.history("smarttube", app, "x86")
+    assert route.call_count == 1
+    assert (sources.cache_dir / "releases" / "yuliskov__SmartTube__history.json").exists()
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + 3601)
+    sources.history("smarttube", app, "arm64-v8a")
+    assert route.call_count == 2
+
+
+@respx.mock
+def test_history_offline_raises_source_error(sources):
+    respx.get(releases_api(ST)).mock(side_effect=httpx.ConnectError("boom"))
+    with pytest.raises(SourceError, match="api.github.com"):
+        sources.history("smarttube", smarttube(), "arm64-v8a")
+    respx.get(releases_api("a/b")).respond(403, headers={"X-RateLimit-Remaining": "0"})
+    with pytest.raises(SourceError, match="GITHUB_TOKEN"):
+        sources.history("x", github_app("a/b", ["x"]), "x86")
+
+
+@respx.mock
+def test_resolve_unblocked_prefers_cache(sources, fake_apks, tmp_path):
+    sources.store("smarttube", "arm64-v8a", fake_apk(tmp_path, "25.10"), asset_url("25.10"))
+    sources.store("smarttube", "universal", fake_apk(tmp_path, "25.11"), "")
+    sources.store("smarttube", "x86", fake_apk(tmp_path, "25.12"), "")  # wrong ABI for this device
+    sources.store("smarttube", "arm64-v8a", fake_apk(tmp_path, "25.13"), asset_url("25.13"))
+    rel = sources.resolve_unblocked("smarttube", smarttube(["25.13"]), "arm64-v8a")
+    assert rel == Release("smarttube", "25.11", "cache://smarttube/25.11/universal", None)
+    rel = sources.resolve_unblocked("smarttube", smarttube(["25.13", "25.11"]), "arm64-v8a")
+    assert rel is not None and (rel.version, rel.url) == ("25.10", asset_url("25.10"))
+    assert len(respx.calls) == 0  # no GitHub request while the cache has an unblocked version
+
+
+@respx.mock
+def test_resolve_unblocked_falls_back_to_history_skipping_blocked(sources, fake_apks, tmp_path):
+    respx.get(releases_api(ST)).respond(
+        json=[gh_release("25.13", prerelease=True), gh_release("25.12"), gh_release("25.11"), gh_release("25.10")]
+    )
+    dl = mock_downloads()
+    # 25.11 is cached and blocked: known without a download
+    sources.store("smarttube", "arm64-v8a", fake_apk(tmp_path, "25.11"), asset_url("25.11"))
+    app = smarttube(["25.12", "25.11"])
+    rel = sources.resolve_unblocked("smarttube", app, "arm64-v8a")
+    assert rel == Release("smarttube", "25.10", asset_url("25.10"), "25.10")
+    assert (dl["25.13"].call_count, dl["25.12"].call_count, dl["25.11"].call_count, dl["25.10"].call_count) == (
+        0,
+        1,
+        0,
+        1,
+    )
+    # versions read once are remembered: no second download
+    assert sources.resolve_unblocked("smarttube", app, "arm64-v8a") == rel
+    assert dl["25.12"].call_count == 1 and dl["25.10"].call_count == 1
+    assert sources.fetch_apk(rel, None).read_text() == "org.x|25.10"
+
+
+@respx.mock
+def test_resolve_unblocked_none(sources, fake_apks, tmp_path):
+    ps = App(name="p", package="p.q", source=PlaystoreSource(playstore=True))
+    assert sources.resolve_unblocked("p", ps, "arm64-v8a") is None
+    url_app = App(name="u", package="org.x", source=UrlSource(url="https://example.org/a.apk"), skip=["1.0"])
+    sources.store("u", "universal", fake_apk(tmp_path, "1.0"), "https://example.org/a.apk")
+    assert sources.resolve_unblocked("u", url_app, "arm64-v8a") is None
+    assert sources.resolve_unblocked("never-cached", url_app, "arm64-v8a") is None
+    respx.get(releases_api(ST)).respond(json=[gh_release("25.12"), gh_release("25.11")])
+    mock_downloads()
+    assert sources.resolve_unblocked("smarttube", smarttube(["25.12", "25.11"]), "arm64-v8a") is None
+    assert len(respx.calls) == 3  # history, then one download per unknown release
+
+
+@respx.mock
+def test_fetch_cache_url(sources, fake_apks, tmp_path):
+    entry = sources.store("smarttube", "arm64-v8a", fake_apk(tmp_path, "25.11"), "")
+    rel = sources.resolve_unblocked("smarttube", smarttube(), "arm64-v8a")
+    assert rel.url == "cache://smarttube/25.11/arm64-v8a"
+    assert sources.fetch_apk(rel, None) == entry.path
+    # an entry with a source URL is served from the cache too, without a download
+    stored = sources.store("smarttube", "arm64-v8a", fake_apk(tmp_path, "25.12"), asset_url("25.12"))
+    assert sources.fetch_apk(Release("smarttube", "25.12", asset_url("25.12"), "25.12"), None) == stored.path
+    assert len(respx.calls) == 0
+    # a corrupt cached file is deleted and the fetch fails
+    entry.path.write_text("tampered")
+    with pytest.raises(SourceError, match="25.11"):
+        sources.fetch_apk(rel, None)
+    assert sources.cache.get("smarttube", "25.11", "arm64-v8a") is None
+    with pytest.raises(SourceError):
+        sources.fetch_apk(Release("smarttube", None, "cache://smarttube/9.9/arm64-v8a", None), None)

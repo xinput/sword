@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
@@ -25,6 +26,16 @@ from .url import read_json, write_json
 log = logging.getLogger(__name__)
 
 UNIVERSAL = "universal"
+
+# One lock per cache root, shared by every ApkCache on it: parallel apply runs store APKs at the same time, and an
+# unlocked index read-modify-write would lose rows (a later prune then deletes the unindexed file).
+_locks: dict[Path, threading.RLock] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock_for(root: Path) -> threading.RLock:
+    with _locks_guard:
+        return _locks.setdefault(root.resolve(), threading.RLock())
 
 
 @dataclass(frozen=True)
@@ -77,6 +88,7 @@ def _newer_first(entries: list[CacheEntry]) -> list[CacheEntry]:
 class ApkCache:
     def __init__(self, root: Path):
         self.root = root
+        self._lock = _lock_for(root)
 
     def store(self, app_id: str, abi: str, src: Path, source_url: str) -> CacheEntry:
         version = apk_info(src).version_name
@@ -88,16 +100,23 @@ class ApkCache:
         tmp = Path(tmp_name)
         try:
             shutil.copyfile(src, tmp)
-            os.replace(tmp, dest)
+            sha256, size = _sha256(tmp), tmp.stat().st_size
+            # the file goes in under the lock too, so a concurrent prune never sees it unindexed
+            with self._lock:
+                os.replace(tmp, dest)
+                entry = CacheEntry(app_id, version, abi, source_url, sha256, size, time.time(), dest)
+                # re-storing the same version/abi replaces the entry (same file name)
+                kept = [e for e in self.entries(app_id) if e.path != dest]
+                self._write(app_id, [*kept, entry])
         finally:
             tmp.unlink(missing_ok=True)
-        entry = CacheEntry(app_id, version, abi, source_url, _sha256(dest), dest.stat().st_size, time.time(), dest)
-        # re-storing the same version/abi replaces the entry (same file name)
-        kept = [e for e in self.entries(app_id) if e.path != dest]
-        self._write(app_id, [*kept, entry])
         return entry
 
     def entries(self, app_id: str) -> list[CacheEntry]:
+        with self._lock:
+            return self._entries(app_id)
+
+    def _entries(self, app_id: str) -> list[CacheEntry]:
         app_dir = self._dir(app_id)
         if not app_dir.is_dir():
             return []
@@ -128,11 +147,16 @@ class ApkCache:
             ok = False
         if not ok:
             log.warning("cached APK %s failed its checksum; deleting it", entry.path.name)
-            entry.path.unlink(missing_ok=True)
-            self._write(entry.app_id, [e for e in self.entries(entry.app_id) if e.path != entry.path])
+            with self._lock:
+                entry.path.unlink(missing_ok=True)
+                self._write(entry.app_id, [e for e in self.entries(entry.app_id) if e.path != entry.path])
         return ok
 
     def prune(self, app_id: str, keep: int, protect: AbstractSet[str]) -> list[CacheEntry]:
+        with self._lock:
+            return self._prune(app_id, keep, protect)
+
+    def _prune(self, app_id: str, keep: int, protect: AbstractSet[str]) -> list[CacheEntry]:
         entries = self.entries(app_id)
         newest: dict[str, float] = {}
         for e in entries:

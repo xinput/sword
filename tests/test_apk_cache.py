@@ -1,4 +1,5 @@
 import hashlib
+import threading
 import time
 from pathlib import Path
 
@@ -135,3 +136,25 @@ def test_migrate_v1_moves_and_is_idempotent(cache, tmp_path):
     assert cache.get("other", "3.0", "universal") is not None
     assert cache.migrate_v1(tmp_path / "cache", lambda p: "app") == 0
     assert len(cache.entries("app")) == 1
+
+
+def test_concurrent_store_keeps_every_entry(cache, tmp_path):
+    # parallel apply runs store APKs of the same app at once: no index row may be lost
+    n_threads, per_thread = 16, 8
+    barrier = threading.Barrier(n_threads)
+
+    def store(t: int) -> None:
+        srcs = [make(tmp_path, f"{t}.{i}") for i in range(per_thread)]
+        barrier.wait()
+        for src in srcs:
+            cache.store("app", "universal", src, f"http://u/{src.name}")
+
+    threads = [threading.Thread(target=store, args=(t,)) for t in range(n_threads)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    total = n_threads * per_thread
+    assert len(cache.entries("app")) == total
+    assert cache.prune("app", total, set()) == []
+    assert len(list((cache.root / "app").glob("*.apk"))) == total

@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from sword import config as cfg
 from sword.adb import Adb, ensure_pubkey
-from sword.config import Config, ConfigError
+from sword.config import Config, ConfigError, PlaystoreSource
 from sword.db import init_db
 from sword.notify import notifier_from_config
 from sword.runs import RunManager
@@ -63,6 +63,9 @@ def create_app(
             config_error = e.errors
             log.error("config.yaml is invalid: %s", e)
 
+        if config is not None:
+            _migrate_v1_cache(real_sources, settings.cache_dir, config)
+
         sessions = init_db(settings.db_path)
         holder: dict[str, AppState] = {}
         manager = RunManager(
@@ -102,3 +105,17 @@ def create_app(
         return {"status": "ok"}
 
     return app
+
+
+def _migrate_v1_cache(sources: Any, cache_dir: Any, config: Config) -> None:
+    """Move v1 flat cache files into the versioned APK cache (skipped while the config is invalid)."""
+    app_for_package = {
+        a.package: app_id for app_id, a in config.apps.items() if not isinstance(a.source, PlaystoreSource)
+    }
+    try:
+        moved = sources.cache.migrate_v1(cache_dir, app_for_package.get)
+    except OSError as e:
+        log.warning("cannot migrate the v1 APK cache: %s", e)
+        return
+    if moved:
+        log.info("moved %d v1 cached APKs into the versioned cache", moved)

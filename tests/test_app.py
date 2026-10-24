@@ -32,3 +32,27 @@ def test_settings_env(monkeypatch) -> None:
     s = Settings()
     assert (str(s.data_dir), s.retention_days, str(s.adb_key_file), s.github_token) == ("/x", 7, "/k", "t")
     assert s.keep_backups == 50
+
+
+def test_startup_migrates_v1_cache(tmp_settings: Settings) -> None:
+    import shutil
+    from pathlib import Path
+
+    import httpx
+
+    from sword.adb import FakeAdb
+    from sword.sources import Sources
+
+    apk = Path(__file__).parent / "fixtures" / "apk" / "test.apk"
+    tmp_settings.config_path.write_text(
+        "apps:\n  t:\n    name: T\n    package: org.example.test\n    source: {url: 'https://example.org/t.apk'}\n"
+    )
+    flat = tmp_settings.cache_dir / "apk" / ("a" * 64 + ".apk")
+    flat.parent.mkdir(parents=True)
+    shutil.copyfile(apk, flat)
+    with httpx.Client() as client:
+        sources = Sources(tmp_settings.cache_dir, None, client)
+        with TestClient(create_app(tmp_settings, adb=FakeAdb(), sources=sources, notifier_factory=lambda c: None)):
+            pass
+    assert not flat.exists()
+    assert [e.version for e in sources.cache.entries("t")] == ["1.2.3"]

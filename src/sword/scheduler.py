@@ -9,16 +9,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy import select
 from tzlocal import get_localzone
 
 from sword.config import Config
-from sword.db import retention
+from sword.db import Snapshot, retention
 
 log = logging.getLogger(__name__)
 
 APPLY_JOB = "apply"
 CHECK_JOB = "check"
 RETENTION_JOB = "retention"
+KEEP_CACHED_VERSIONS = 3
 
 
 def _timezone() -> Any:
@@ -90,6 +92,27 @@ class Scheduler:
 
     def _retention(self) -> None:
         s = self.manager.settings
+        config = self.get_config()
         with self.manager.session_factory() as session:
-            devices = {d.name for d in self.get_config().devices}
+            devices = {d.name for d in config.devices}
             retention(session, s.backups_dir, s.retention_days, s.keep_backups, devices)
+            installed = []
+            for name in sorted(devices):
+                snap = session.scalars(
+                    select(Snapshot)
+                    .where(Snapshot.device == name)
+                    .order_by(Snapshot.taken_at.desc(), Snapshot.id.desc())
+                ).first()
+                if snap is not None:
+                    installed.append(snap.app_versions or {})
+        cache = self.manager.sources.cache
+        for app_id, app in config.apps.items():
+            # never the version a device runs, nor the newest unblocked one (the fallback when the latest is blocked)
+            protect = {v for versions in installed if isinstance(v := versions.get(app_id), str)}
+            try:
+                newest = next((e.version for e in cache.entries(app_id) if e.version not in app.skip), None)
+                if newest is not None:
+                    protect.add(newest)
+                cache.prune(app_id, KEEP_CACHED_VERSIONS, protect)
+            except OSError as e:
+                log.warning("cannot prune the APK cache of %s: %s", app_id, e)

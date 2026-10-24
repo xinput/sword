@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from sword.settings import Settings
+from sword.sources.cache import ApkCache
 
 
 @pytest.fixture
@@ -11,6 +12,9 @@ def tmp_settings(tmp_path: Path) -> Settings:
 
 
 class StubSources:
+    def __init__(self, cache_dir: Path):
+        self.cache = ApkCache(cache_dir / "apk")
+
     def resolve(self, app_id, app, abi):
         raise RuntimeError("no network in tests")
 
@@ -38,7 +42,9 @@ def make_client(tmp_settings: Settings):
             else (Path(__file__).parent.parent / "examples/config.shield.yaml").read_text()
         )
         tmp_settings.config_path.write_text(text)
-        app = create_app(tmp_settings, adb=FakeAdb(), sources=StubSources(), notifier_factory=lambda c: None)
+        app = create_app(
+            tmp_settings, adb=FakeAdb(), sources=StubSources(tmp_settings.cache_dir), notifier_factory=lambda c: None
+        )
         client = TestClient(app, follow_redirects=False)
         client.__enter__()
         stack.append(client)

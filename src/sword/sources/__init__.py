@@ -10,11 +10,15 @@ from sword.config import App, GithubSource, PlaystoreSource, UrlSource
 
 from . import github
 from .apk import ApkInfo, apk_info
-from .models import Release, SourceError
+from .cache import UNIVERSAL, ApkCache, CacheEntry
+from .models import HistoryEntry, Release, SourceError
 from .url import download, read_json, write_json
+
+CACHE_SCHEME = "cache://"
 
 __all__ = [
     "ApkInfo",
+    "HistoryEntry",
     "Release",
     "SourceError",
     "Sources",
@@ -29,6 +33,7 @@ class Sources:
         self.cache_dir = Path(cache_dir)
         self.github_token = github_token
         self.client = client or httpx.Client(timeout=30, follow_redirects=True)
+        self.cache = ApkCache(self.cache_dir / "apk")
 
     # -- public API ---------------------------------------------------------
 
@@ -42,18 +47,84 @@ class Sources:
             return self._resolve_url(app_id, source)
         raise SourceError(f"app {app_id!r} has an unsupported source")
 
+    def history(self, app_id: str, app: App, abi: str) -> list[HistoryEntry]:
+        """Recent GitHub releases with an asset for `abi` (newest first); `[]` for other sources."""
+        source = app.source
+        if not isinstance(source, GithubSource):
+            return []
+        repo = source.github
+        cached = {e.source_url: e.version for e in self.cache.entries(app_id) if e.source_url}
+        out = []
+        for rel in github.release_history(self.client, self.cache_dir, repo, self.github_token):
+            url = github.find_asset(rel, repo, source.assets, abi)
+            if url is None:
+                continue
+            out.append(
+                HistoryEntry(
+                    str(rel.get("tag_name") or ""),
+                    url,
+                    bool(rel.get("prerelease")),
+                    str(rel.get("published_at") or ""),
+                    cached.get(url),
+                )
+            )
+        return out
+
+    def resolve_unblocked(self, app_id: str, app: App, abi: str) -> Release | None:
+        """Newest version not in `app.skip`: from the cache first, else (GitHub) from the release history."""
+        source = app.source
+        if isinstance(source, PlaystoreSource):
+            return None
+        for e in self.cache.entries(app_id):
+            if e.abi in (abi, UNIVERSAL) and e.version not in app.skip:
+                return Release(app_id, e.version, e.source_url or _cache_url(e), None)
+        if not isinstance(source, GithubSource):
+            return None
+        versions_path = self.cache_dir / "versions.json"
+        for h in self.history(app_id, app, abi):
+            if h.prerelease:  # never installed automatically, as with the latest release
+                continue
+            version = h.cached_version or read_json(versions_path).get(h.url)
+            if not isinstance(version, str):
+                # unknown until downloaded: read it once and remember it
+                path = self.fetch_apk(Release(app_id, None, h.url, h.tag), source.extract)
+                version = apk_info(path).version_name
+                versions = read_json(versions_path)
+                versions[h.url] = version
+                write_json(versions_path, versions)
+                if version in app.skip and path == self._apk_path(h.url):
+                    path.unlink(missing_ok=True)  # a blocked download is never installed: do not keep it
+            if version not in app.skip:
+                return Release(app_id, version, h.url, h.tag)
+        return None
+
     def fetch_apk(self, release: Release, extract: str | None) -> Path:
         if release.playstore:
             raise SourceError(f"{release.app_id} is a Play Store app and has no APK to download")
+        if release.url.startswith(CACHE_SCHEME):
+            return self._fetch_cached(release)
+        for e in self.cache.entries(release.app_id):
+            if e.source_url == release.url and self.cache.verify(e):
+                return e.path
         path = self._apk_path(release.url)
         if not path.exists():
             download(self.client, release.url, path, extract)
         return path
 
+    def store(self, app_id: str, abi: str, path: Path, url: str) -> CacheEntry:
+        return self.cache.store(app_id, abi, path, url)
+
     def apk_info(self, path: Path) -> ApkInfo:
         return apk_info(path)
 
     # -- internals ----------------------------------------------------------
+
+    def _fetch_cached(self, release: Release) -> Path:
+        version, _, abi = release.url.removeprefix(f"{CACHE_SCHEME}{release.app_id}/").rpartition("/")
+        entry = self.cache.get(release.app_id, version, abi)
+        if entry is None or entry.abi != abi or not self.cache.verify(entry):
+            raise SourceError(f"cached APK of {release.app_id} {version} ({abi}) is missing or corrupt")
+        return entry.path
 
     def _apk_path(self, url: str) -> Path:
         return self.cache_dir / "apk" / f"{hashlib.sha256(url.encode()).hexdigest()}.apk"
@@ -98,6 +169,10 @@ class Sources:
         }
         write_json(state_path, state)
         return Release(app_id, version, url, None)
+
+
+def _cache_url(entry: CacheEntry) -> str:
+    return f"{CACHE_SCHEME}{entry.app_id}/{entry.version}/{entry.abi}"
 
 
 def suggest_patterns(asset_names: list[str], abi: str) -> list[str]:

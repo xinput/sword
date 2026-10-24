@@ -2,15 +2,24 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from sword.config import Config
-from sword.db import Run, init_db
+from sword.config import App, Config, Device, GithubSource
+from sword.db import Run, Snapshot, init_db
 from sword.scheduler import Scheduler
+from sword.sources import cache as cache_mod
+from sword.sources.apk import ApkInfo
+from sword.sources.cache import ApkCache
+
+
+class StubSources:
+    def __init__(self, cache_dir):
+        self.cache = ApkCache(cache_dir / "apk")
 
 
 class StubManager:
     def __init__(self, sm, settings):
         self.session_factory = sm
         self.settings = settings
+        self.sources = StubSources(settings.cache_dir)
         self.calls: list[tuple] = []
 
     def start_all(self, kind, trigger):
@@ -109,3 +118,32 @@ def test_check_job_follows_drift_schedule(env):
         sch.reload()
         assert sch.next_check() is None
         assert sch.next_run() is not None
+
+
+def test_retention_prunes_cache_protecting_installed_and_newest_unblocked(env, tmp_settings, tmp_path, monkeypatch):
+    sch, mgr, state, sm = env
+    monkeypatch.setattr(cache_mod, "apk_info", lambda p: ApkInfo(*p.read_text().split("|")))
+    clock = iter(range(1, 100))
+    monkeypatch.setattr(cache_mod, "time", type("T", (), {"time": staticmethod(lambda: float(next(clock)))}))
+    cache = mgr.sources.cache
+    for i in range(1, 7):  # downloaded in version order: 6.0 is the newest download
+        src = tmp_path / f"{i}.apk"
+        src.write_text(f"org.x|{i}.0")
+        cache.store("x", "universal", src, "")
+    state["config"] = Config(
+        apps={
+            "x": App(
+                name="X", package="org.x", source=GithubSource(github="a/b", assets=["x"]), skip=["6.0", "5.0", "4.0"]
+            )
+        },
+        devices=[Device(name="a", host="h", profile="p")],
+    )
+    old = datetime.now(UTC) - timedelta(hours=1)
+    with sm() as s:
+        s.add(Snapshot(device="a", taken_at=old, app_versions={"x": "2.0"}))  # superseded by the next one
+        s.add(Snapshot(device="a", app_versions={"x": "1.0"}))
+        s.add(Snapshot(device="gone", app_versions={"x": "2.0"}))  # not a configured device
+        s.commit()
+    sch._retention()
+    # newest 3 downloads (6.0, 5.0, 4.0) + installed 1.0 + newest unblocked 3.0; only 2.0 goes
+    assert sorted(e.version for e in cache.entries("x")) == ["1.0", "3.0", "4.0", "5.0", "6.0"]
