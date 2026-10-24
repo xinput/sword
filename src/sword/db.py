@@ -1,11 +1,12 @@
 """History database (SQLite): runs, steps, snapshots, backups, logs, plus retention."""
 
 import re
+from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, create_engine, delete, event, update
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, delete, event, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 Trigger = Literal["schedule", "manual"]
@@ -97,6 +98,25 @@ class LogRow(Base):
     message: Mapped[str] = mapped_column(Text)
 
 
+class DeviceStatus(Base):
+    """Derived state of one device: what the last plan found. Never desired state."""
+
+    __tablename__ = "device_status"
+
+    device: Mapped[str] = mapped_column(String(128), primary_key=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    reachable: Mapped[bool] = mapped_column(Boolean, default=True)
+    drift: Mapped[str] = mapped_column(Text, default="[]")  # JSON lists of {step_id, action, target, before, after}
+    updates: Mapped[str] = mapped_column(Text, default="[]")
+    warnings: Mapped[str] = mapped_column(Text, default="[]")  # JSON list of strings
+    drift_fp: Mapped[str] = mapped_column(String(64), default="")
+    update_fp: Mapped[str] = mapped_column(String(64), default="")
+    notified_drift_fp: Mapped[str] = mapped_column(String(64), default="")
+    notified_update_fp: Mapped[str] = mapped_column(String(64), default="")
+    notified_reachable: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_run_id: Mapped[int | None] = mapped_column(Integer, default=None)
+
+
 def init_db(path: Path) -> sessionmaker[Session]:
     engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
 
@@ -117,11 +137,15 @@ def abort_running(session: Session) -> int:
     return res.rowcount
 
 
-def retention(session: Session, backups_dir: Path, days: int, keep_backups: int) -> None:
+def retention(
+    session: Session, backups_dir: Path, days: int, keep_backups: int, devices: AbstractSet[str] | None = None
+) -> None:
     cutoff = _now() - timedelta(days=days)
     session.execute(delete(Run).where(Run.started_at < cutoff))
     session.execute(delete(LogRow).where(LogRow.ts < cutoff))
     session.execute(delete(Snapshot).where(Snapshot.taken_at < cutoff))
+    if devices is not None:
+        session.execute(delete(DeviceStatus).where(DeviceStatus.device.not_in(devices)))
     if backups_dir.is_dir():
         for dev_dir in backups_dir.iterdir():
             if dev_dir.is_symlink() or not dev_dir.is_dir():

@@ -1,0 +1,112 @@
+"""Drift status: split a plan into drift and updates, store it per device and derive the notifications."""
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from sqlalchemy.orm import Session
+
+from sword.db import DeviceStatus, _now
+from sword.notify import Notifier, Priority
+from sword.planner import Plan, Step
+from sword.state import DeviceState
+
+_MAX_LINES = 5
+
+
+def classify(step: Step, state: DeviceState) -> Literal["drift", "update"]:
+    """An install of an app that is already on the device is an update; everything else is drift."""
+    if step.action == "install_apk" and step.data.get("package") in state.installed:
+        return "update"
+    return "drift"
+
+
+def fingerprint(steps: list[Step]) -> str:
+    if not steps:
+        return ""
+    return hashlib.sha256("\n".join(sorted(s.id for s in steps)).encode()).hexdigest()
+
+
+def _entry(step: Step) -> dict[str, Any]:
+    return {
+        "step_id": step.id,
+        "action": step.action,
+        "target": step.target,
+        "before": step.before,
+        "after": step.after,
+    }
+
+
+def record(session: Session, device: str, plan: Plan, state: DeviceState, run_id: int) -> DeviceStatus:
+    drift = [s for s in plan.steps if classify(s, state) == "drift"]
+    updates = [s for s in plan.steps if classify(s, state) == "update"]
+    row = session.get(DeviceStatus, device) or DeviceStatus(device=device)
+    row.checked_at = _now()
+    row.reachable = True
+    row.drift = json.dumps([_entry(s) for s in drift])
+    row.updates = json.dumps([_entry(s) for s in updates])
+    row.warnings = json.dumps(plan.warnings)
+    row.drift_fp = fingerprint(drift)
+    row.update_fp = fingerprint(updates)
+    row.last_run_id = run_id
+    session.add(row)
+    session.commit()
+    return row
+
+
+def record_unreachable(session: Session, device: str, run_id: int) -> None:
+    """Mark the device unreachable; the last lists stay so the UI can show them as stale."""
+    row = session.get(DeviceStatus, device) or DeviceStatus(device=device)
+    row.reachable = False
+    row.last_run_id = run_id
+    session.add(row)
+    session.commit()
+
+
+@dataclass
+class Notice:
+    title: str
+    message: str
+    priority: Priority
+    marks: dict[str, Any] = field(default_factory=dict)  # notified_* values to store once the notice is sent
+
+
+def notices(row: DeviceStatus, notify_updates: bool) -> list[Notice]:
+    """Notifications that the stored status calls for (pure; the caller marks them sent)."""
+    out: list[Notice] = []
+    dev = row.device
+    if row.reachable:
+        if not row.notified_reachable:
+            out.append(Notice(f"{dev}: reachable again", "", "low", {"notified_reachable": True}))
+        drift = json.loads(row.drift)
+        if row.drift_fp and row.drift_fp != row.notified_drift_fp:
+            lines = [f"{e['action']} {e['target']}" for e in drift[:_MAX_LINES]]
+            out.append(
+                Notice(f"{dev}: {len(drift)} drifted", "\n".join(lines), "default", {"notified_drift_fp": row.drift_fp})
+            )
+        elif not row.drift_fp and row.notified_drift_fp:
+            out.append(Notice(f"{dev}: back in sync", "", "low", {"notified_drift_fp": ""}))
+        updates = json.loads(row.updates)
+        if notify_updates and row.update_fp and row.update_fp != row.notified_update_fp:
+            lines = [f"{e['target']} {e['before'] or 'new'} -> {e['after'] or '?'}" for e in updates[:_MAX_LINES]]
+            out.append(
+                Notice(f"{dev}: {len(updates)} updates", "\n".join(lines), "low", {"notified_update_fp": row.update_fp})
+            )
+    elif row.notified_reachable:
+        out.append(Notice(f"{dev}: unreachable", "", "default", {"notified_reachable": False}))
+    return out
+
+
+def send_notices(session: Session, device: str, notifier: Notifier, notify_updates: bool) -> None:
+    row = session.get(DeviceStatus, device)
+    if row is None:
+        return
+    for notice in notices(row, notify_updates):
+        # a failed send leaves the mark unset, so the next check tries again
+        if notifier.send(notice.title, notice.message or notice.title, notice.priority):
+            for key, value in notice.marks.items():
+                setattr(row, key, value)
+    if row.reachable and not row.update_fp:
+        row.notified_update_fp = ""  # updates gone: the same ones may notify again later
+    session.commit()

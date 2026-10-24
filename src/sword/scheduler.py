@@ -81,4 +81,5 @@ class Scheduler:
     def _retention(self) -> None:
         s = self.manager.settings
         with self.manager.session_factory() as session:
-            retention(session, s.backups_dir, s.retention_days, s.keep_backups)
+            devices = {d.name for d in self.get_config().devices}
+            retention(session, s.backups_dir, s.retention_days, s.keep_backups, devices)
