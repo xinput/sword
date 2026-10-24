@@ -115,9 +115,12 @@ class FakeAdb:
             return ""
         return self.states.pop(0) if len(self.states) > 1 else self.states[0]
 
-    def _reply(self, cmd: str) -> Result | str | None:
-        """The reply for `cmd` (longest matching prefix; a list replies in turn, its last item repeats)."""
-        matches = [k for k in self.replies if cmd.startswith(k)]
+    def _reply(self, cmd: str, exact: bool = False) -> Result | str | None:
+        """The reply for `cmd`: the longest matching prefix, or (`exact`) the key equal to `cmd`.
+
+        A list replies in turn; its last item repeats.
+        """
+        matches = [k for k in self.replies if k == cmd] if exact else [k for k in self.replies if cmd.startswith(k)]
         if not matches:
             return None
         reply = self.replies[max(matches, key=len)]
@@ -143,7 +146,8 @@ class FakeAdb:
         key = " ".join(("install", serial, str(apk), *flag))
         if key in self.fail_on:
             return self._failed()
-        reply = self._reply(key)
+        # exact: a reply for the plain install never answers the -d one (or the other way round)
+        reply = self._reply(key, exact=True)
         if reply is None:
             return self._ok()
         if isinstance(reply, Result):

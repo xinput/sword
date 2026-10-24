@@ -138,3 +138,11 @@ def test_adb_install_downgrade_flag(adb, tmp_path):
     f.fail_on.add(f"install s {apk}")
     assert f.install("s", apk).ok is False
     assert f.calls == [("install", "s", str(apk), "-d"), ("install", "s", str(apk)), ("install", "s", str(apk))]
+
+
+def test_fake_adb_install_reply_is_exact(tmp_path):
+    f = FakeAdb()
+    apk = tmp_path / "a.apk"
+    f.replies[f"install s {apk}"] = "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n"
+    assert f.install("s", apk, downgrade=True).ok  # the plain install's reply does not answer -d
+    assert f.install("s", apk).ok is False

@@ -21,7 +21,15 @@ from sword.db import BackupRow, Run, Snapshot, StepRow
 from sword.planner import OTA_PACKAGE, Plan, Step, plan, restore_from_backup, restore_from_profile
 from sword.settings import Settings
 from sword.sources import CACHE_SCHEME, Release, SourceError, Sources
-from sword.state import HOME_CMD, DeviceState, StateError, parse_home, read_state, short_component
+from sword.state import (
+    HOME_CMD,
+    DeviceState,
+    StateError,
+    parse_home,
+    parse_packages,
+    read_state,
+    short_component,
+)
 
 CONNECT_TIMEOUT = 120.0
 CONNECT_INTERVAL = 2.0
@@ -111,6 +119,8 @@ class _Runner:
         self.profile: Profile
         self.serial = ""
         self.abi = ""
+        # a rollback step changed the device (enable, uninstall): a failure after it still re-reads the device
+        self.touched = False
         self.run: Run | None = None
         self.seq = 0
         self.statuses: dict[str, str] = {}
@@ -409,6 +419,44 @@ class _Runner:
         url = f"{CACHE_SCHEME}{spec.app_id}/{entry.version}/{entry.abi}"
         return self.sources.fetch_apk(Release(spec.app_id, entry.version, url, None), extract)
 
+    def rollback_checks(self, spec: RollbackSpec, app: App, state: DeviceState) -> None:
+        """Refusals that need the device state; they run before the backup, so nothing is written or changed."""
+        pkg = app.package
+        r = self.sh("pm", "list", "packages", "-s", shlex.quote(pkg))
+        if not r.ok:
+            raise _RunFailed("failed", f"cannot check whether {pkg} is a system package: {_output(r)}")
+        if pkg in parse_packages(r.stdout):
+            raise _RunFailed("failed", f"{app.name} ({pkg}) is a system package and cannot be rolled back")
+        current = state.versions.get(spec.app_id) if pkg in state.installed else None
+        if current is not None and spec.target == current:
+            raise _RunFailed("failed", f"{app.name} {current} is already installed")
+
+    def still_installed(self, pkg: str) -> bool | None:
+        """Whether `pkg` is installed according to `pm list packages`; None when that cannot be read."""
+        r = self.sh("pm", "list", "packages", shlex.quote(pkg))
+        return pkg in parse_packages(r.stdout) if r.ok else None
+
+    def keep_home(self, spec: RollbackSpec, state: DeviceState) -> None:
+        """Re-enable the stock launcher before the profile's launcher app is uninstalled: the TV keeps a HOME.
+
+        It is not disabled again here; the next apply does that after the HOME readback.
+        """
+        launcher = self.profile.launcher
+        if launcher is None or launcher.app != spec.app_id or not launcher.replaces:
+            return
+        stock = launcher.replaces
+        if stock not in state.disabled:
+            return
+        step = Step(f"enable_pkg:{stock}", "enable_pkg", stock, "disabled", "enabled")
+        self.event("info", f"{step.id}: start", step.id)
+        t0 = self.clock()
+        r = self.sh("pm", "enable", "--user", "0", shlex.quote(stock))
+        if not r.ok:
+            # without a HOME to fall back to, the launcher app is never uninstalled
+            raise self.fail_step(step, _output(r) or f"pm enable {stock} failed", self.ms_since(t0))
+        self.touched = True
+        self.ok_step(step, _output(r), self.ms_since(t0))
+
     def fail_step(self, step: Step, out: str, ms: int = 0, summary: str | None = None) -> _RunFailed:
         """Record `step` as failed; the returned error ends the run with `summary` (default: the output)."""
         self.record(step, "failed", out, ms)
@@ -436,6 +484,8 @@ class _Runner:
         step = dataclasses.replace(step, after=info.version_name)
         if info.package != pkg:
             raise self.fail_step(step, f"APK package {info.package} does not match {pkg}")
+        if current is not None and info.version_name == current:
+            raise self.fail_step(step, f"{app.name} {current} is already installed")
         if _is_url(spec.target):
             self.store(spec.app_id, path, spec.target)
         self.event("info", f"{step.id}: start", step.id)
@@ -451,21 +501,36 @@ class _Runner:
         if not spec.allow_data_loss:
             raise self.fail_step(step, f"{DOWNGRADE_MESSAGE}\n{out}", self.ms_since(t0), DOWNGRADE_MESSAGE)
         # the data-losing path the user allowed: full uninstall, then a plain install
+        self.keep_home(spec, state)
         first = out
         un = Step(f"uninstall_pkg:{pkg}", "uninstall_pkg", pkg, current, None)
         self.event("info", f"{un.id}: start", un.id)
         t1 = self.clock()
         u = self.sh("pm", "uninstall", shlex.quote(pkg))
-        if not u.ok:
-            raise self.fail_step(un, _output(u) or f"pm uninstall {pkg} failed", self.ms_since(t1))
-        self.ok_step(un, _output(u), self.ms_since(t1))
+        un_ms = self.ms_since(t1)
+        un_out = _output(u) or ("" if u.ok else f"pm uninstall {pkg} failed")
+        still = None if u.ok else self.still_installed(pkg)
+        if still:
+            raise self.fail_step(un, un_out, un_ms)  # the app and its data are still there
+        self.touched = True
+        if still is None and not u.ok:
+            un_out += f"\ncannot tell whether {pkg} is still installed; installing anyway"
+        elif not u.ok:
+            un_out += f"\n{pkg} is no longer installed"
+        # reinstall right away: nothing (not even a DB write) may stand between the uninstall and the install
         t2 = self.clock()
         r = self.adb.install(self.serial, path)
+        ms = self.ms_since(t2)
+        if u.ok or still is False:
+            self.ok_step(un, un_out, un_ms)
+        else:
+            self.record(un, "failed", un_out, un_ms)
+            self.event("error", f"{un.id}: failed: {un_out}", un.id, "failed")
         out = "\n".join(p for p in (f"install -d: {first}", _output(r)) if p)
         if not r.ok:
             msg = f"{app.name} is now uninstalled; the next apply reinstalls the newest unblocked version"
-            raise self.fail_step(step, out, self.ms_since(t2), msg)
-        self.ok_step(step, out, self.ms_since(t2))
+            raise self.fail_step(step, out, ms, msg)
+        self.ok_step(step, out, ms)
 
     def reset_roles(self, app_id: str, state: DeviceState) -> None:
         """Set the keyboard / launcher again when the rolled back app is one of them (HOME is read back)."""
@@ -509,8 +574,18 @@ class _Runner:
             return "ok", "backup written"
         if target is not None:
             spec, app = target
+            self.rollback_checks(spec, app, state)
             self.backup()
-            self.rollback(spec, app, state)
+            try:
+                self.rollback(spec, app, state)
+            except _RunFailed:
+                if self.touched:
+                    # the device changed before the failure: store what it looks like now (best effort)
+                    try:
+                        self.wrap_up()
+                    except Exception:
+                        log.exception("cannot re-read %s after the failed rollback", self.req.device)
+                raise
             self.reset_roles(spec.app_id, state)
             return self.wrap_up()
         p = self.make_plan(state)
@@ -603,12 +678,14 @@ def run_device(
             reason = summary
         except Exception as e:  # noqa: BLE001 -- any crash ends the run as failed, with the reason stored
             session.rollback()
+            runner.final = None  # a crash stores no device status
             status, summary = "failed", f"{type(e).__name__}: {e}"
             reason = f"run failed: {summary}"
         rid = run.id
         if status == "unreachable":
             _write_status(session_factory, req.device, lambda s: drift.record_unreachable(s, req.device, rid))
-        elif reason is None and runner.final is not None:
+        elif runner.final is not None:
+            # set by a run that went through, or by a rollback that failed after changing the device
             p, state = runner.final
             _write_status(session_factory, req.device, lambda s: drift.record(s, req.device, p, state, rid))
         # finalize the row first; events (guarded in runner.event) come after

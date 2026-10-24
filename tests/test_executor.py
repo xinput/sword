@@ -166,6 +166,7 @@ def make_adb(
         "getprop ro.product.cpu.abi": "arm64-v8a\n",
         "pm list packages -u": pkgs(*sorted(installed | disabled | {"com.known.only"})),
         "pm list packages -d": pkgs(*sorted(disabled)),
+        "pm list packages -s": "",  # no system packages among the apps
         "pm list packages": pkgs(*sorted(installed | disabled)),
         f"dumpsys package {ST}": f"versionName={versions[ST]}\n" if ST in versions else "",
         f"dumpsys package {LK}": f"versionName={versions[LK]}\n" if LK in versions else "",
@@ -1221,3 +1222,178 @@ def test_rollback_status_resolve_failure_keeps_run(env, tmp_path):
     sources.releases["leankey"] = RuntimeError("boom")
     status, _ = rollback(env, up_to_date_adb(), sources)
     assert status == "changed"
+
+
+# -- rollback fix round 1 ---------------------------------------------------------
+
+REAL_DOWNGRADE = Result(
+    False,
+    "",
+    "adb: failed to install /x.apk: Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version "
+    "code 2850 is older than current 2900]",
+    1,
+)
+
+
+def test_rollback_real_adb_failure_format(env, tmp_path):
+    apk = tmp_path / APK
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = REAL_DOWNGRADE
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "changed"
+    assert mutating(adb) == [f"install {apk} -d", f"pm uninstall {ST}", f"install {apk}"]
+
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = Result(
+        False, "", "adb: failed to install /x.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures differ]", 1
+    )
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    assert mutating(adb) == [f"install {apk} -d"]
+    assert not any(c[0] == "shell" and c[2].startswith("pm uninstall") for c in adb.calls)
+
+
+def test_rollback_failure_after_uninstall_writes_status(env, tmp_path):
+    apk = tmp_path / APK
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    adb.fail_on = {f"install {SER} {apk}"}
+    gone = pkgs(PROJ, STOCK, LK)
+    full = pkgs(PROJ, STOCK, ST, LK)
+    adb.replies["pm list packages"] = [full, full, gone]  # read, backup, read after the failure
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    run = runs(env[1])[0]
+    assert run.summary == "SmartTube is now uninstalled; the next apply reinstalls the newest unblocked version"
+    with env[1]() as s:
+        snaps = list(s.scalars(select(Snapshot).order_by(Snapshot.id)))
+    assert len(snaps) == 2 and ST not in snaps[-1].packages["installed"]
+    row = status_row(env[1])
+    assert row is not None and row.last_run_id == run.id
+    assert "install_apk:smarttube" in [e["step_id"] for e in json.loads(row.drift)]
+
+    # a failure before any device change stores no status
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    status, _ = rollback(env, adb, rb_sources(tmp_path))
+    assert status == "failed"
+    assert status_row(env[1]).last_run_id == run.id
+
+
+def test_rollback_refuses_system_package(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.replies[f"pm list packages -s {ST}"] = pkgs(ST)
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    assert runs(env[1])[0].summary == f"SmartTube ({ST}) is a system package and cannot be rolled back"
+    assert mutating(adb) == [] and not any(c[0] == "install" for c in adb.calls)
+    assert not any(c[0] == "shell" and c[2].startswith("pm uninstall") for c in adb.calls)
+    assert steps(env[1]) == {}
+    with env[1]() as s:
+        assert s.scalars(select(BackupRow)).all() == []
+
+    # the check cannot run: refused too
+    adb = up_to_date_adb()
+    adb.fail_on = {f"pm list packages -s {ST}"}
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed" and mutating(adb) == []
+    assert runs(env[1])[-1].summary.startswith(f"cannot check whether {ST} is a system package")
+
+
+def test_rollback_launcher_reenables_stock_before_uninstall(env, tmp_path):
+    home = f"{ST}/.Home"
+    apk = tmp_path / APK
+    adb = up_to_date_adb()  # STOCK is disabled
+    adb.replies[HOME_CMD] = [f"priority=0\n{h}\n" for h in (home, home, home, home)]
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True, config=launcher_config())
+    assert status == "changed"
+    assert mutating(adb) == [
+        f"install {apk} -d",
+        f"pm enable --user 0 {STOCK}",
+        f"pm uninstall {ST}",
+        f"install {apk}",
+        f"cmd package set-home-activity {home}",
+    ]
+    rows = steps(env[1])
+    assert list(rows) == [f"enable_pkg:{STOCK}", f"uninstall_pkg:{ST}", "install_apk:smarttube", "set_home:smarttube"]
+    assert rows[f"enable_pkg:{STOCK}"].action == "enable_pkg" and rows[f"enable_pkg:{STOCK}"].status == "ok"
+
+    # the stock launcher cannot be enabled: the launcher app is never uninstalled
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    adb.fail_on = {f"pm enable --user 0 {STOCK}"}
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True, config=launcher_config())
+    assert status == "failed"
+    assert mutating(adb) == [f"install {apk} -d", f"pm enable --user 0 {STOCK}"]
+
+    # -d works: nothing is uninstalled, the stock launcher stays disabled
+    adb = up_to_date_adb()
+    adb.replies[HOME_CMD] = [f"priority=0\n{h}\n" for h in (home, home, home, home)]
+    rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True, config=launcher_config())
+    assert mutating(adb) == [f"install {apk} -d", f"cmd package set-home-activity {home}"]
+
+
+def test_rollback_uninstall_failure_checks_package(env, tmp_path):
+    apk = tmp_path / APK
+    # pm uninstall reports a failure but the package is gone: reinstall
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    adb.fail_on = {f"pm uninstall {ST}"}
+    adb.replies[f"pm list packages {ST}"] = ""
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "changed"
+    assert mutating(adb) == [f"install {apk} -d", f"pm uninstall {ST}", f"install {apk}"]
+    assert f"{ST} is no longer installed" in steps(env[1])[f"uninstall_pkg:{ST}"].output
+
+    # gone, and the reinstall fails: the "now uninstalled" message
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    adb.fail_on = {f"pm uninstall {ST}", f"install {SER} {apk}"}
+    adb.replies[f"pm list packages {ST}"] = ""
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    assert runs(env[1])[-1].summary.startswith("SmartTube is now uninstalled")
+
+    # cannot tell: the reinstall is tried (harmless if the app is still there)
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    adb.fail_on = {f"pm uninstall {ST}", f"pm list packages {ST}"}
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "partial"
+    assert mutating(adb) == [f"install {apk} -d", f"pm uninstall {ST}", f"install {apk}"]
+
+
+def test_rollback_installs_before_recording_uninstall(env, tmp_path, monkeypatch):
+    apk = tmp_path / APK
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    seen: dict[str, int] = {}
+    record = ex._Runner.record
+
+    def spy(self, step, status, output="", duration_ms=0):
+        seen[step.id] = sum(1 for c in adb.calls if c[0] == "install")
+        record(self, step, status, output, duration_ms)
+
+    monkeypatch.setattr(ex._Runner, "record", spy)
+    rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert seen[f"uninstall_pkg:{ST}"] == 2  # the reinstall already ran when the uninstall row is written
+
+
+def test_rollback_refuses_installed_version(env, tmp_path):
+    adb = up_to_date_adb()
+    status, _ = rollback(env, adb, rb_sources(tmp_path, version="29.0"), target="29.0", allow_data_loss=True)
+    assert status == "failed"
+    assert runs(env[1])[0].summary == "SmartTube 29.0 is already installed"
+    assert mutating(adb) == [] and not any(c[0] == "install" for c in adb.calls)
+    with env[1]() as s:
+        assert s.scalars(select(BackupRow)).all() == []
+
+    # a history URL is only known after the download: refused before any install
+    adb = up_to_date_adb()
+    sources = default_sources(tmp_path)
+    sources.apk_versions["smarttube"] = "29.0"
+    status, _ = rollback(env, adb, sources, target="https://example.com/st-29.apk", allow_data_loss=True)
+    assert status == "failed"
+    assert runs(env[1])[-1].summary == "SmartTube 29.0 is already installed"
+    assert not any(c[0] == "install" for c in adb.calls)
