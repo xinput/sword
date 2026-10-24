@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Dashboard - {{ device.name }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>{{ device.name }}</h1>
+{% with tab="dashboard" %}{% include "partials/device_tabs.html" %}{% endwith %}
+{% include "partials/dashboard_live.html" %}
+{% endblock %}
