@@ -33,6 +33,7 @@ PROTECTED_FLOOR: tuple[str, ...] = (
 # Values that end up in device shell commands: only plain Android names are allowed.
 PACKAGE_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$")
 PROTECTED_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+(\.\*)?$")
+IDENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 ACTIVITY_RE = re.compile(r"^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$")
 
 
@@ -161,6 +162,14 @@ def _validate(cfg: Config) -> list[str]:
     for app_id, app in cfg.apps.items():
         if not PACKAGE_RE.fullmatch(app.package):
             errors.append(f"app {app_id!r}: package {app.package!r} is not a valid package name")
+    for kind, names in (
+        ("app id", cfg.apps),
+        ("profile name", cfg.profiles),
+        ("device name", [d.name for d in cfg.devices]),
+    ):
+        for n in names:
+            if not IDENT_RE.fullmatch(n):
+                errors.append(f"{kind} {n!r} must match [A-Za-z0-9][A-Za-z0-9_-]{{0,63}}")
     seen: set[str] = set()
     for d in cfg.devices:
         if d.name in seen:

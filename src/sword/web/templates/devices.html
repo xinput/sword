@@ -8,7 +8,7 @@
 <tbody>
 {% for r in rows %}
 <tr>
-  <td data-label="Name"><a href="/devices/{{ r.device.name }}">{{ r.device.name }}</a></td>
+  <td data-label="Name"><a href="/devices/{{ r.device.name|urlencode }}">{{ r.device.name }}</a></td>
   <td data-label="Host">{{ r.device.host }}:{{ r.device.port }}</td>
   <td data-label="Online">{{ r.online }}</td>
   <td data-label="Model">{{ r.snapshot.model if r.snapshot else "–" }}</td>

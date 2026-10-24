@@ -209,3 +209,27 @@ def test_update_config_validates_and_reloads(make_client) -> None:
     st.update_config(sched)
     assert st.config.schedule == "0 5 * * *"
     assert st.scheduler.next_run().hour == 5
+
+
+def test_hostile_device_name_rejected(make_client) -> None:
+    client = make_client()
+    profile = state(client).config.devices[0].profile
+    before = state(client).settings.config_path.read_text()
+    for bad in ("');alert(1);('", "a/b", "a?b", "a#b"):
+        r = client.post("/devices", data={"name": bad, "host": "h", "port": "5555", "profile": profile})
+        assert r.status_code == 400
+        assert "device name" in r.text
+        assert "<script>alert" not in r.text
+    d = state(client).config.devices[0]
+    r = client.post(f"/devices/{d.name}/edit", data={"name": "x/y", "host": d.host, "port": "1", "profile": profile})
+    assert r.status_code == 400 and "device name" in r.text
+    assert state(client).settings.config_path.read_text() == before
+
+
+def test_no_inline_handlers_and_urlencoded_links(make_client) -> None:
+    client = make_client()
+    name = state(client).config.devices[0].name
+    for path in ("/devices", f"/devices/{name}", "/runs"):
+        text = client.get(path).text.lower()
+        assert "onsubmit=" not in text and "onclick=" not in text
+    assert 'data-confirm="Remove' in client.get(f"/devices/{name}").text

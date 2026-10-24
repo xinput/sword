@@ -1,4 +1,5 @@
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -131,7 +132,7 @@ def edit_device(
         st.update_config(edit)
     except ConfigError as e:
         return _detail_page(request, name, 400, e.errors)
-    return redirect(f"/devices/{new_name}", "device saved")
+    return redirect(f"/devices/{quote(new_name, safe='')}", "device saved")
 
 
 @router.post("/devices/{name}/delete")
@@ -159,5 +160,5 @@ def run_device(
     try:
         run_id = st.manager.start(RunRequest(kind=kind, device=name, trigger="manual"))  # type: ignore[arg-type]
     except RunBusy as e:
-        return redirect(f"/devices/{name}", str(e))
+        return redirect(f"/devices/{quote(name, safe='')}", str(e))
     return redirect(f"/runs/{run_id}")

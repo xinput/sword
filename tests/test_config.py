@@ -221,3 +221,14 @@ def test_rejects_bad_launcher_activity(activity):
 @pytest.mark.parametrize("activity", ["org.example.kb/.Main", "org.example.kb/org.example.kb.ui.Main$Inner"])
 def test_accepts_launcher_activity(activity):
     assert parse(doc(profile_launcher={**LAUNCHER, "activity": activity})).profiles["p"].launcher.activity == activity
+
+
+@pytest.mark.parametrize("bad", ["a/b", "a b", "a?b", "a#b", "a%b", "');alert(1);('", "-x", "x" * 65, ""])
+def test_rejects_unsafe_identifiers(bad):
+    text = yaml.safe_dump({"profiles": {"p": {}}, "devices": [{"name": bad, "host": "h", "profile": "p"}]})
+    with pytest.raises(ConfigError, match="device name"):
+        parse(text)
+    with pytest.raises(ConfigError, match="profile name"):
+        parse(yaml.safe_dump({"profiles": {bad: {}}}))
+    with pytest.raises(ConfigError, match="app id"):
+        parse(yaml.safe_dump({"apps": {bad: {"name": "x", "package": "a.b", "source": {"playstore": True}}}}))

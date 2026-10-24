@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Run #{{ run.id }} - S.W.O.R.D.{% endblock %}
 {% block content %}
-<h1>Run #{{ run.id }}: {{ run.kind }} on <a href="/devices/{{ run.device }}">{{ run.device }}</a></h1>
+<h1>Run #{{ run.id }}: {{ run.kind }} on <a href="/devices/{{ run.device|urlencode }}">{{ run.device }}</a></h1>
 <dl class="facts">
   <dt>Status</dt><dd id="run-status">{% with status=run.status %}{% include "partials/status.html" %}{% endwith %}</dd>
   <dt>Trigger</dt><dd>{{ run.trigger }}</dd>

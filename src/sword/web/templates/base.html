@@ -22,5 +22,11 @@
 {% if flash %}<div class="flash" role="status">{{ flash }}</div>{% endif %}
 {% block content %}{% endblock %}
 </main>
+<script>
+document.addEventListener("submit", function (e) {
+  var m = e.target.dataset && e.target.dataset.confirm;
+  if (m && !confirm(m)) e.preventDefault();
+});
+</script>
 </body>
 </html>

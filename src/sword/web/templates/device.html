@@ -4,10 +4,10 @@
 <h1>{{ device.name }}</h1>
 {% include "partials/errors.html" %}
 <div class="toolbar">
-  <form class="inline" method="post" action="/devices/{{ device.name }}/run?kind=plan"><button>Plan</button></form>
-  <form class="inline" method="post" action="/devices/{{ device.name }}/run?kind=apply"><button class="primary">Apply</button></form>
-  <form class="inline" method="post" action="/devices/{{ device.name }}/run?kind=backup"><button>Backup</button></form>
-  <a class="btn" href="/backups?device={{ device.name }}">Restore</a>
+  <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=plan"><button>Plan</button></form>
+  <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=apply"><button class="primary">Apply</button></form>
+  <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=backup"><button>Backup</button></form>
+  <a class="btn" href="/backups?device={{ device.name|urlencode }}">Restore</a>
 </div>
 
 <h2>Latest snapshot</h2>
@@ -43,7 +43,7 @@
 </table>
 
 <h2>Edit</h2>
-<form class="stack" method="post" action="/devices/{{ device.name }}/edit">
+<form class="stack" method="post" action="/devices/{{ device.name|urlencode }}/edit">
   <label>Name <input name="name" required value="{{ device.name }}"></label>
   <label>Host <input name="host" required value="{{ device.host }}"></label>
   <label>Port <input name="port" type="number" min="1" max="65535" value="{{ device.port }}"></label>
@@ -54,7 +54,7 @@
   </label>
   <button class="primary">Save</button>
 </form>
-<form method="post" action="/devices/{{ device.name }}/delete" onsubmit="return confirm('Remove {{ device.name }}?')">
+<form method="post" action="/devices/{{ device.name|urlencode }}/delete" data-confirm="Remove {{ device.name }}?">
   <p><button class="danger">Remove device</button></p>
 </form>
 {% endblock %}
