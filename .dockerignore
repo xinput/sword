@@ -1,0 +1,14 @@
+.git
+.github
+.venv
+.superpowers
+.pytest_cache
+.ruff_cache
+__pycache__
+*.py[cod]
+tests
+docs
+data
+tmpdata
+Dockerfile
+docker-compose*.yml

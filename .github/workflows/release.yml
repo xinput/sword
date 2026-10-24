@@ -1,0 +1,115 @@
+name: Release
+
+# Auto-releases every push to main that passes CI: bumps the patch version,
+# tags it, creates a GitHub release and dispatches the Docker image build.
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Skip runs for the bot's own bump commit.
+    if: |
+      github.repository == 'xinput/sword' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_commit.author.email != '41898282+github-actions[bot]@users.noreply.github.com'
+    runs-on: [self-hosted, linux, x64, docker]
+    steps:
+      - name: Ensure git and GitHub CLI are installed
+        run: |
+          set -euo pipefail
+          if ! command -v git >/dev/null || ! command -v gh >/dev/null; then
+            SUDO=""
+            command -v sudo >/dev/null && SUDO=sudo
+            $SUDO apt-get update -y
+            command -v git >/dev/null || $SUDO apt-get install -y git
+            if ! command -v gh >/dev/null; then
+              $SUDO apt-get install -y curl gnupg
+              curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | $SUDO tee /usr/share/keyrings/githubcli-archive-keyring.gpg > /dev/null
+              $SUDO chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg
+              echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | $SUDO tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+              $SUDO apt-get update -y
+              $SUDO apt-get install -y gh
+            fi
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Release exactly the commit CI tested. If main moved on meanwhile,
+          # the bump push below fails and the newer commit's run releases.
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      - name: Bump version
+        id: bump
+        run: |
+          set -euo pipefail
+          # Bumps pyproject.toml and refreshes uv.lock.
+          uv version --bump patch
+          echo "version=$(uv version --short)" >> "$GITHUB_OUTPUT"
+
+      - name: Build release notes
+        run: |
+          set -euo pipefail
+          prev_tag=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          if [ -n "$prev_tag" ]; then
+            range="${prev_tag}..HEAD"
+          else
+            range="HEAD"
+          fi
+          git log "$range" --pretty=format:'- %s' --no-merges > "$RUNNER_TEMP/release_notes.txt"
+          if [ ! -s "$RUNNER_TEMP/release_notes.txt" ]; then
+            echo "- chore: version bump" > "$RUNNER_TEMP/release_notes.txt"
+          fi
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Commit version bump
+        run: |
+          set -euo pipefail
+          git add pyproject.toml uv.lock
+          git commit -m "chore: bump version to ${{ steps.bump.outputs.version }}"
+          git push origin HEAD:main
+
+      - name: Tag release
+        run: |
+          set -euo pipefail
+          tag="v${{ steps.bump.outputs.version }}"
+          git tag -a "$tag" -F "$RUNNER_TEMP/release_notes.txt"
+          git push origin "$tag"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="v${{ steps.bump.outputs.version }}"
+          gh release create "$tag" --title "$tag" --generate-notes
+
+      - name: Trigger Docker image build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # A GITHUB_TOKEN-authored tag push does not trigger `push: tags`,
+          # so dispatch the workflow explicitly at the tag.
+          gh workflow run docker.yml --ref "v${{ steps.bump.outputs.version }}"
