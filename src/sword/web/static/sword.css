@@ -44,6 +44,7 @@ dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1re
 dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 pre.log { background: var(--surface); border: 1px solid var(--border); padding: .6rem; max-height: 24rem; overflow: auto; white-space: pre-wrap; font-size: .85rem; }
+pre.file { background: var(--surface); border: 1px solid var(--border); padding: .6rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
 .lvl-warn { color: var(--warn); } .lvl-error { color: var(--bad); }
 @media (max-width: 640px) {
   table.cards thead { display: none; }

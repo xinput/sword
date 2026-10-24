@@ -1,0 +1,26 @@
+{% set base = "/devices/" ~ device.name|urlencode ~ "/files" %}
+<div id="files">
+{% include "partials/file_crumbs.html" %}
+{% if offline is not none %}
+<div class="banner" role="alert"><strong>{{ device.name }} is offline: {{ offline }}.</strong></div>
+{% else %}
+<table class="cards">
+<thead><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr></thead>
+<tbody>
+{% for e in entries %}
+<tr data-kind="{{ e.kind }}">
+  <td data-label="Name">
+  {%- if e.kind == "dir" %}<a href="{{ base }}?{{ q[e.name] }}">{{ e.name }}/</a>
+  {%- elif e.kind == "file" %}<a href="{{ base }}/view?{{ q[e.name] }}">{{ e.name }}</a>
+  {%- elif e.target_path %}<a href="{{ base }}{% if not e.target_is_dir %}/view{% endif %}?{{ {"path": e.target_path}|urlencode }}">{{ e.name }}</a> &rarr; <code>{{ e.link_target }}</code>
+  {%- else %}{{ e.name }} &rarr; <code>{{ e.link_target }}</code> <span class="lock">(outside {{ "/sdcard" }})</span>
+  {%- endif %}</td>
+  <td data-label="Size">{% if e.kind == "file" %}{{ e.size }}{% endif %}</td>
+  <td data-label="Modified">{{ e.mtime.strftime("%Y-%m-%d %H:%M") }}</td>
+  <td>{% if e.kind == "file" %}<a href="{{ base }}/download?{{ q[e.name] }}">Download</a>{% endif %}</td>
+</tr>
+{% else %}<tr><td>Empty folder.</td></tr>{% endfor %}
+</tbody>
+</table>
+{% endif %}
+</div>

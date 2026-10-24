@@ -1,20 +1,24 @@
 """Device tools: dashboard, package explorer and file browser."""
 
 import logging
+import posixpath
+import secrets
 import shlex
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import select
 
 from sword.adb import Result
 from sword.config import PACKAGE_RE, Config, ConfigError, Device, Profile, resolve_profile, set_member
 from sword.db import Snapshot
 from sword.devtools import dashboard as dash
+from sword.devtools import files as fs
 from sword.devtools import packages as pk
 from sword.devtools.live import DeviceOffline, audit, open_device
 from sword.web.deps import AppState, get_state, redirect, render, templates
@@ -277,3 +281,145 @@ def package_force_stop(request: Request, name: str, package: str) -> Response:
         return None if r.ok else _failure(r)
 
     return _device_write(st, device, "force-stop", pkg, run)
+
+
+# -- file browser ----------------------------------------------------------------------
+# reads only: no device lock, no audit rows
+
+
+def _path(raw: str) -> str:
+    # before any shell call: the path goes into device commands (quoted as well)
+    try:
+        return fs.safe_path(raw)
+    except fs.PathError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+def _crumbs(path: str) -> list[tuple[str, str]]:
+    """(label, query) per folder from the root down to `path`."""
+    parts = path[len(fs.ROOT) :].strip("/").split("/") if path != fs.ROOT else []
+    crumbs = [(fs.ROOT, urlencode({"path": fs.ROOT}))]
+    for i, part in enumerate(parts):
+        crumbs.append((part, urlencode({"path": "/".join([fs.ROOT, *parts[: i + 1]])})))
+    return crumbs
+
+
+def _stat(st: AppState, device: Device, path: str) -> tuple[str, fs.FileStat]:
+    """Serial and stat of a regular file; 400 outside the root or for a folder, 404 when missing, 503 offline."""
+    try:
+        ser = open_device(st.manager.adb, device)
+        info = fs.read_stat(st.manager.adb, ser, path)
+    except fs.PathError as e:
+        raise HTTPException(400, str(e)) from None
+    except FileNotFoundError:
+        raise HTTPException(404, f"{path} not found on {device.name}") from None
+    if not info.regular:
+        raise HTTPException(400, f"{path} is not a file")
+    return ser, info
+
+
+def _pull(st: AppState, ser: str, path: str) -> Path:
+    """`adb pull` to a random name under <data>/tmp; the temp file is gone again when this raises."""
+    tmp = st.settings.tmp_dir
+    tmp.mkdir(parents=True, exist_ok=True)
+    # never derived from the remote name
+    local = tmp / f"pull-{secrets.token_hex(16)}"
+    try:
+        r = st.manager.adb.pull(ser, path, local)
+        if not r.ok:
+            raise HTTPException(502, f"adb pull failed: {_failure(r)}")
+    except BaseException:
+        local.unlink(missing_ok=True)
+        raise
+    return local
+
+
+@router.get("/devices/{name}/files")
+def device_files(request: Request, name: str, path: str = "") -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    p = _path(path)
+    # the page itself never waits for the device: the listing loads on `load`
+    return render(request, "device_files.html", device=device, query=urlencode({"path": p}))
+
+
+@router.get("/devices/{name}/files/live")
+def device_files_live(request: Request, name: str, path: str = "") -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    p = _path(path)
+    ctx = {"device": device, "crumbs": _crumbs(p), "entries": [], "offline": None}
+    try:
+        listing = fs.read_listing(st.manager.adb, open_device(st.manager.adb, device), p)
+    except DeviceOffline as e:
+        return render(request, "partials/files_live.html", **{**ctx, "offline": e.reason})
+    except fs.PathError as e:
+        raise HTTPException(400, str(e)) from None
+    except FileNotFoundError:
+        raise HTTPException(404, f"{p} not found on {device.name}") from None
+    q = {e.name: urlencode({"path": posixpath.join(p, e.name)}) for e in listing.entries}
+    return render(request, "partials/files_live.html", **{**ctx, "entries": listing.entries, "q": q})
+
+
+@router.get("/devices/{name}/files/view")
+def device_file_view(request: Request, name: str, path: str = "") -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    p = _path(path)
+    ctx = {"device": device, "crumbs": _crumbs(posixpath.dirname(p)), "query": urlencode({"path": p})}
+    try:
+        ser, info = _stat(st, device, p)
+    except DeviceOffline as e:
+        return render(
+            request, "device_file_view.html", **ctx, file_name=posixpath.basename(p), offline=e.reason, error=None
+        )
+    text, error = None, None
+    if info.size <= fs.VIEW_LIMIT:
+        try:
+            local = _pull(st, ser, p)
+        except HTTPException as e:
+            error = e.detail
+        else:
+            try:
+                # strict: anything that is not UTF-8 is offered as a download instead
+                text = local.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                pass
+            finally:
+                local.unlink(missing_ok=True)
+    return render(
+        request,
+        "device_file_view.html",
+        **ctx,
+        file_name=posixpath.basename(p),
+        offline=None,
+        size=info.size,
+        text=text,
+        error=error,
+    )
+
+
+@router.get("/devices/{name}/files/download")
+def device_file_download(request: Request, name: str, path: str = "") -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    p = _path(path)
+    try:
+        ser, info = _stat(st, device, p)
+    except DeviceOffline as e:
+        raise HTTPException(503, f"{device.name} is offline: {e.reason}") from None
+    if info.size > fs.DOWNLOAD_LIMIT:
+        raise HTTPException(413, f"{p} is larger than 2 GiB")
+    local = _pull(st, ser, p)
+    try:
+        size = local.stat().st_size
+    except BaseException:
+        local.unlink(missing_ok=True)
+        raise
+    # RFC 5987: any name, any bytes, without breaking the header
+    disposition = f"attachment; filename*=UTF-8''{quote(posixpath.basename(p), safe='')}"
+    return StreamingResponse(
+        fs.TempStream(local),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": disposition, "Content-Length": str(size)},
+    )

@@ -28,3 +28,7 @@ class Settings(BaseSettings):
     @property
     def cache_dir(self) -> Path:
         return self.data_dir / "cache"
+
+    @property
+    def tmp_dir(self) -> Path:
+        return self.data_dir / "tmp"

@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Files - {{ device.name }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>{{ device.name }}</h1>
+{% with tab="files" %}{% include "partials/device_tabs.html" %}{% endwith %}
+<div id="files" hx-get="/devices/{{ device.name|urlencode }}/files/live?{{ query }}" hx-trigger="load" hx-swap="outerHTML">
+  <p class="lock">Reading the device&hellip;</p>
+</div>
+{% endblock %}
