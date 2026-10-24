@@ -428,3 +428,18 @@ def test_fetch_cache_url(sources, fake_apks, tmp_path):
     assert sources.cache.get("smarttube", "25.11", "arm64-v8a") is None
     with pytest.raises(SourceError):
         sources.fetch_apk(Release("smarttube", None, "cache://smarttube/9.9/arm64-v8a", None), None)
+
+
+@respx.mock
+def test_fetch_url_source_serves_the_requested_version(sources, fake_apks, tmp_path):
+    url = "https://example.org/a.apk"
+    for v in ("1.0", "2.0"):
+        sources.store("u", "universal", fake_apk(tmp_path, v), url)
+    app = App(name="u", package="org.x", source=UrlSource(url=url), skip=["2.0"])
+    rel = sources.resolve_unblocked("u", app, "arm64-v8a")
+    assert (rel.version, rel.url) == ("1.0", url)
+    assert sources.fetch_apk(rel, None).read_text() == "org.x|1.0"
+    # the URL now serves 3.0: the cached files of the same URL are not that version
+    route = respx.get(url).respond(content=b"org.x|3.0")
+    assert sources.fetch_apk(Release("u", "3.0", url, None), None).read_text() == "org.x|3.0"
+    assert route.call_count == 1

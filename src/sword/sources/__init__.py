@@ -104,7 +104,9 @@ class Sources:
         if release.url.startswith(CACHE_SCHEME):
             return self._fetch_cached(release)
         for e in self.cache.entries(release.app_id):
-            if e.source_url == release.url and self.cache.verify(e):
+            # a URL source keeps one URL across versions: the cached file must be the requested version
+            same = e.source_url == release.url and release.version in (None, e.version)
+            if same and self.cache.verify(e):
                 return e.path
         path = self._apk_path(release.url)
         if not path.exists():

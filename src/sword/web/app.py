@@ -1,6 +1,7 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
@@ -29,6 +30,8 @@ from sword.web import (
 from sword.web.deps import WEB_DIR, AppState
 
 log = logging.getLogger(__name__)
+
+V1_MIGRATED = ".v1-migrated"  # marker in cache/apk: the one-time v1 cache migration is done
 
 
 def create_app(
@@ -107,13 +110,21 @@ def create_app(
     return app
 
 
-def _migrate_v1_cache(sources: Any, cache_dir: Any, config: Config) -> None:
-    """Move v1 flat cache files into the versioned APK cache (skipped while the config is invalid)."""
+def _migrate_v1_cache(sources: Any, cache_dir: Path, config: Config) -> None:
+    """Move v1 flat cache files into the versioned APK cache once (skipped while the config is invalid).
+
+    Flat files written after the marker are download staging of `Sources.fetch_apk` and stay where they are.
+    """
+    marker = cache_dir / "apk" / V1_MIGRATED
+    if marker.exists():
+        return
     app_for_package = {
         a.package: app_id for app_id, a in config.apps.items() if not isinstance(a.source, PlaystoreSource)
     }
     try:
         moved = sources.cache.migrate_v1(cache_dir, app_for_package.get)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
     except OSError as e:
         log.warning("cannot migrate the v1 APK cache: %s", e)
         return

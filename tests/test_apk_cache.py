@@ -158,3 +158,14 @@ def test_concurrent_store_keeps_every_entry(cache, tmp_path):
     assert len(cache.entries("app")) == total
     assert cache.prune("app", total, set()) == []
     assert len(list((cache.root / "app").glob("*.apk"))) == total
+
+
+def test_verify_keeps_a_file_stored_again_meanwhile(cache, tmp_path):
+    import dataclasses
+
+    e = cache.store("app", "universal", make(tmp_path, "1.0"), "")
+    # an entry read before a concurrent re-store of the same version/abi: its checksum is no longer the indexed one
+    stale = dataclasses.replace(e, sha256="0" * 64)
+    assert cache.verify(stale) is False
+    assert e.path.exists()
+    assert cache.get("app", "1.0", "universal") == e

@@ -146,8 +146,12 @@ class ApkCache:
         except OSError:
             ok = False
         if not ok:
-            log.warning("cached APK %s failed its checksum; deleting it", entry.path.name)
             with self._lock:
+                current = [e for e in self.entries(entry.app_id) if e.path == entry.path]
+                # stored again since `entry` was read (hashed outside the lock): the new file is not ours to delete
+                if current and current[0].sha256 != entry.sha256:
+                    return False
+                log.warning("cached APK %s failed its checksum; deleting it", entry.path.name)
                 entry.path.unlink(missing_ok=True)
                 self._write(entry.app_id, [e for e in self.entries(entry.app_id) if e.path != entry.path])
         return ok

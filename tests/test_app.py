@@ -34,7 +34,7 @@ def test_settings_env(monkeypatch) -> None:
     assert s.keep_backups == 50
 
 
-def test_startup_migrates_v1_cache(tmp_settings: Settings) -> None:
+def test_startup_migrates_v1_cache_once(tmp_settings: Settings) -> None:
     import shutil
     from pathlib import Path
 
@@ -54,5 +54,11 @@ def test_startup_migrates_v1_cache(tmp_settings: Settings) -> None:
         sources = Sources(tmp_settings.cache_dir, None, client)
         with TestClient(create_app(tmp_settings, adb=FakeAdb(), sources=sources, notifier_factory=lambda c: None)):
             pass
-    assert not flat.exists()
-    assert [e.version for e in sources.cache.entries("t")] == ["1.2.3"]
+        assert not flat.exists()
+        assert [e.version for e in sources.cache.entries("t")] == ["1.2.3"]
+        # once only: later flat files are v1 download staging and stay
+        shutil.copyfile(apk, flat)
+        with TestClient(create_app(tmp_settings, adb=FakeAdb(), sources=sources, notifier_factory=lambda c: None)):
+            pass
+        assert flat.exists()
+        assert len(sources.cache.entries("t")) == 1
