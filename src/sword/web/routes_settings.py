@@ -6,7 +6,18 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import Response
 from sqlalchemy import select
 
-from sword.config import KEY_RE, Config, ConfigError, Setting
+from sword.config import (
+    KEY_RE,
+    Config,
+    ConfigError,
+    Setting,
+    drop_setting,
+    is_child,
+    profile_rows,
+    put_setting,
+    resolve_profile,
+    revert_setting,
+)
 from sword.db import Snapshot
 from sword.web.deps import get_state, redirect, render, require_config
 
@@ -32,19 +43,23 @@ def _page(request: Request, profile: str, status_code: int = 200, errors: list[s
                 select(Snapshot).where(Snapshot.device == name).order_by(Snapshot.taken_at.desc(), Snapshot.id.desc())
             ).first()
             current[name] = (snap.settings or {}) if snap else {}
+    # resolved rows; for a child each carries its marker, and rows the child removes are listed too
     rows = [
         {
-            "setting": x,
-            "id": f"{x.ns}/{x.key}",
-            "vals": [(n, current[n].get(f"{x.ns}/{x.key}", "–")) for n in devices],
+            "setting": r["item"],
+            "id": f"{r['ns']}/{r['key']}",
+            "vals": [(n, current[n].get(f"{r['ns']}/{r['key']}", "–")) for n in devices],
+            "marker": r["marker"],
+            "parent_value": r.get("parent_value"),
         }
-        for x in config.profiles[profile].settings
+        for r in profile_rows(config, profile)["settings"]
     ]
     return render(
         request,
         "settings.html",
         status_code,
         profile=profile,
+        parent=config.profiles[profile].extends,
         profiles=list(config.profiles),
         rows=rows,
         devices=devices,
@@ -73,13 +88,19 @@ def save_setting(
     st = get_state(request)
     if profile not in config.profiles:
         raise HTTPException(404, "unknown profile")
-    if action not in ("add", "edit", "remove"):
-        raise HTTPException(400, "action must be add, edit or remove")
-    current = config.profiles[profile].settings
+    if action not in ("add", "edit", "remove", "revert"):
+        raise HTTPException(400, "action must be add, edit, remove or revert")
+    if action == "revert":
+        if not is_child(config.profiles[profile]):
+            raise HTTPException(400, f"profile {profile} is a base profile and has no parent to revert to")
+        # rows the child removed are not in the resolved settings but can be reverted
+        if not any(f"{r['ns']}/{r['key']}" == orig for r in profile_rows(config, profile)["settings"]):
+            raise HTTPException(404, "unknown setting")
+    current = resolve_profile(config, profile).settings
     if action in ("edit", "remove") and not any(f"{x.ns}/{x.key}" == orig for x in current):
         raise HTTPException(404, "unknown setting")
     form = {"ns": ns, "key": key, "value": value}
-    if action != "remove":
+    if action in ("add", "edit"):
         errors = []
         if ns not in NAMESPACES:
             errors.append("namespace must be global, secure or system")
@@ -93,16 +114,21 @@ def save_setting(
             return _page(request, profile, 400, errors, form)
 
     def apply(c: Config) -> Config:
-        rows = c.profiles[profile].settings
+        o_ns, _, o_key = orig.partition("/")
         if action == "remove":
-            rows[:] = [x for x in rows if f"{x.ns}/{x.key}" != orig]
-        elif action == "add":
-            rows.append(Setting(ns=ns, key=key, value=value))  # type: ignore[arg-type]
+            drop_setting(c, profile, o_ns, o_key)
+        elif action == "revert":
+            revert_setting(c, profile, o_ns, o_key)
         else:
-            rows[:] = [
-                Setting(ns=ns, key=key, value=value) if f"{x.ns}/{x.key}" == orig else x  # type: ignore[arg-type]
-                for x in rows
-            ]
+            new = Setting(ns=ns, key=key, value=value)  # type: ignore[arg-type]
+            if action == "edit" and (ns, key) != (o_ns, o_key):
+                prof = c.profiles[profile]
+                if not is_child(prof):
+                    # a renamed row keeps its position in a base profile, as in v1
+                    prof.settings = [new if (x.ns, x.key) == (o_ns, o_key) else x for x in prof.settings]
+                    return c
+                drop_setting(c, profile, o_ns, o_key)
+            put_setting(c, profile, new)
         return c
 
     try:

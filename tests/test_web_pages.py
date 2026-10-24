@@ -4,8 +4,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 from sqlalchemy import select
 
+from sword.config import parse, resolve_profile
 from sword.db import LogRow, Run, Snapshot
 from sword.executor import Event
 from sword.runs import _Bus
@@ -15,6 +17,9 @@ NAV = ["/devices", "/apps", "/debloat", "/settings", "/runs", "/backups", "/logs
 PKG_A = "com.example.alpha"
 PKG_B = "com.example.beta"
 BACKUP = "20260101-120000.txt"
+EXAMPLE = Path(__file__).parent.parent / "examples/config.shield.yaml"
+KATNISS = "com.google.android.katniss"  # in the example's shield disable list
+DNS = "global/default_dns_server"  # the first setting of the example's shield profile
 
 
 def state(client):
@@ -66,6 +71,20 @@ def picks(*items):
 def profile_of(client):
     st = state(client)
     return st.config.profiles[dev(client).profile]
+
+
+def with_kid(make_client, **kid):
+    """Client on the example config plus a child profile `kid` that extends `shield`."""
+    data = yaml.safe_load(EXAMPLE.read_text())
+    data["profiles"]["kid"] = {"extends": "shield", **kid}
+    return make_client(yaml.safe_dump(data))
+
+
+def saved(client, profile):
+    """The profile as written to config.yaml (raw YAML data); the file must still parse."""
+    text = state(client).settings.config_path.read_text()
+    parse(text)
+    return yaml.safe_load(text)["profiles"][profile]
 
 
 @pytest.mark.parametrize("path", NAV)
@@ -199,6 +218,62 @@ def test_debloat_post_409_on_invalid_config(make_client) -> None:
     assert client.get("/debloat").status_code == 200
 
 
+def test_debloat_save_on_child_writes_delta(make_client) -> None:
+    client = with_kid(make_client)
+    parent = saved(client, "shield")
+    r = client.post("/debloat", data={"profile": "kid", **picks(f"{KATNISS}|uninstall", f"{PKG_A}|disable")})
+    assert r.status_code == 303
+    kid = saved(client, "kid")
+    assert kid["extends"] == "shield"
+    assert kid["disable"]["remove"] == [KATNISS] and kid["disable"]["add"] == [PKG_A]
+    assert kid["uninstall"]["add"] == [KATNISS] and not kid["uninstall"].get("remove")
+    assert saved(client, "shield") == parent  # the parent is untouched
+    resolved = resolve_profile(state(client).config, "kid")
+    assert KATNISS in resolved.uninstall and KATNISS not in resolved.disable and PKG_A in resolved.disable
+
+
+def test_debloat_keep_on_child_reverts(make_client) -> None:
+    client = with_kid(make_client, disable={"add": [PKG_A]})
+    client.post("/debloat", data={"profile": "kid", **picks(f"{KATNISS}|uninstall")})
+    r = client.post("/debloat", data={"profile": "kid", **picks(f"{KATNISS}|disable", f"{PKG_A}|keep")})
+    assert r.status_code == 303
+    kid = saved(client, "kid")
+    assert not kid["disable"].get("add") and not kid["disable"].get("remove")
+    assert not kid["uninstall"].get("add") and not kid["uninstall"].get("remove")
+    # keep for an inherited package removes it from the child
+    client.post("/debloat", data={"profile": "kid", **picks(f"{KATNISS}|keep")})
+    assert saved(client, "kid")["disable"]["remove"] == [KATNISS]
+
+
+def test_debloat_base_saves_plain_lists_as_v1(make_client) -> None:
+    client = make_client()
+    before = saved(client, "shield")
+    r = client.post("/debloat", data={"profile": "shield", **picks(f"{PKG_A}|disable", f"{KATNISS}|uninstall")})
+    assert r.status_code == 303
+    after = saved(client, "shield")
+    assert "extends" not in after
+    assert after["disable"] == [p for p in before["disable"] if p != KATNISS] + [PKG_A]
+    assert after["uninstall"] == before["uninstall"] + [KATNISS]
+
+
+def test_debloat_child_page_shows_markers(make_client) -> None:
+    client = with_kid(make_client, disable={"add": [PKG_A], "remove": [KATNISS]})
+    r = client.get("/debloat?profile=kid")
+    assert r.status_code == 200
+    for m in ("inherited", "added", "removed"):
+        assert f'class="marker {m}"' in r.text
+    assert KATNISS in r.text and 'href="/profiles/shield"' in r.text
+    assert 'class="marker' not in client.get("/debloat?profile=shield").text
+
+
+def test_debloat_child_protects_inherited_keyboard(make_client) -> None:
+    client = with_kid(make_client)
+    kb = state(client).config.apps["leankey"].package
+    r = client.post("/debloat", data={"profile": "kid", **picks(f"{kb}|disable")})
+    assert r.status_code == 400 and kb in r.text
+    assert routes_debloat._profile_roles(state(client).config, "kid")[kb] == "keyboard of profile kid"
+
+
 # -- settings -----------------------------------------------------------------
 
 
@@ -250,6 +325,83 @@ def test_settings_validation(make_client) -> None:
         client.post("/settings", data={"profile": d.profile, "action": "remove", "orig": "global/zzz"}).status_code
         == 404
     )
+
+
+def test_settings_edit_on_child_writes_set(make_client) -> None:
+    client = with_kid(make_client)
+    base = {"profile": "kid", "action": "edit", "orig": DNS, "ns": "global"}
+    r = client.post("/settings", data={**base, "key": "default_dns_server", "value": "1.1.1.1"})
+    assert r.status_code == 303
+    kid = saved(client, "kid")
+    assert kid["settings"]["set"] == [{"ns": "global", "key": "default_dns_server", "value": "1.1.1.1"}]
+    assert not kid["settings"].get("remove")
+    assert saved(client, "shield")["settings"][0]["value"] == "198.51.100.6"
+    # an edit that renames an inherited setting removes the parent key and sets the new one
+    r = client.post("/settings", data={**base, "key": "other_key", "value": "2"})
+    assert r.status_code == 303
+    kid = saved(client, "kid")
+    assert kid["settings"]["set"] == [{"ns": "global", "key": "other_key", "value": "2"}]
+    assert kid["settings"]["remove"] == [{"ns": "global", "key": "default_dns_server"}]
+
+
+def test_settings_remove_on_child_writes_remove(make_client) -> None:
+    client = with_kid(make_client)
+    parent = saved(client, "shield")
+    r = client.post("/settings", data={"profile": "kid", "action": "remove", "orig": DNS})
+    assert r.status_code == 303
+    kid = saved(client, "kid")
+    assert kid["settings"]["remove"] == [{"ns": "global", "key": "default_dns_server"}]
+    assert not kid["settings"].get("set")
+    assert saved(client, "shield") == parent
+
+
+def test_settings_revert_on_child(make_client) -> None:
+    over = {"ns": "global", "key": "default_dns_server", "value": "1.1.1.1"}
+    client = with_kid(make_client, settings={"set": [over]})
+    page = client.get("/settings?profile=kid")
+    assert page.status_code == 200
+    assert 'class="marker overridden"' in page.text and "parent: 198.51.100.6" in page.text
+    assert "Revert to parent" in page.text
+    r = client.post("/settings", data={"profile": "kid", "action": "revert", "orig": DNS})
+    assert r.status_code == 303
+    kid = saved(client, "kid")
+    assert not kid["settings"].get("set") and not kid["settings"].get("remove")
+    # a removed row is shown struck through with a revert button, and reverting brings it back
+    client.post("/settings", data={"profile": "kid", "action": "remove", "orig": DNS})
+    page = client.get("/settings?profile=kid")
+    assert 'class="marker removed"' in page.text and "Revert to parent" in page.text and "<del>" in page.text
+    assert client.post("/settings", data={"profile": "kid", "action": "revert", "orig": DNS}).status_code == 303
+    cfg = state(client).config
+    assert resolve_profile(cfg, "kid").settings == cfg.profiles["shield"].settings
+    assert (
+        client.post("/settings", data={"profile": "kid", "action": "revert", "orig": "global/zzz"}).status_code == 404
+    )
+
+
+def test_settings_revert_on_base_400(make_client) -> None:
+    client = make_client()
+    text = state(client).settings.config_path.read_text()
+    r = client.post("/settings", data={"profile": "shield", "action": "revert", "orig": DNS})
+    assert r.status_code == 400
+    assert state(client).settings.config_path.read_text() == text
+    assert "Revert to parent" not in client.get("/settings?profile=shield").text
+
+
+def test_settings_base_saves_plain_list_as_v1(make_client) -> None:
+    client = make_client()
+    before = saved(client, "shield")["settings"]
+    add = {"profile": "shield", "action": "add", "ns": "secure", "key": "foo", "value": "1"}
+    assert client.post("/settings", data=add).status_code == 303
+    edit = {"profile": "shield", "action": "edit", "orig": DNS, "ns": "global", "key": "dns2", "value": "9.9.9.9"}
+    assert client.post("/settings", data=edit).status_code == 303
+    rows = saved(client, "shield")["settings"]
+    # plain list; a renamed row keeps its position as in v1
+    assert rows == [
+        {"ns": "global", "key": "dns2", "value": "9.9.9.9"},
+        *before[1:],
+        {"ns": "secure", "key": "foo", "value": "1"},
+    ]
+    assert 'class="marker' not in client.get("/settings?profile=shield").text
 
 
 # -- backups ------------------------------------------------------------------

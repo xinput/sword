@@ -9,7 +9,17 @@ from fastapi.responses import Response
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from sword.config import IDENT_RE, App, Config, ConfigError, GithubSource, PlaystoreSource, UrlSource
+from sword.config import (
+    IDENT_RE,
+    App,
+    Config,
+    ConfigError,
+    GithubSource,
+    PlaystoreSource,
+    UrlSource,
+    resolve_profile,
+    set_member,
+)
 from sword.db import Snapshot
 from sword.sources import SourceError, list_release_assets, suggest_patterns
 from sword.web.deps import AppState, get_state, redirect, render, require_config
@@ -107,11 +117,12 @@ def verify(st: AppState, app: App) -> None:
 
 
 def _used_by(config: Config, app_id: str) -> list[str]:
-    return [
-        name
-        for name, p in config.profiles.items()
-        if app_id in p.apps or p.keyboard == app_id or (p.launcher is not None and p.launcher.app == app_id)
-    ]
+    used = []
+    for name in config.profiles:
+        p = resolve_profile(config, name)
+        if app_id in p.apps or p.keyboard == app_id or (p.launcher is not None and p.launcher.app == app_id):
+            used.append(name)
+    return used
 
 
 def _catalog(st: AppState) -> list[dict]:
@@ -122,6 +133,7 @@ def _catalog(st: AppState) -> list[dict]:
     for d in st.config.devices:
         snap = _latest_snapshot(st, d.name)
         installed[d.name] = (snap.app_versions or {}) if snap is not None else {}
+    resolved = {name: resolve_profile(st.config, name) for name in st.config.profiles}
     rows = []
     for app_id, app in st.config.apps.items():
         latest, error = "–", None
@@ -147,7 +159,7 @@ def _catalog(st: AppState) -> list[dict]:
                 "latest": latest,
                 "error": error,
                 "installed": [(d.name, installed[d.name].get(app_id) or "–") for d in st.config.devices],
-                "profiles": [(name, app_id in p.apps) for name, p in st.config.profiles.items()],
+                "profiles": [(name, app_id in p.apps) for name, p in resolved.items()],
             }
         )
     return rows
@@ -377,11 +389,7 @@ def assign_app(
     st = get_state(request)
 
     def change(c: Config) -> Config:
-        listed = c.profiles[profile].apps
-        if action == "add" and app not in listed:
-            listed.append(app)
-        elif action == "remove":
-            c.profiles[profile].apps = [a for a in listed if a != app]
+        set_member(c, profile, "apps", app, action == "add")
         return c
 
     try:

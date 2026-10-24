@@ -10,11 +10,26 @@
   <button>Show</button>
 </form>
 {% if profile %}
+{% if parent %}<p>Profile {{ profile }} extends <a href="/profiles/{{ parent|urlencode }}">{{ parent }}</a>; saving writes only the differences.</p>{% endif %}
+{% macro marker(r) %}{% if r.marker %} <span class="marker {{ r.marker }}">{{ r.marker }}</span>{% endif %}{% endmacro %}
+{% macro revert(r) %}
+    <form method="post" action="/settings">
+      <input type="hidden" name="profile" value="{{ profile }}">
+      <input type="hidden" name="action" value="revert">
+      <input type="hidden" name="orig" value="{{ r.id }}">
+      <button>Revert to parent</button>
+    </form>
+{%- endmacro %}
 <table class="cards">
 <thead><tr><th>Namespace</th><th>Key</th><th>Wanted value</th>{% for d in devices %}<th>On {{ d }}</th>{% endfor %}<th></th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr>
+  {% if r.marker == "removed" %}
+  <td data-label="Namespace" colspan="3"><del>{{ r.setting.ns }} {{ r.setting.key }} = {{ r.setting.value }}</del>{{ marker(r) }}</td>
+  {% for name, value in r.vals %}<td data-label="On {{ name }}">{{ value }}</td>{% endfor %}
+  <td data-label="Actions">{{ revert(r) }}</td>
+  {% else %}
   <td data-label="Namespace" colspan="3">
     <form class="inline-row" method="post" action="/settings">
       <input type="hidden" name="profile" value="{{ profile }}">
@@ -24,6 +39,7 @@
       <input name="key" required value="{{ r.setting.key }}" aria-label="key">
       <input name="value" value="{{ r.setting.value }}" aria-label="value">
       <button>Save</button>
+      {%- if r.marker == "overridden" %} (parent: {{ r.parent_value }}){% endif %}{{ marker(r) }}
     </form>
   </td>
   {% for name, value in r.vals %}<td data-label="On {{ name }}">{{ value }}</td>{% endfor %}
@@ -34,7 +50,9 @@
       <input type="hidden" name="orig" value="{{ r.id }}">
       <button class="danger">Remove</button>
     </form>
+    {%- if r.marker == "overridden" %}{{ revert(r) }}{% endif %}
   </td>
+  {% endif %}
 </tr>
 {% else %}<tr><td>No settings in this profile.</td></tr>{% endfor %}
 </tbody>

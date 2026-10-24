@@ -11,6 +11,7 @@
   </label>
   <button>Show</button>
 </form>
+{% if parent %}<p>Profile {{ profile }} extends <a href="/profiles/{{ parent|urlencode }}">{{ parent }}</a>; saving writes only the differences.</p>{% endif %}
 {% if note %}<div class="note" role="status">{{ note }}</div>{% endif %}
 {% if device is none and profile %}<p>No device uses the profile {{ profile }}.</p>{% endif %}
 {% if has_source or rows %}
@@ -21,7 +22,8 @@
   <tbody>
   {% for r in rows %}
   <tr>
-    <td data-label="Package">{{ r.pkg }}{% if r.protected %} <span class="lock" title="{{ r.protected }}">&#128274; {{ r.protected }}</span>{% endif %}</td>
+    <td data-label="Package">{{ r.pkg }}{% if r.protected %} <span class="lock" title="{{ r.protected }}">&#128274; {{ r.protected }}</span>{% endif %}
+      {%- for field, m in r.marks %} <span class="marker {{ m }}">{{ m }} ({{ field }})</span>{% endfor %}</td>
     <td data-label="State">{{ r.status }}</td>
     {% for c in ["keep", "disable", "uninstall"] %}
     <td data-label="{{ c|capitalize }}"><input type="radio" name="r:{{ r.pkg }}" value="{{ c }}" data-pkg="{{ r.pkg }}"

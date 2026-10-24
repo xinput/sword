@@ -9,6 +9,7 @@ from sword.config import (
     copy_profile,
     drop_setting,
     parse,
+    profile_rows,
     put_setting,
     resolve_profile,
     revert_setting,
@@ -264,3 +265,49 @@ def test_set_member_base_on_is_noop_when_present():
     cfg = parse(BASE)
     set_member(cfg, "shield", "apps", "a", True)
     assert cfg.profiles["shield"].apps == ["a", "b"]
+
+
+def test_profile_rows_markers():
+    data = yaml.safe_load(BASE)
+    shield = data["profiles"]["shield"]
+    shield["uninstall"] = ["u.one", "u.two"]
+    shield["settings"].append({"ns": "global", "key": "z", "value": "3"})
+    child = kid(
+        apps={"add": ["c"], "remove": ["b"]},
+        disable={"add": ["p.new"], "remove": ["p.two"]},
+        uninstall={"add": ["u.new"], "remove": ["u.one"]},
+        settings={
+            "set": [{"ns": "global", "key": "x", "value": "9"}, {"ns": "secure", "key": "w", "value": "4"}],
+            "remove": [{"ns": "global", "key": "y"}],
+        },
+        keyboard="c",
+        launcher=None,
+    )
+    data["profiles"]["kid"] = child
+    cfg = parse(yaml.safe_dump(data))
+    rows = profile_rows(cfg, "kid")
+
+    def pairs(section):
+        return [(r["item"], r["marker"]) for r in rows[section]]
+
+    assert pairs("apps") == [("a", "inherited"), ("b", "removed"), ("c", "added")]
+    assert pairs("disable") == [("p.one", "inherited"), ("p.two", "removed"), ("p.new", "added")]
+    assert pairs("uninstall") == [("u.one", "removed"), ("u.two", "inherited"), ("u.new", "added")]
+    settings = [(r["ns"], r["key"], r["value"], r["marker"], r.get("parent_value")) for r in rows["settings"]]
+    assert settings == [
+        ("global", "x", "9", "overridden", "1"),
+        ("global", "y", "2", "removed", None),
+        ("global", "z", "3", "inherited", None),
+        ("secure", "w", "4", "added", None),
+    ]
+    assert pairs("keyboard") == [("c", "overridden")]
+    assert [r["marker"] for r in rows["launcher"]] == ["removed"]
+    assert rows["launcher"][0]["item"].app == "b"
+    # inherited keyboard/launcher, and a base profile has no markers at all
+    data["profiles"]["kid"] = kid()
+    cfg = parse(yaml.safe_dump(data))
+    rows = profile_rows(cfg, "kid")
+    assert pairs("keyboard") == [("a", "inherited")] and rows["launcher"][0]["marker"] == "inherited"
+    base = profile_rows(cfg, "shield")
+    assert all(r["marker"] is None for section in base.values() for r in section)
+    assert [r["item"] for r in base["apps"]] == ["a", "b"]
