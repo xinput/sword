@@ -109,7 +109,7 @@ def restore(
     include_ota: Annotated[str, Form()] = "",
     apply: Annotated[str, Form()] = "",
 ) -> Response:
-    return _start_restore(request, config, name, source or source_q, backup, bool(include_ota), apply == "1")
+    return _start_restore(request, config, name, source or source_q, backup, include_ota == "1", apply == "1")
 
 
 @router.post("/backups/{device}/{file}/restore")
@@ -120,4 +120,4 @@ def restore_backup(
     config: Annotated[Config, Depends(require_config)],
     include_ota: Annotated[str, Form()] = "",
 ) -> Response:
-    return _start_restore(request, config, device, "backup", file, bool(include_ota), False)
+    return _start_restore(request, config, device, "backup", file, include_ota == "1", False)

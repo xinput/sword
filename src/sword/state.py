@@ -52,9 +52,11 @@ def _value(text: str) -> str | None:
     return None if v in ("", "null") else v
 
 
-def read_state(adb: Adb | FakeAdb, serial: str, config: Config, profile: Profile) -> DeviceState:
+def read_state(
+    adb: Adb | FakeAdb, serial: str, config: Config, profile: Profile, timeout: float | None = None
+) -> DeviceState:
     def sh(cmd: str) -> str:
-        r = adb.shell(serial, *cmd.split())
+        r = adb.shell(serial, *cmd.split(), timeout=timeout)
         if not r.ok:
             raise StateError(f"command failed: {cmd}: {(r.stderr or r.stdout).strip()}")
         return r.stdout

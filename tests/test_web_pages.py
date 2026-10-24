@@ -615,5 +615,52 @@ def test_config_mutations_409_when_invalid(make_client) -> None:
         ("/settings", {"profile": "p", "action": "add", "ns": "global", "key": "k", "value": "v"}),
     ):
         assert client.post(path, data=data).status_code == 409, path
-    r = client.post("/config/import", files={"file": ("c.yaml", b"{}", "application/x-yaml")})
-    assert r.status_code == 409
+
+
+def test_import_fixes_invalid_config(make_client) -> None:
+    client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
+    st = state(client)
+    assert st.config is None and not st.scheduler.running
+    new = b"schedule: '15 6 * * *'\nprofiles:\n  p: {}\ndevices:\n  - {name: Solo, host: h, profile: p}\n"
+    r = client.post("/config/import", files={"file": ("c.yaml", new, "application/x-yaml")})
+    assert r.status_code == 303
+    assert st.config is not None and st.config_error == [] and st.scheduler.running
+    assert st.scheduler.next_run() is not None
+    page = client.get("/devices").text
+    assert "config.yaml is invalid" not in page and "Solo" in page
+
+
+def test_include_ota_zero_is_off(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    for val, expected in (("0", False), ("false", False), ("1", True)):
+        r = client.post(f"/devices/{d.name}/restore", data={"source": "profile", "include_ota": val})
+        run_id = int(r.headers["location"].rsplit("/", 1)[1])
+        assert state(client).manager.restore_spec(run_id).include_ota is expected
+        wait_finished(client, run_id)
+        end = time.monotonic() + 5
+        while state(client).manager.active() and time.monotonic() < end:
+            time.sleep(0.02)
+
+
+def test_debloat_budget_bounds_a_slow_connect(make_client, monkeypatch) -> None:
+    monkeypatch.setattr(routes_debloat, "LIVE_BUDGET", 0.2)
+    monkeypatch.setattr(routes_debloat, "LIVE_INTERVAL", 0.01)
+    client = make_client()
+    d = dev(client)
+    add_snapshot(client, d.name, known=[PKG_A], installed=[PKG_A])
+    adb = state(client).manager.adb
+    seen = []
+
+    def slow_connect(ser, timeout=None):
+        seen.append(timeout)
+        time.sleep(0.25)  # a hung adb: longer than the whole budget
+
+    adb.connect = slow_connect
+    start = time.monotonic()
+    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    assert time.monotonic() - start < 1
+    assert seen and seen[0] is not None and seen[0] <= 0.2
+    assert "device not reachable, showing snapshot from" in r.text and PKG_A in r.text
+    adb2 = state(client).manager.adb
+    assert not [c for c in adb2.calls if c[0] == "shell"]

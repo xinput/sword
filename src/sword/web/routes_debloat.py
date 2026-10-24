@@ -4,7 +4,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -69,16 +69,37 @@ def _from_state(state: DeviceState) -> Source:
     return Source(state.known, state.installed, state.disabled, state.default_ime, state.home, True)
 
 
+class _Budget:
+    """Adb wrapper: every call gets the remaining time as its timeout; none left raises TimeoutError."""
+
+    def __init__(self, adb: Any, budget: float):
+        self.adb = adb
+        self.deadline = time.monotonic() + budget
+
+    def left(self) -> float:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError(f"device not ready within {LIVE_BUDGET:g} s")
+        return left
+
+    def connect(self, ser: str) -> Any:
+        return self.adb.connect(ser, timeout=self.left())
+
+    def get_state(self, ser: str) -> str:
+        return self.adb.get_state(ser, timeout=self.left())
+
+    def shell(self, ser: str, *args: str, timeout: float | None = None) -> Any:
+        return self.adb.shell(ser, *args, timeout=self.left())
+
+
 def _live_state(st: AppState, device: Device, config: Config) -> DeviceState:
-    """Connect within LIVE_BUDGET and read the device. Blocking; raises on any failure."""
-    adb = st.manager.adb
+    """Connect and read the device within LIVE_BUDGET in total. Blocking; raises on any failure."""
+    adb = _Budget(st.manager.adb, LIVE_BUDGET)
     ser = serial(device.host, device.port)
-    deadline = time.monotonic() + LIVE_BUDGET
     adb.connect(ser)
     while adb.get_state(ser) != "device":
-        if time.monotonic() >= deadline:
-            raise TimeoutError(f"{ser} not connected within {LIVE_BUDGET:g} s")
-        time.sleep(LIVE_INTERVAL)
+        adb.left()
+        time.sleep(min(LIVE_INTERVAL, adb.left()))
         adb.connect(ser)
     return read_state(adb, ser, config, config.profile_for(device))
 

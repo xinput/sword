@@ -47,6 +47,10 @@ class Scheduler:
         self.reload()
         self._scheduler.start()
 
+    @property
+    def running(self) -> bool:
+        return self._scheduler.running
+
     def reload(self) -> None:
         """Make the apply job match config.schedule (called after every config save)."""
         schedule = self.get_config().schedule

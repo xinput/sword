@@ -132,9 +132,8 @@ def export(request: Request) -> Response:
 
 
 @router.post("/config/import")
-def import_config(
-    request: Request, _: Annotated[Config, Depends(require_config)], file: Annotated[UploadFile, File()]
-) -> Response:
+def import_config(request: Request, file: Annotated[UploadFile, File()]) -> Response:
+    # no require_config: importing is how an invalid config gets fixed
     data = file.file.read(MAX_IMPORT + 1)
     if len(data) > MAX_IMPORT:
         return _page(request, 413, ["the file is larger than 1 MiB"])

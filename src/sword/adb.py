@@ -51,11 +51,11 @@ class Adb:
         ok = p.returncode == 0 and not _looks_failed(out) and not _looks_failed(err)
         return Result(ok, out, err, p.returncode)
 
-    def connect(self, serial: str) -> Result:
-        return self._run(["connect", serial])
+    def connect(self, serial: str, timeout: float | None = None) -> Result:
+        return self._run(["connect", serial], timeout)
 
-    def get_state(self, serial: str) -> str:
-        r = self._run(["-s", serial, "get-state"])
+    def get_state(self, serial: str, timeout: float | None = None) -> str:
+        r = self._run(["-s", serial, "get-state"], timeout)
         return r.stdout.strip() if r.ok else ""
 
     def shell(self, serial: str, *args: str, timeout: float | None = None) -> Result:
@@ -104,11 +104,11 @@ class FakeAdb:
     def _simple(self, key: str) -> Result:
         return self._failed() if key in self.fail_on else self._ok()
 
-    def connect(self, serial: str) -> Result:
+    def connect(self, serial: str, timeout: float | None = None) -> Result:
         self.calls.append(("connect", serial))
         return self._simple(f"connect {serial}")
 
-    def get_state(self, serial: str) -> str:
+    def get_state(self, serial: str, timeout: float | None = None) -> str:
         self.calls.append(("get_state", serial))
         if not self.states:
             return ""

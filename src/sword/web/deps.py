@@ -84,7 +84,11 @@ class AppState:
         with self._lock:
             cfg.save(self.settings.config_path, new)
             self.config = new
-            self.scheduler.reload()
+            self.config_error = []
+            if self.scheduler.running:
+                self.scheduler.reload()
+            else:  # the app started with an invalid config, so the scheduler never ran
+                self.scheduler.start()
 
 
 def get_state(request: Request) -> AppState:
