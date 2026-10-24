@@ -1,5 +1,6 @@
+from sword.backup import BackupData
 from sword.config import App, Config, Launcher, Profile, Setting
-from sword.planner import Plan, Step, plan, restore_from_profile
+from sword.planner import Plan, Step, plan, restore_from_backup, restore_from_profile
 from sword.sources import Release
 from sword.state import DeviceState
 
@@ -349,3 +350,78 @@ def test_replaces_in_uninstall_never_planned():
 def test_stock_disabled_without_dependency_when_launcher_is_home():
     p = _launcher_case(home=LAUNCHER_ACT, installed={STOCK, "com.new.launcher"})
     assert ids(p) == [f"disable_pkg:{STOCK}"] and p.steps[0].depends_on == ()
+
+
+def _backup(**kw) -> BackupData:
+    base: dict = dict(known=frozenset(), installed=frozenset(), disabled=frozenset(), home=None, settings={})  # noqa: C408
+    base.update(kw)
+    return BackupData(**base)
+
+
+def _cfg() -> Config:
+    return make_config(Profile())
+
+
+def test_restore_from_backup_package_states():
+    b = _backup(
+        known=frozenset({"dis", "en", "gone", "added"}),
+        installed=frozenset({"dis", "en"}),
+        disabled=frozenset({"dis"}),
+    )
+    s = make_state(
+        known=frozenset({"dis", "en", "gone", "added"}),
+        installed=frozenset({"dis", "en", "added"}),
+        disabled=frozenset({"en"}),
+    )
+    p = restore_from_backup(s, _cfg(), b)
+    assert sorted(ids(p)) == ["disable_pkg:dis", "enable_pkg:en", "uninstall_pkg:added"]
+
+
+def test_restore_from_backup_reinstalls_removed():
+    b = _backup(known=frozenset({"x"}), installed=frozenset({"x"}))
+    s = make_state(known=frozenset({"x"}), installed=frozenset())
+    assert ids(restore_from_backup(s, _cfg(), b)) == ["reinstall_pkg:x"]
+
+
+def test_restore_from_backup_leaves_packages_absent_from_backup():
+    b = _backup(known=frozenset({"old"}), installed=frozenset({"old"}))
+    s = make_state(known=frozenset({"old", "new"}), installed=frozenset({"old", "new"}), disabled=frozenset({"new"}))
+    assert restore_from_backup(s, _cfg(), b).steps == []
+
+
+def test_restore_from_backup_old_format_no_install_changes():
+    b = _backup(known=frozenset({"x", "y"}), installed=None, disabled=frozenset({"y"}))
+    s = make_state(known=frozenset({"x", "y"}), installed=frozenset({"y"}), disabled=frozenset())
+    assert ids(restore_from_backup(s, _cfg(), b)) == ["disable_pkg:y"]
+
+
+def test_restore_from_backup_home():
+    b = _backup(home="com.old/.Main")
+    s = make_state(home="com.new/.Main")
+    st = restore_from_backup(s, _cfg(), b).steps
+    assert [(x.action, x.target, x.before, x.after, x.data) for x in st] == [
+        ("set_home", "com.old/.Main", "com.new/.Main", "com.old/.Main", {"activity": "com.old/.Main"})
+    ]
+    assert restore_from_backup(make_state(home="com.old/.Main"), _cfg(), b).steps == []
+    assert restore_from_backup(s, _cfg(), _backup(home=None)).steps == []
+
+
+def test_restore_from_backup_never_touches_settings():
+    b = _backup(settings={("global", "k"): "1"})
+    assert restore_from_backup(make_state(settings={("global", "k"): "2"}), _cfg(), b).steps == []
+
+
+def test_restore_from_backup_protected_not_disabled_or_uninstalled():
+    b = _backup(
+        known=frozenset({"com.stock.launcher", "com.nvidia.ota"}),
+        installed=frozenset({"com.stock.launcher"}),
+        disabled=frozenset({"com.stock.launcher"}),
+    )
+    s = make_state(
+        known=frozenset({"com.stock.launcher", "com.nvidia.ota"}),
+        installed=frozenset({"com.stock.launcher", "com.nvidia.ota"}),
+        home="com.stock.launcher/.Main",
+    )
+    p = restore_from_backup(s, _cfg(), b)
+    assert not any(x.action in ("disable_pkg", "uninstall_pkg") and x.target == "com.stock.launcher" for x in p.steps)
+    assert any("protected" in w for w in p.warnings)

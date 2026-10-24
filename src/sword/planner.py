@@ -5,6 +5,7 @@ from typing import Any, Literal
 
 from packaging.version import InvalidVersion, Version
 
+from sword.backup import BackupData
 from sword.config import Config, PlaystoreSource, Profile, is_protected
 from sword.sources import Release
 from sword.state import DeviceState
@@ -247,5 +248,48 @@ def restore_from_profile(
                     data={**data, "value": wanted},
                 )
             )
+
+    return Plan(steps, warnings)
+
+
+def restore_from_backup(state: DeviceState, config: Config, backup: BackupData) -> Plan:
+    """Return packages and HOME to the state in a backup. Packages unknown to the backup and settings stay as they are."""
+    steps: list[Step] = []
+    warnings: list[str] = []
+    extra = {p for p in (_pkg_of(state.default_ime), _pkg_of(state.home)) if p}
+
+    for pkg in sorted(backup.known):
+        now_installed = pkg in state.installed
+        now_disabled = pkg in state.disabled
+        was_disabled = pkg in backup.disabled
+        was_installed = backup.installed is not None and pkg in backup.installed
+        was_removed = backup.installed is not None and pkg not in backup.installed
+
+        if was_disabled and now_installed and not now_disabled:
+            if is_protected(pkg, config, extra):
+                warnings.append(f"{pkg} is protected, not disabling")
+            else:
+                steps.append(Step(f"disable_pkg:{pkg}", "disable_pkg", pkg, "enabled", "disabled"))
+        elif not was_disabled and now_disabled and (was_installed or backup.installed is None):
+            steps.append(Step(f"enable_pkg:{pkg}", "enable_pkg", pkg, "disabled", "enabled"))
+        elif was_installed and not now_installed and pkg in state.known:
+            steps.append(Step(f"reinstall_pkg:{pkg}", "reinstall_pkg", pkg, "uninstalled", "installed"))
+        elif was_removed and now_installed:
+            if is_protected(pkg, config, extra):
+                warnings.append(f"{pkg} is protected, not uninstalling")
+            else:
+                steps.append(Step(f"uninstall_pkg:{pkg}", "uninstall_pkg", pkg, "installed", "uninstalled"))
+
+    if backup.home is not None and backup.home != state.home:
+        steps.append(
+            Step(
+                f"set_home:{backup.home}",
+                "set_home",
+                backup.home,
+                state.home,
+                backup.home,
+                data={"activity": backup.home},
+            )
+        )
 
     return Plan(steps, warnings)
