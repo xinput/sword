@@ -60,3 +60,10 @@ textarea { width: 100%; font-family: ui-monospace, monospace; }
 .inline-row { display: flex; flex-wrap: wrap; gap: .4rem; }
 label.check { display: inline-flex; grid-auto-flow: column; align-items: center; gap: .3rem; }
 .pager { display: flex; gap: 1rem; align-items: center; }
+.marker { display: inline-block; margin-left: .4rem; padding: .05rem .45rem; border-radius: 999px; border: 1px solid currentColor; font-size: .72rem; font-weight: 600; line-height: 1.4; white-space: nowrap; vertical-align: middle; background: color-mix(in srgb, currentColor 12%, transparent); }
+.marker.inherited { color: var(--muted); font-weight: 400; background: transparent; border-color: var(--border); }
+.marker.added { color: var(--ok); }
+.marker.removed { color: var(--bad); }
+.marker.overridden { color: var(--warn); }
+li, td, dd, code { overflow-wrap: anywhere; }
+table.cards td { min-width: 0; }
