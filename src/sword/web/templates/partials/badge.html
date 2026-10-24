@@ -1,0 +1,1 @@
+{% if b.run_id is not none %}<a href="/runs/{{ b.run_id }}"><span class="status status-{{ b.css }}">{{ b.label }}</span></a>{% else %}<span class="status status-{{ b.css }}">{{ b.label }}</span>{% endif %}

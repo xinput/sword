@@ -1,3 +1,4 @@
+import json
 from typing import Annotated, Literal
 from urllib.parse import quote
 
@@ -6,13 +7,32 @@ from fastapi.responses import Response
 from sqlalchemy import func, select
 
 from sword.config import Config, ConfigError, Device
-from sword.db import Run, Snapshot, StepRow
+from sword.db import DeviceStatus, Run, Snapshot, StepRow
 from sword.executor import RunRequest
 from sword.runs import RunBusy
 from sword.web.deps import AppState, get_state, redirect, render, require_config
 
 router = APIRouter()
-RunKind = Literal["plan", "apply", "backup"]
+RunKind = Literal["plan", "apply", "backup", "check"]
+
+
+def badge(row: DeviceStatus | None) -> tuple[str, str]:
+    """Label and css class of a device's drift state."""
+    if row is None:
+        return "not checked", "unknown"
+    if not row.reachable:
+        return "unreachable", "unreachable"
+    drift, updates = json.loads(row.drift), json.loads(row.updates)
+    if drift:
+        return f"{len(drift)} drifted", "drift"
+    if updates:
+        return f"{len(updates)} updates", "updates"
+    return "in sync", "ok"
+
+
+def _badge_ctx(row: DeviceStatus | None) -> dict:
+    label, css = badge(row)
+    return {"label": label, "css": css, "run_id": row.last_run_id if row else None}
 
 
 @router.get("/")
@@ -49,7 +69,11 @@ def _device_rows(st: AppState) -> list[dict]:
                     .where(StepRow.run_id == plan.id, StepRow.status == "planned")
                 )
             online = "–" if last is None else ("no" if last.status == "unreachable" else "yes")
-            rows.append({"device": d, "snapshot": snap, "last": last, "pending": pending, "online": online})
+            # only configured devices are listed, so a removed device's status row never shows
+            badge_ctx = _badge_ctx(s.get(DeviceStatus, d.name))
+            rows.append(
+                {"device": d, "snapshot": snap, "last": last, "pending": pending, "online": online, "badge": badge_ctx}
+            )
     return rows
 
 
@@ -94,7 +118,11 @@ def _snapshot_and_runs(st: AppState, name: str):
             select(Snapshot).where(Snapshot.device == name).order_by(Snapshot.taken_at.desc(), Snapshot.id.desc())
         ).first()
         runs = list(s.scalars(select(Run).where(Run.device == name).order_by(Run.id.desc()).limit(20)))
-    return snap, runs
+        status = s.get(DeviceStatus, name)
+        drift = json.loads(status.drift) if status else []
+        updates = json.loads(status.updates) if status else []
+        stale = status is not None and not status.reachable
+        return snap, runs, {"badge": _badge_ctx(status), "drift": drift, "updates": updates, "stale": stale}
 
 
 def _detail_page(request: Request, name: str, status_code: int = 200, errors: list[str] | None = None):
@@ -105,8 +133,10 @@ def _detail_page(request: Request, name: str, status_code: int = 200, errors: li
         device = st.config.device(name)
     except KeyError:
         raise HTTPException(404, "unknown device") from None
-    snap, runs = _snapshot_and_runs(st, name)
-    return render(request, "device.html", status_code, device=device, snapshot=snap, runs=runs, errors=errors or [])
+    snap, runs, status = _snapshot_and_runs(st, name)
+    return render(
+        request, "device.html", status_code, device=device, snapshot=snap, runs=runs, status=status, errors=errors or []
+    )
 
 
 @router.get("/devices/{name}")
@@ -158,8 +188,8 @@ def delete_device(request: Request, name: str, cfgd: Annotated[Config, Depends(r
 def run_device(
     request: Request, name: str, kind: Annotated[str, Query()], cfgd: Annotated[Config, Depends(require_config)]
 ) -> Response:
-    if kind not in ("plan", "apply", "backup"):
-        raise HTTPException(400, "kind must be plan, apply or backup")
+    if kind not in ("plan", "apply", "backup", "check"):
+        raise HTTPException(400, "kind must be plan, apply, backup or check")
     try:
         cfgd.device(name)
     except KeyError:

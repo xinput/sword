@@ -1,14 +1,25 @@
 {% extends "base.html" %}
 {% block title %}{{ device.name }} - S.W.O.R.D.{% endblock %}
 {% block content %}
-<h1>{{ device.name }}</h1>
+<h1>{{ device.name }} {% with b=status.badge %}{% include "partials/badge.html" %}{% endwith %}</h1>
 {% include "partials/errors.html" %}
 <div class="toolbar">
+  <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=check"><button>Check now</button></form>
   <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=plan"><button>Plan</button></form>
   <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=apply"><button class="primary">Apply</button></form>
   <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=backup"><button>Backup</button></form>
   <a class="btn" href="/backups?device={{ device.name|urlencode }}">Restore</a>
 </div>
+
+{% if status.drift or status.updates %}
+<h2>Drift and updates{% if status.stale %} (stale: device unreachable){% endif %}</h2>
+{% for title, items in (("Drift", status.drift), ("Updates", status.updates)) %}{% if items %}
+<h3>{{ title }}</h3>
+<ul>
+{% for i in items %}<li>{{ i.action }} <code>{{ i.target }}</code>: {{ i.before }} &rarr; {{ i.after }}</li>
+{% endfor %}</ul>
+{% endif %}{% endfor %}
+{% endif %}
 
 <h2>Latest snapshot</h2>
 {% if snapshot %}

@@ -28,7 +28,7 @@ th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--
 th { color: var(--muted); font-weight: 600; font-size: .85rem; }
 .status { font-weight: 600; }
 .status-ok, .status-changed { color: var(--ok); }
-.status-partial, .status-running, .status-aborted, .status-planned { color: var(--warn); }
+.status-partial, .status-running, .status-aborted, .status-planned, .status-drift, .status-updates { color: var(--warn); }
 .status-failed, .status-unreachable { color: var(--bad); }
 button, .btn { font: inherit; padding: .35rem .8rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; text-decoration: none; }
 button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }

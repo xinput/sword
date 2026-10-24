@@ -832,3 +832,25 @@ def test_debloat_locks_profile_launcher_and_keyboard(make_client) -> None:
     assert f'title="keyboard of profile {d.profile}"' in r.text
     for pkg in (lau, kb):
         assert client.post("/debloat", data={"profile": d.profile, **picks(f"{pkg}|disable")}).status_code == 400
+
+
+def test_save_drift_schedule(make_client) -> None:
+    client = make_client()
+    st = state(client)
+    r = client.post("/config/drift", data={"drift_schedule": "15 */6 * * *", "notify_updates": "on"})
+    assert r.status_code == 303
+    assert st.config.drift_schedule == "15 */6 * * *" and st.config.notify_updates is True
+    nxt = st.scheduler.next_check()
+    assert nxt is not None and nxt.minute == 15
+    assert "next check" in client.get("/config").text.lower()
+    client.post("/config/drift", data={"drift_schedule": ""})
+    assert st.config.drift_schedule is None and st.config.notify_updates is False
+    assert st.scheduler.next_check() is None
+
+
+def test_invalid_drift_schedule_400(make_client) -> None:
+    client = make_client()
+    before = config_text(client)
+    r = client.post("/config/drift", data={"drift_schedule": "nonsense"})
+    assert r.status_code == 400 and "drift_schedule" in r.text
+    assert config_text(client) == before

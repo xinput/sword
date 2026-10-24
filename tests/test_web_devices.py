@@ -253,3 +253,91 @@ def test_pending_changes_ignore_restore_plans(make_client) -> None:
         restore_id = restore.id
     state(client).manager._restores[restore_id] = RestoreSpec("profile", None)
     assert 'data-pending="1"' in client.get("/devices").text
+
+
+# -- drift badges and check ---------------------------------------------------
+
+
+def put_status(client, device, **kw):
+    import json
+
+    from sword.db import DeviceStatus
+
+    for k in ("drift", "updates", "warnings"):
+        if k in kw:
+            kw[k] = json.dumps(kw[k])
+    with state(client).sessions() as s:
+        s.add(DeviceStatus(device=device, **kw))
+        s.commit()
+
+
+def item(step_id="s1", target="com.x.y"):
+    return {"step_id": step_id, "action": "disable", "target": target, "before": "enabled", "after": "disabled"}
+
+
+def first_device(client) -> str:
+    return state(client).config.devices[0].name
+
+
+def test_badge_not_checked(make_client) -> None:
+    assert "not checked" in make_client().get("/devices").text
+
+
+def test_badge_in_sync_links_to_run(make_client) -> None:
+    client = make_client()
+    put_status(client, first_device(client), last_run_id=7)
+    r = client.get("/devices")
+    assert "in sync" in r.text and 'href="/runs/7"' in r.text
+
+
+def test_badge_without_run_has_no_link(make_client) -> None:
+    client = make_client()
+    put_status(client, first_device(client))
+    r = client.get("/devices")
+    assert "in sync" in r.text and 'href="/runs/None"' not in r.text
+
+
+def test_badge_drifted(make_client) -> None:
+    client = make_client()
+    put_status(client, first_device(client), drift=[item("a"), item("b")])
+    assert "2 drifted" in client.get("/devices").text
+
+
+def test_badge_updates(make_client) -> None:
+    client = make_client()
+    put_status(client, first_device(client), updates=[item()])
+    assert "1 updates" in client.get("/devices").text
+
+
+def test_badge_unreachable_shows_stale_lists(make_client) -> None:
+    client = make_client()
+    name = first_device(client)
+    put_status(client, name, reachable=False, drift=[item(target="com.stale.pkg")])
+    assert "unreachable" in client.get("/devices").text
+    page = client.get(f"/devices/{name}").text
+    assert "unreachable" in page and "com.stale.pkg" in page and "stale" in page
+
+
+def test_device_page_lists_drift_and_updates(make_client) -> None:
+    client = make_client()
+    name = first_device(client)
+    put_status(client, name, drift=[item(target="com.drift.pkg")], updates=[item(target="com.update.pkg")])
+    page = client.get(f"/devices/{name}").text
+    assert "com.drift.pkg" in page and "com.update.pkg" in page and "Check now" in page
+
+
+def test_status_of_removed_device_not_shown(make_client) -> None:
+    client = make_client()
+    put_status(client, "Ghost", drift=[item()])
+    page = client.get("/devices").text
+    assert "Ghost" not in page and "1 drifted" not in page
+
+
+def test_check_now_starts_check_run(make_client) -> None:
+    client = make_client()
+    name = first_device(client)
+    r = client.post(f"/devices/{name}/run?kind=check")
+    assert r.status_code == 303 and r.headers["location"].startswith("/runs/")
+    with state(client).sessions() as s:
+        run = s.scalars(select(Run)).one()
+    assert (run.kind, run.trigger) == ("check", "manual")

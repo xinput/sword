@@ -4,26 +4,32 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sse_starlette.sse import EventSourceResponse
 
 from sword.config import Config
-from sword.db import Run
+from sword.db import Run, StepRow
 from sword.executor import Event
 from sword.web.deps import get_state, redirect, render, require_config
 
 router = APIRouter()
 STATUSES = ("running", "ok", "changed", "partial", "failed", "unreachable", "aborted")
 TRIGGERS = ("manual", "schedule")
+KINDS = ("plan", "apply", "backup", "restore", "check")
 
 
 @router.get("/runs")
-def runs(request: Request, device: str = "", status: str = "", trigger: str = "") -> Response:
+def runs(
+    request: Request, device: str = "", status: str = "", trigger: str = "", kind: str = "", show_checks: str = ""
+) -> Response:
     st = get_state(request)
     q = select(Run).order_by(Run.id.desc()).limit(200)
-    for column, value in ((Run.device, device), (Run.status, status), (Run.trigger, trigger)):
+    for column, value in ((Run.device, device), (Run.status, status), (Run.trigger, trigger), (Run.kind, kind)):
         if value:
             q = q.where(column == value)
+    if not show_checks:
+        # scheduled checks that found nothing would drown the list
+        q = q.where((Run.kind != "check") | exists().where(StepRow.run_id == Run.id))
     with st.sessions() as s:
         rows = list(s.scalars(q))
         names = sorted(set(s.scalars(select(Run.device))) | {d.name for d in (st.config.devices if st.config else [])})
@@ -34,7 +40,8 @@ def runs(request: Request, device: str = "", status: str = "", trigger: str = ""
         devices=names,
         statuses=STATUSES,
         triggers=TRIGGERS,
-        f={"device": device, "status": status, "trigger": trigger},
+        kinds=KINDS,
+        f={"device": device, "status": status, "trigger": trigger, "kind": kind, "show_checks": bool(show_checks)},
     )
 
 
