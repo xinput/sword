@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Logs - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>Logs</h1>
+<form class="toolbar" method="get" action="/logs">
+  <label>Level
+    <select name="level"><option value="">all</option>{% for l in levels %}<option{% if f.level == l %} selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+  </label>
+  <label>Device
+    <select name="device"><option value="">all</option>{% for d in devices %}<option{% if f.device == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+  </label>
+  <button>Filter</button>
+</form>
+<table class="cards">
+<thead><tr><th>Time</th><th>Level</th><th>Device</th><th>Run</th><th>Message</th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr>
+  <td data-label="Time">{{ r.ts|ts }}</td>
+  <td data-label="Level" class="lvl-{{ r.level }}">{{ r.level }}</td>
+  <td data-label="Device">{{ r.device or "–" }}</td>
+  <td data-label="Run">{% if r.run_id %}<a href="/runs/{{ r.run_id }}">#{{ r.run_id }}</a>{% else %}–{% endif %}</td>
+  <td data-label="Message">{{ r.message }}</td>
+</tr>
+{% else %}<tr><td>No log entries.</td></tr>{% endfor %}
+</tbody>
+</table>
+<p class="pager">
+  {% set qs = "&level=" ~ (f.level|urlencode) ~ "&device=" ~ (f.device|urlencode) %}
+  {% if page > 1 %}<a href="/logs?page={{ page - 1 }}{{ qs }}">&larr; Newer</a>{% endif %}
+  Page {{ page }}
+  {% if has_next %}<a href="/logs?page={{ page + 1 }}{{ qs }}">Older &rarr;</a>{% endif %}
+</p>
+{% endblock %}

@@ -1,0 +1,619 @@
+import logging
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from sword.db import LogRow, Run, Snapshot
+from sword.executor import Event
+from sword.runs import _Bus
+from sword.web import routes_debloat
+
+NAV = ["/devices", "/apps", "/debloat", "/settings", "/runs", "/backups", "/logs", "/config"]
+PKG_A = "com.example.alpha"
+PKG_B = "com.example.beta"
+BACKUP = "20260101-120000.txt"
+
+
+def state(client):
+    return client.app.state.sword
+
+
+def dev(client):
+    return state(client).config.devices[0]
+
+
+def add_snapshot(client, name, known=(), installed=(), disabled=(), settings=None, ime=None, home=None, taken_at=None):
+    with state(client).sessions() as s:
+        snap = Snapshot(
+            device=name,
+            packages={"known": sorted(known), "installed": sorted(installed), "disabled": sorted(disabled)},
+            settings=settings or {},
+            ime=ime,
+            home=home,
+        )
+        if taken_at:
+            snap.taken_at = taken_at
+        s.add(snap)
+        s.commit()
+
+
+def write_backup(client, name, file=BACKUP, text="# model fw\n## pm list packages -u\npackage:com.example.alpha\n"):
+    d = state(client).settings.backups_dir / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / file).write_text(text)
+    return d / file
+
+
+def wait_finished(client, run_id, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        with state(client).sessions() as s:
+            run = s.get(Run, run_id)
+            if run.status != "running":
+                return run
+        time.sleep(0.02)
+    raise AssertionError("run did not finish")
+
+
+def picks(*items):
+    """Debloat form fields: one `r:<pkg>` radio value per `pkg|choice` item."""
+    return {f"r:{i.split('|')[0]}": i.split("|")[1] for i in items}
+
+
+def profile_of(client):
+    st = state(client)
+    return st.config.profiles[dev(client).profile]
+
+
+@pytest.mark.parametrize("path", NAV)
+def test_nav_links_resolve(make_client, path) -> None:
+    client = make_client()
+    r = client.get(path)
+    assert r.status_code == 200
+    for p in NAV:
+        assert f'href="{p}"' in r.text
+
+
+# -- debloat ------------------------------------------------------------------
+
+
+def fake_device(client, known, installed, disabled, ime="com.ime.x/.Svc", home="com.home.y/.Main"):
+    adb = state(client).manager.adb
+    adb.replies["pm list packages -u"] = "\n".join(f"package:{p}" for p in known)
+    adb.replies["pm list packages -d"] = "\n".join(f"package:{p}" for p in disabled)
+    adb.replies["pm list packages"] = "\n".join(f"package:{p}" for p in installed)
+    adb.replies["settings get secure default_input_method"] = ime
+    adb.replies["cmd package resolve-activity"] = f"priority=0\n{home}"
+    return adb
+
+
+def test_debloat_live_read_shows_states_and_choices(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    fake_device(client, [PKG_A, PKG_B, "com.android.vending"], [PKG_A, "com.android.vending"], [PKG_A])
+    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    assert r.status_code == 200
+    assert PKG_A in r.text and PKG_B in r.text
+    assert "disabled" in r.text and "removed" in r.text
+    assert "protected" in r.text.lower()
+    assert "device not reachable" not in r.text
+
+
+def test_debloat_falls_back_to_snapshot_when_unreachable(make_client, monkeypatch) -> None:
+    monkeypatch.setattr(routes_debloat, "LIVE_BUDGET", 0.05)
+    monkeypatch.setattr(routes_debloat, "LIVE_INTERVAL", 0.01)
+    client = make_client()
+    d = dev(client)
+    state(client).manager.adb.states = ["offline"]
+    add_snapshot(client, d.name, known=[PKG_A], installed=[PKG_A])
+    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    assert r.status_code == 200
+    assert "device not reachable, showing snapshot from" in r.text
+    assert PKG_A in r.text
+
+
+def test_debloat_unreachable_without_snapshot_shows_message(make_client, monkeypatch) -> None:
+    monkeypatch.setattr(routes_debloat, "LIVE_BUDGET", 0.05)
+    monkeypatch.setattr(routes_debloat, "LIVE_INTERVAL", 0.01)
+    client = make_client()
+    d = dev(client)
+    state(client).manager.adb.states = ["offline"]
+    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    assert r.status_code == 200
+    assert "no snapshot" in r.text.lower()
+    assert "<table" not in r.text.split("<main>")[1].split("</main>")[0] or PKG_A not in r.text
+
+
+def test_debloat_active_run_uses_snapshot_without_connecting(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    add_snapshot(client, d.name, known=[PKG_A], installed=[PKG_A])
+    adb = state(client).manager.adb
+    state(client).manager._active[d.name] = 99
+    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    assert r.status_code == 200 and PKG_A in r.text
+    assert "run is active" in r.text
+    assert not [c for c in adb.calls if c[0] in ("connect", "shell")]
+
+
+def test_debloat_save_writes_lists_and_keeps_unshown(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    before = profile_of(client)
+    kept_disable = list(before.disable)
+    r = client.post(
+        "/debloat",
+        data={"profile": d.profile, **picks(f"{PKG_A}|disable", f"{PKG_B}|uninstall", "com.netflix.ninja|keep")},
+    )
+    assert r.status_code == 303
+    p = profile_of(client)
+    assert PKG_A in p.disable and PKG_B in p.uninstall
+    assert "com.netflix.ninja" not in p.uninstall
+    assert all(x in p.disable for x in kept_disable)  # unshown packages keep membership
+    assert "com.zattoo.player" in p.uninstall
+    # moving between lists
+    client.post("/debloat", data={"profile": d.profile, **picks(f"{PKG_A}|uninstall")})
+    p = profile_of(client)
+    assert PKG_A in p.uninstall and PKG_A not in p.disable
+
+
+def test_debloat_protected_cannot_be_saved(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    text = state(client).settings.config_path.read_text()
+    r = client.post("/debloat", data={"profile": d.profile, **picks(f"{PKG_A}|disable", "com.android.vending|disable")})
+    assert r.status_code == 400
+    assert state(client).settings.config_path.read_text() == text
+    assert PKG_A not in profile_of(client).disable
+    # keep for a protected package is fine
+    assert client.post("/debloat", data={"profile": d.profile, **picks("com.android.vending|keep")}).status_code == 303
+
+
+def test_debloat_home_and_ime_are_protected(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    add_snapshot(
+        client, d.name, known=[PKG_A, PKG_B], installed=[PKG_A, PKG_B], ime=f"{PKG_A}/.Ime", home=f"{PKG_B}/.Home"
+    )
+    page = client.get(f"/debloat?profile={d.profile}&device={d.name}&source=snapshot")
+    assert page.status_code == 200
+    for pkg in (PKG_A, PKG_B):
+        assert client.post("/debloat", data={"profile": d.profile, **picks(f"{pkg}|uninstall")}).status_code == 400
+
+
+def test_debloat_validates_input(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    assert client.post("/debloat", data={"profile": d.profile, **picks("bad name|disable")}).status_code == 400
+    assert client.post("/debloat", data={"profile": d.profile, **picks(f"{PKG_A}|nuke")}).status_code == 400
+    assert client.post("/debloat", data={"profile": "nope", **picks(f"{PKG_A}|disable")}).status_code == 404
+    assert client.get("/debloat?profile=nope").status_code == 404
+
+
+def test_debloat_post_409_on_invalid_config(make_client) -> None:
+    client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
+    assert client.post("/debloat", data={"profile": "p", **picks()}).status_code == 409
+    assert client.get("/debloat").status_code == 200
+
+
+# -- settings -----------------------------------------------------------------
+
+
+def test_settings_page_shows_snapshot_values(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    add_snapshot(client, d.name, settings={"global/window_animation_scale": "1.0"})
+    r = client.get(f"/settings?profile={d.profile}")
+    assert r.status_code == 200
+    assert "window_animation_scale" in r.text and "1.0" in r.text and d.name in r.text
+
+
+def test_settings_add_edit_remove(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    r = client.post(
+        "/settings", data={"profile": d.profile, "action": "add", "ns": "secure", "key": "foo_bar", "value": "1"}
+    )
+    assert r.status_code == 303
+    assert any((s.ns, s.key, s.value) == ("secure", "foo_bar", "1") for s in profile_of(client).settings)
+    r = client.post(
+        "/settings",
+        data={
+            "profile": d.profile,
+            "action": "edit",
+            "orig": "secure/foo_bar",
+            "ns": "secure",
+            "key": "foo_bar",
+            "value": "2",
+        },
+    )
+    assert r.status_code == 303
+    assert [s.value for s in profile_of(client).settings if s.key == "foo_bar"] == ["2"]
+    r = client.post("/settings", data={"profile": d.profile, "action": "remove", "orig": "secure/foo_bar"})
+    assert r.status_code == 303
+    assert not [s for s in profile_of(client).settings if s.key == "foo_bar"]
+
+
+def test_settings_validation(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    base = {"profile": d.profile, "action": "add", "value": "1"}
+    assert client.post("/settings", data={**base, "ns": "bogus", "key": "k"}).status_code == 400
+    assert client.post("/settings", data={**base, "ns": "global", "key": "a b; rm"}).status_code == 400
+    r = client.post("/settings", data={**base, "ns": "global", "key": "window_animation_scale"})
+    assert r.status_code == 400 and "already" in r.text
+    assert client.post("/settings", data={**base, "profile": "nope", "ns": "global", "key": "k"}).status_code == 404
+    assert (
+        client.post("/settings", data={"profile": d.profile, "action": "remove", "orig": "global/zzz"}).status_code
+        == 404
+    )
+
+
+# -- backups ------------------------------------------------------------------
+
+
+def test_backups_list_and_download(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    write_backup(client, d.name)
+    page = client.get(f"/backups?device={d.name}")
+    assert page.status_code == 200 and BACKUP in page.text
+    r = client.get(f"/backups/{d.name}/{BACKUP}")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    assert "attachment" in r.headers["content-disposition"]
+    assert r.text.startswith("# model fw")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["..%2F..%2Fconfig.yaml", "%2e%2e%2f%2e%2e%2fconfig.yaml", "20260101-120000.txt%00", "x.txt", "config.yaml"],
+)
+def test_backup_download_rejects_bad_names(make_client, path) -> None:
+    client = make_client()
+    d = dev(client)
+    write_backup(client, d.name)
+    assert client.get(f"/backups/{d.name}/{path}").status_code == 404
+
+
+def test_backup_download_rejects_traversal_device_and_symlinks(make_client, tmp_path) -> None:
+    client = make_client()
+    d = dev(client)
+    assert client.get(f"/backups/..%2F/{BACKUP}").status_code == 404
+    assert client.get(f"/backups/nodev/{BACKUP}").status_code == 404
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret")
+    folder = state(client).settings.backups_dir / d.name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / BACKUP).symlink_to(secret)
+    assert client.get(f"/backups/{d.name}/{BACKUP}").status_code == 404
+
+
+def test_restore_from_backup_starts_plan_run(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    path = write_backup(client, d.name)
+    r = client.post(f"/devices/{d.name}/restore", data={"source": "backup", "backup": BACKUP})
+    assert r.status_code == 303
+    run_id = int(r.headers["location"].rsplit("/", 1)[1])
+    with state(client).sessions() as s:
+        run = s.get(Run, run_id)
+        assert (run.kind, run.device, run.trigger) == ("plan", d.name, "manual")
+    spec = state(client).manager.restore_spec(run_id)
+    assert spec.source == "backup" and Path(spec.backup_path) == path and spec.include_ota is False
+    wait_finished(client, run_id)
+    page = client.get(f"/runs/{run_id}")
+    assert "Apply this restore" in page.text
+    assert f'action="/devices/{d.name}/restore"' in page.text
+    assert f'value="{BACKUP}"' in page.text and 'name="apply"' in page.text
+
+
+def test_restore_apply_starts_restore_run_and_ota_flag(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    write_backup(client, d.name)
+    r = client.post(
+        f"/devices/{d.name}/restore", data={"source": "backup", "backup": BACKUP, "include_ota": "1", "apply": "1"}
+    )
+    run_id = int(r.headers["location"].rsplit("/", 1)[1])
+    with state(client).sessions() as s:
+        assert s.get(Run, run_id).kind == "restore"
+    assert state(client).manager.restore_spec(run_id).include_ota is True
+    wait_finished(client, run_id)
+    assert "Apply this restore" not in client.get(f"/runs/{run_id}").text
+
+
+def test_restore_from_profile_and_shortcut(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    r = client.post(f"/devices/{d.name}/restore?source=profile")
+    assert r.status_code == 303
+    run_id = int(r.headers["location"].rsplit("/", 1)[1])
+    spec = state(client).manager.restore_spec(run_id)
+    assert spec.source == "profile" and spec.backup_path is None
+    wait_finished(client, run_id)
+    write_backup(client, d.name)
+    r = client.post(f"/backups/{d.name}/{BACKUP}/restore")
+    assert r.status_code == 303
+    run_id = int(r.headers["location"].rsplit("/", 1)[1])
+    assert state(client).manager.restore_spec(run_id).source == "backup"
+    wait_finished(client, run_id)
+
+
+def test_restore_validation(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    write_backup(client, d.name)
+    assert client.post(f"/devices/{d.name}/restore", data={"source": "backup", "backup": "../x.txt"}).status_code == 404
+    assert (
+        client.post(
+            f"/devices/{d.name}/restore", data={"source": "backup", "backup": "20990101-000000.txt"}
+        ).status_code
+        == 404
+    )
+    assert client.post(f"/devices/{d.name}/restore", data={"source": "backup"}).status_code == 404
+    assert client.post(f"/devices/{d.name}/restore", data={"source": "weird"}).status_code == 400
+    assert client.post("/devices/nope/restore", data={"source": "profile"}).status_code == 404
+    assert client.post(f"/backups/{d.name}/{BACKUP}x/restore").status_code == 404
+
+
+def test_restore_busy_flashes(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    lock = state(client).manager._lock(d.name)
+    lock.acquire()
+    try:
+        r = client.post(f"/devices/{d.name}/restore", data={"source": "profile"})
+        assert r.status_code == 303 and r.headers["location"] == f"/devices/{d.name}"
+        assert f"a run is already active on {d.name}" in client.get(r.headers["location"]).text
+    finally:
+        lock.release()
+
+
+def test_restore_409_on_invalid_config(make_client) -> None:
+    client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
+    assert client.post("/devices/A/restore", data={"source": "profile"}).status_code == 409
+
+
+# -- logs ---------------------------------------------------------------------
+
+
+def add_logs(client, rows):
+    with state(client).sessions() as s:
+        for ts, level, device, msg in rows:
+            s.add(LogRow(ts=ts, level=level, device=device, run_id=1, message=msg))
+        s.commit()
+
+
+def test_logs_newest_first_and_filters(make_client) -> None:
+    client = make_client()
+    t = datetime(2026, 1, 1, tzinfo=UTC)
+    add_logs(
+        client,
+        [
+            (t, "info", "Lounge", "first-msg"),
+            (t + timedelta(seconds=1), "error", "Lounge", "second-msg"),
+            (t + timedelta(seconds=2), "info", "Other", "third-msg"),
+        ],
+    )
+    text = client.get("/logs").text
+    assert text.index("third-msg") < text.index("second-msg") < text.index("first-msg")
+    text = client.get("/logs?level=error").text
+    assert "second-msg" in text and "first-msg" not in text
+    text = client.get("/logs?device=Other").text
+    assert "third-msg" in text and "second-msg" not in text
+    assert client.get("/logs?level=bogus").status_code == 400
+
+
+def test_logs_paginated_200(make_client) -> None:
+    client = make_client()
+    t = datetime(2026, 1, 1, tzinfo=UTC)
+    add_logs(client, [(t + timedelta(seconds=i), "info", "Lounge", f"msg-{i:04d}") for i in range(250)])
+    p1 = client.get("/logs").text
+    assert p1.count("msg-") == 200 and "msg-0249" in p1 and "msg-0050" in p1 and "msg-0049" not in p1
+    assert "page=2" in p1
+    p2 = client.get("/logs?page=2").text
+    assert p2.count("msg-") == 50 and "msg-0049" in p2 and "msg-0000" in p2
+    assert "page=3" not in p2
+    assert client.get("/logs?page=0").status_code == 422
+
+
+def test_logs_escape_messages(make_client) -> None:
+    client = make_client()
+    add_logs(client, [(datetime.now(UTC), "info", "Lounge", "<script>alert(1)</script>")])
+    assert "<script>alert(1)</script>" not in client.get("/logs").text
+
+
+def test_run_events_are_written_to_log_rows(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    r = client.post(f"/devices/{d.name}/run?kind=plan")
+    run_id = int(r.headers["location"].rsplit("/", 1)[1])
+    wait_finished(client, run_id)
+    manager = state(client).manager
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        with state(client).sessions() as s:
+            rows = list(s.scalars(select(LogRow).where(LogRow.run_id == run_id)))
+        if rows and any(row.message.startswith("run ") for row in rows):
+            break
+        time.sleep(0.02)
+    assert rows and all(row.device == d.name for row in rows)
+    assert {row.level for row in rows} <= {"info", "warn", "error"}
+    assert manager is state(client).manager
+
+
+def test_log_write_failure_never_breaks_a_run(make_client, caplog) -> None:
+    client = make_client()
+    manager = state(client).manager
+    manager._buses[5] = _Bus()
+
+    def boom():
+        raise RuntimeError("db gone")
+
+    manager.session_factory = boom
+    with caplog.at_level(logging.ERROR):
+        manager._emit(5, Event(datetime.now(UTC), "Lounge", "info", "hello"))
+    assert manager._buses[5].history[0].message == "hello"
+    assert any("log" in rec.getMessage().lower() for rec in caplog.records)
+
+
+# -- config -------------------------------------------------------------------
+
+
+def config_text(client):
+    return state(client).settings.config_path.read_bytes()
+
+
+def test_config_page_shows_schedule_and_next_run(make_client) -> None:
+    client = make_client()
+    r = client.get("/config")
+    assert r.status_code == 200
+    assert "0 4 * * 0" in r.text
+    assert "next run" in r.text.lower()
+    assert "https://ntfy.example.com/shield" in r.text
+    assert "com.nvidia.shield.nas" in r.text
+
+
+def test_schedule_save_updates_next_run(make_client) -> None:
+    client = make_client()
+    st = state(client)
+    before = st.scheduler.next_run()
+    r = client.post("/config/schedule", data={"schedule": "30 5 * * *"})
+    assert r.status_code == 303
+    assert st.config.schedule == "30 5 * * *"
+    after = st.scheduler.next_run()
+    assert after != before and (after.hour, after.minute) == (5, 30)
+    page = client.get("/config").text
+    assert after.strftime("%Y-%m-%d %H:%M") in page
+    client.post("/config/schedule", data={"schedule": ""})
+    assert st.config.schedule is None and st.scheduler.next_run() is None
+    assert "off" in client.get("/config").text
+
+
+def test_schedule_invalid_is_400_and_unchanged(make_client) -> None:
+    client = make_client()
+    before = config_text(client)
+    r = client.post("/config/schedule", data={"schedule": "nonsense"})
+    assert r.status_code == 400 and "cron" in r.text
+    assert config_text(client) == before
+
+
+def test_ntfy_save_and_token_never_shown(make_client, monkeypatch) -> None:
+    monkeypatch.setenv("TOPSECRET_ENV", "tok-value-123")
+    client = make_client()
+    r = client.post("/config/ntfy", data={"url": "https://ntfy.example/topic", "token_env": "TOPSECRET_ENV"})
+    assert r.status_code == 303
+    assert str(state(client).config.ntfy.url) == "https://ntfy.example/topic"
+    assert state(client).config.ntfy.token_env == "TOPSECRET_ENV"
+    page = client.get("/config").text
+    assert "TOPSECRET_ENV" in page and "tok-value-123" not in page
+    assert "tok-value-123" not in config_text(client).decode()
+    assert client.post("/config/ntfy", data={"url": "not a url", "token_env": "X"}).status_code == 400
+    assert client.post("/config/ntfy", data={"url": "https://a.b/c", "token_env": "bad name"}).status_code == 400
+    client.post("/config/ntfy", data={"url": "", "token_env": "X"})
+    assert state(client).config.ntfy is None
+
+
+class StubNotifier:
+    def __init__(self, ok=True):
+        self.ok = ok
+        self.sent = []
+
+    def send(self, title, message, priority):
+        self.sent.append((title, message, priority))
+        return self.ok
+
+
+def test_ntfy_test_sends_low_priority(make_client) -> None:
+    client = make_client()
+    stub = StubNotifier()
+    state(client).manager.notifier_factory = lambda c: stub
+    r = client.post("/config/ntfy/test")
+    assert r.status_code == 303
+    assert stub.sent and stub.sent[0][2] == "low"
+    assert "sent" in client.get("/config").text
+    bad = StubNotifier(ok=False)
+    state(client).manager.notifier_factory = lambda c: bad
+    client.post("/config/ntfy/test")
+    assert "failed" in client.get("/config").text
+
+
+def test_ntfy_test_without_ntfy(make_client) -> None:
+    client = make_client()
+    state(client).manager.notifier_factory = lambda c: None
+    client.post("/config/ntfy/test")
+    assert "not configured" in client.get("/config").text
+
+
+def test_protected_save(make_client) -> None:
+    client = make_client()
+    r = client.post(
+        "/config/protected", data={"protected": "com.example.one\r\n\r\ncom.example.two.*\n com.example.one "}
+    )
+    assert r.status_code == 303
+    assert state(client).config.protected == ["com.example.one", "com.example.two.*"]
+    before = config_text(client)
+    r = client.post("/config/protected", data={"protected": "not a package"})
+    assert r.status_code == 400 and "not a package" in r.text
+    assert config_text(client) == before
+
+
+def test_export_is_byte_for_byte(make_client) -> None:
+    client = make_client()
+    r = client.get("/config/export")
+    assert r.status_code == 200
+    assert r.headers["content-disposition"] == "attachment; filename=config.yaml"
+    assert r.content == config_text(client)
+
+
+def test_import_invalid_keeps_config_and_lists_errors(make_client) -> None:
+    client = make_client()
+    before = config_text(client)
+    bad = b"devices:\n  - {name: A, host: h, profile: missing}\n"
+    r = client.post("/config/import", files={"file": ("config.yaml", bad, "application/x-yaml")})
+    assert r.status_code == 400 and "unknown profile" in r.text
+    assert config_text(client) == before
+    r = client.post("/config/import", files={"file": ("config.yaml", b"\xff\xfe", "application/x-yaml")})
+    assert r.status_code == 400
+    assert config_text(client) == before
+
+
+def test_import_valid_saves_and_reloads_scheduler(make_client) -> None:
+    client = make_client()
+    new = b"schedule: '15 6 * * *'\nprofiles:\n  p: {}\ndevices:\n  - {name: Solo, host: h, profile: p}\n"
+    r = client.post("/config/import", files={"file": ("c.yaml", new, "application/x-yaml")})
+    assert r.status_code == 303
+    st = state(client)
+    assert [d.name for d in st.config.devices] == ["Solo"]
+    assert "Solo" in st.settings.config_path.read_text()
+    assert (st.scheduler.next_run().hour, st.scheduler.next_run().minute) == (6, 15)
+    assert st.settings.config_path.with_name("config.yaml.bak").exists()
+
+
+def test_import_size_limit(make_client) -> None:
+    client = make_client()
+    before = config_text(client)
+    big = b"#" * (1024 * 1024 + 1)
+    r = client.post("/config/import", files={"file": ("c.yaml", big, "application/x-yaml")})
+    assert r.status_code == 413
+    assert config_text(client) == before
+
+
+def test_config_mutations_409_when_invalid(make_client) -> None:
+    client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
+    assert client.get("/config").status_code == 200
+    assert client.get("/config/export").status_code == 200
+    for path, data in (
+        ("/config/schedule", {"schedule": ""}),
+        ("/config/ntfy", {"url": "", "token_env": "X"}),
+        ("/config/ntfy/test", {}),
+        ("/config/protected", {"protected": ""}),
+        ("/settings", {"profile": "p", "action": "add", "ns": "global", "key": "k", "value": "v"}),
+    ):
+        assert client.post(path, data=data).status_code == 409, path
+    r = client.post("/config/import", files={"file": ("c.yaml", b"{}", "application/x-yaml")})
+    assert r.status_code == 409

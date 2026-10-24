@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Config - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>Config</h1>
+{% include "partials/errors.html" %}
+{% if config %}
+<h2>Schedule</h2>
+<form class="stack" method="post" action="/config/schedule">
+  <label>Cron expression (empty = off)
+    <input name="schedule" value="{{ form.schedule if form.schedule is defined else (config.schedule or '') }}" placeholder="0 4 * * 0">
+  </label>
+  <p>Next run: <strong>{{ next_run.strftime("%Y-%m-%d %H:%M %Z") if next_run else "off" }}</strong></p>
+  <button class="primary">Save schedule</button>
+</form>
+
+<h2>Notifications (ntfy)</h2>
+<form class="stack" method="post" action="/config/ntfy">
+  <label>Topic URL (empty = off)
+    <input name="url" value="{{ form.url if form.url is defined else (config.ntfy.url if config.ntfy else '') }}" placeholder="https://ntfy.example/topic">
+  </label>
+  <label>Name of the environment variable that holds the token
+    <input name="token_env" value="{{ form.token_env if form.token_env is defined else (config.ntfy.token_env if config.ntfy else 'NTFY_TOKEN') }}">
+  </label>
+  <small>The token itself is never stored or shown.</small>
+  <button class="primary">Save ntfy</button>
+</form>
+<form class="inline" method="post" action="/config/ntfy/test"><p><button>Send test notification</button></p></form>
+
+<h2>Protected packages</h2>
+<p>These are never disabled or uninstalled. Built in: {% for p in floor %}<code>{{ p }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+<form class="stack wide" method="post" action="/config/protected">
+  <label>One package per line (a trailing <code>.*</code> matches a prefix)
+    <textarea name="protected" rows="8">{{ form.protected if form.protected is defined else config.protected|join("\n") }}</textarea>
+  </label>
+  <button class="primary">Save protected list</button>
+</form>
+{% endif %}
+
+<h2>Export and import</h2>
+<p><a class="btn" href="/config/export">Download config.yaml</a></p>
+<form class="stack" method="post" action="/config/import" enctype="multipart/form-data" data-confirm="Replace the current config with the uploaded file?">
+  <label>Upload a config.yaml (up to 1 MiB; an invalid file is rejected and the current config stays)
+    <input type="file" name="file" required accept=".yaml,.yml,text/yaml,application/x-yaml">
+  </label>
+  <button class="danger">Import</button>
+</form>
+{% endblock %}

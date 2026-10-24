@@ -30,6 +30,18 @@
 </script>
 {% endif %}
 
+{% if restore %}
+<h2>Apply this restore</h2>
+<form class="stack" method="post" action="/devices/{{ run.device|urlencode }}/restore" data-confirm="Apply this restore to {{ run.device }}?">
+  <input type="hidden" name="source" value="{{ restore.source }}">
+  {% if restore.backup %}<input type="hidden" name="backup" value="{{ restore.backup }}">{% endif %}
+  {% if restore.include_ota %}<input type="hidden" name="include_ota" value="1">{% endif %}
+  <input type="hidden" name="apply" value="1">
+  <p>Source: {{ restore.source }}{% if restore.backup %} ({{ restore.backup }}){% endif %}{% if restore.include_ota %}, including com.nvidia.ota{% endif %}</p>
+  <button class="primary">Apply this restore</button>
+</form>
+{% endif %}
+
 <h2>Steps</h2>
 <table class="cards">
 <thead><tr><th>#</th><th>Action</th><th>Target</th><th>Before</th><th>After</th><th>Status</th><th>ms</th></tr></thead>

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Settings - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% include "partials/errors.html" %}
+<form class="toolbar" method="get" action="/settings">
+  <label>Profile
+    <select name="profile">{% for p in profiles %}<option{% if p == profile %} selected{% endif %}>{{ p }}</option>{% endfor %}</select>
+  </label>
+  <button>Show</button>
+</form>
+{% if profile %}
+<table class="cards">
+<thead><tr><th>Namespace</th><th>Key</th><th>Wanted value</th>{% for d in devices %}<th>On {{ d }}</th>{% endfor %}<th></th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr>
+  <td data-label="Namespace" colspan="3">
+    <form class="inline-row" method="post" action="/settings">
+      <input type="hidden" name="profile" value="{{ profile }}">
+      <input type="hidden" name="action" value="edit">
+      <input type="hidden" name="orig" value="{{ r.id }}">
+      <select name="ns" aria-label="namespace">{% for n in namespaces %}<option{% if n == r.setting.ns %} selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+      <input name="key" required value="{{ r.setting.key }}" aria-label="key">
+      <input name="value" value="{{ r.setting.value }}" aria-label="value">
+      <button>Save</button>
+    </form>
+  </td>
+  {% for name, value in r.vals %}<td data-label="On {{ name }}">{{ value }}</td>{% endfor %}
+  <td data-label="Actions">
+    <form method="post" action="/settings" data-confirm="Remove {{ r.id }}?">
+      <input type="hidden" name="profile" value="{{ profile }}">
+      <input type="hidden" name="action" value="remove">
+      <input type="hidden" name="orig" value="{{ r.id }}">
+      <button class="danger">Remove</button>
+    </form>
+  </td>
+</tr>
+{% else %}<tr><td>No settings in this profile.</td></tr>{% endfor %}
+</tbody>
+</table>
+<p><small>Device values come from each device's latest snapshot.</small></p>
+
+<h2>Add setting</h2>
+<form class="stack" method="post" action="/settings">
+  <input type="hidden" name="profile" value="{{ profile }}">
+  <input type="hidden" name="action" value="add">
+  <label>Namespace
+    <select name="ns">{% for n in namespaces %}<option{% if form.ns == n %} selected{% endif %}>{{ n }}</option>{% endfor %}</select>
+  </label>
+  <label>Key <input name="key" required value="{{ form.key or '' }}"></label>
+  <label>Value <input name="value" value="{{ form.value or '' }}"></label>
+  <button class="primary">Add</button>
+</form>
+{% endif %}
+{% endblock %}

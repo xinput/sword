@@ -1,0 +1,206 @@
+"""Debloat page: per-package keep / disable / uninstall choices stored in a profile."""
+
+import logging
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
+from sqlalchemy import select
+
+from sword.adb import serial
+from sword.config import PACKAGE_RE, Config, ConfigError, Device, is_protected
+from sword.db import Snapshot
+from sword.state import DeviceState, read_state
+from sword.web.deps import AppState, get_state, redirect, render, require_config
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+
+LIVE_BUDGET = 10.0  # seconds to get a device connected before falling back to the snapshot
+LIVE_INTERVAL = 1.0
+CHOICES = ("keep", "disable", "uninstall")
+
+
+@dataclass
+class Source:
+    """Where the package list of the page comes from."""
+
+    known: frozenset[str]
+    installed: frozenset[str]
+    disabled: frozenset[str]
+    ime: str | None
+    home: str | None
+    live: bool
+    taken_at: datetime | None = None
+
+
+def _pkg(component: str | None) -> set[str]:
+    """Package part of `pkg/.Class` (IME id, home activity)."""
+    if not component:
+        return set()
+    return {component.split("/", 1)[0].strip()} - {""}
+
+
+def _latest_snapshot(st: AppState, device: str) -> Snapshot | None:
+    with st.sessions() as s:
+        return s.scalars(
+            select(Snapshot).where(Snapshot.device == device).order_by(Snapshot.taken_at.desc(), Snapshot.id.desc())
+        ).first()
+
+
+def _from_snapshot(snap: Snapshot) -> Source:
+    pk = snap.packages or {}
+    return Source(
+        frozenset(pk.get("known", [])),
+        frozenset(pk.get("installed", [])),
+        frozenset(pk.get("disabled", [])),
+        snap.ime,
+        snap.home,
+        False,
+        snap.taken_at,
+    )
+
+
+def _from_state(state: DeviceState) -> Source:
+    return Source(state.known, state.installed, state.disabled, state.default_ime, state.home, True)
+
+
+def _live_state(st: AppState, device: Device, config: Config) -> DeviceState:
+    """Connect within LIVE_BUDGET and read the device. Blocking; raises on any failure."""
+    adb = st.manager.adb
+    ser = serial(device.host, device.port)
+    deadline = time.monotonic() + LIVE_BUDGET
+    adb.connect(ser)
+    while adb.get_state(ser) != "device":
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{ser} not connected within {LIVE_BUDGET:g} s")
+        time.sleep(LIVE_INTERVAL)
+        adb.connect(ser)
+    return read_state(adb, ser, config, config.profile_for(device))
+
+
+def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None]:
+    if not profile:
+        profile = config.devices[0].profile if config.devices else next(iter(config.profiles), "")
+    if profile not in config.profiles:
+        raise HTTPException(404, "unknown profile")
+    candidates = [d for d in config.devices if d.profile == profile]
+    if device:
+        try:
+            chosen = config.device(device)
+        except KeyError:
+            raise HTTPException(404, "unknown device") from None
+        if chosen.profile != profile:
+            raise HTTPException(400, f"device {device} does not use profile {profile}")
+        return profile, chosen
+    return profile, (candidates[0] if candidates else None)
+
+
+def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
+    prof = config.profiles[profile]
+    current = {**{p: "disable" for p in prof.disable}, **{p: "uninstall" for p in prof.uninstall}}
+    extras = (_pkg(src.ime) | _pkg(src.home)) if src else set()
+    rows = []
+    for pkg in sorted((src.known if src else frozenset()) | set(current)):
+        if src is None or pkg not in src.known:
+            status = "not on device"
+        elif pkg not in src.installed:
+            status = "removed"
+        elif pkg in src.disabled:
+            status = "disabled"
+        else:
+            status = "installed"
+        reason = None
+        if is_protected(pkg, config, extras):
+            reason = "current keyboard or launcher" if pkg in extras else "protected package"
+        rows.append({"pkg": pkg, "status": status, "choice": current.get(pkg, "keep"), "protected": reason})
+    return rows
+
+
+@router.get("/debloat")
+def debloat(request: Request, profile: str = "", device: str = "") -> Response:
+    st = get_state(request)
+    config = st.config
+    if config is None:
+        return render(request, "debloat.html", profile="", device=None, devices=[], profiles=[], rows=[], note=None)
+    profile, dev = _pick(config, profile, device)
+    note = None
+    src: Source | None = None
+    if dev is not None:
+        if dev.name in st.manager.active():
+            snap = _latest_snapshot(st, dev.name)
+            src = _from_snapshot(snap) if snap else None
+            note = f"A run is active on {dev.name}; showing the latest snapshot instead of connecting."
+            if snap is None:
+                note += " No snapshot exists yet."
+        else:
+            try:
+                src = _from_state(_live_state(st, dev, config))
+            except Exception as e:  # noqa: BLE001 - any failure falls back to the snapshot
+                log.info("debloat live read of %s failed: %s", dev.name, e)
+                snap = _latest_snapshot(st, dev.name)
+                if snap is None:
+                    note = f"Device not reachable and no snapshot exists yet for {dev.name}. Run a plan first."
+                else:
+                    src = _from_snapshot(snap)
+                    note = f"device not reachable, showing snapshot from {snap.taken_at:%Y-%m-%d %H:%M:%S}"
+    return render(
+        request,
+        "debloat.html",
+        profile=profile,
+        device=dev,
+        devices=[d for d in config.devices if d.profile == profile],
+        profiles=list(config.profiles),
+        rows=_rows(config, profile, src) if src is not None or dev is None else [],
+        note=note,
+        has_source=src is not None,
+    )
+
+
+@router.post("/debloat")
+async def save_debloat(request: Request, config: Annotated[Config, Depends(require_config)]) -> Response:
+    form = await request.form()
+    profile = str(form.get("profile", ""))
+    # one radio group per package: field `r:<package>` = keep | disable | uninstall
+    items = [(k.removeprefix("r:"), str(v)) for k, v in form.multi_items() if k.startswith("r:")]
+    return await run_in_threadpool(_save, request, config, profile, items)
+
+
+def _save(request: Request, config: Config, profile: str, items: list[tuple[str, str]]) -> Response:
+    st = get_state(request)
+    if profile not in config.profiles:
+        raise HTTPException(404, "unknown profile")
+    picks: dict[str, str] = {}
+    for pkg, what in items:
+        if not PACKAGE_RE.fullmatch(pkg):
+            raise HTTPException(400, f"{pkg!r} is not a valid package name")
+        if what not in CHOICES:
+            raise HTTPException(400, f"choice for {pkg} must be keep, disable or uninstall")
+        picks[pkg] = what
+    # keyboard and launcher of the devices using this profile (from the latest snapshots) are protected too
+    extras: set[str] = set()
+    for d in config.devices:
+        if d.profile == profile and (snap := _latest_snapshot(st, d.name)) is not None:
+            extras |= _pkg(snap.ime) | _pkg(snap.home)
+    bad = sorted(p for p, c in picks.items() if c != "keep" and is_protected(p, config, extras))
+    if bad:
+        raise HTTPException(400, "protected packages cannot be disabled or uninstalled: " + ", ".join(bad))
+
+    def apply(c: Config) -> Config:
+        prof = c.profiles[profile]
+        for field, wanted in (("disable", "disable"), ("uninstall", "uninstall")):
+            old = getattr(prof, field)
+            kept = [p for p in old if p not in picks or picks[p] == wanted]
+            added = [p for p, ch in picks.items() if ch == wanted and p not in old]
+            setattr(prof, field, kept + added)
+        return c
+
+    try:
+        st.update_config(apply)
+    except ConfigError as e:
+        raise HTTPException(400, "; ".join(e.errors)) from e
+    return redirect(f"/debloat?profile={profile}", "debloat choices saved")

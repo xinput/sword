@@ -53,7 +53,15 @@ def run_detail(request: Request, run_id: int) -> Response:
         if run is None:
             raise HTTPException(404, "unknown run")
         steps = list(run.steps)
-    return render(request, "run.html", run=run, steps=steps)
+    restore = None
+    spec = get_state(request).manager.restore_spec(run_id)
+    if run.kind == "plan" and run.status != "running" and spec is not None:
+        restore = {
+            "source": spec.source,
+            "backup": spec.backup_path.name if spec.backup_path else "",
+            "include_ota": spec.include_ota,
+        }
+    return render(request, "run.html", run=run, steps=steps, restore=restore)
 
 
 def _payload(ev: Event) -> str:
