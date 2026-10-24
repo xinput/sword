@@ -533,3 +533,39 @@ def test_startup_sweeps_temp_files(tmp_settings, make_client):
         (tmp / n).write_bytes(b"x")
     make_client()
     assert sorted(p.name for p in tmp.iterdir()) == ["keep.txt"]
+
+
+HX = {"HX-Request": "true"}
+
+
+@pytest.mark.parametrize(
+    ("cmds", "path", "status", "message"),
+    [
+        ({}, "/sdcard/Movies/gone", 404, "no such folder: /sdcard/Movies/gone"),
+        (real("/sdcard/a.txt"), "/sdcard/a.txt", 404, "no such folder: /sdcard/a.txt"),
+        (folder("/sdcard/locked", "ls: denied\n"), "/sdcard/locked", 403, "cannot list /sdcard/locked: ls: denied"),
+        (real("/sdcard/evil", "/data"), "/sdcard/evil", 400, "/sdcard/evil leads outside /sdcard"),
+    ],
+)
+def test_listing_error_htmx_200_with_message(make_client, cmds, path, status, message):
+    client, _, dev = setup(make_client, cmds)
+    r = client.get(f"/devices/{dev}/files/live", params={"path": path}, headers=HX)
+    assert r.status_code == 200
+    assert message in r.text and "Empty folder" not in r.text
+    parent = quote(path.rsplit("/", 1)[0], safe="")
+    assert f'href="/devices/{dev}/files?path={parent}"' in r.text
+    # without htmx the status stays
+    assert client.get(f"/devices/{dev}/files/live", params={"path": path}).status_code == status
+
+
+def test_listing_error_at_root_links_root(make_client):
+    client, _, dev = setup(make_client, folder("/sdcard", "ls: denied\n"))
+    r = client.get(f"/devices/{dev}/files/live", headers=HX)
+    assert r.status_code == 200 and f'href="/devices/{dev}/files?path=%2Fsdcard"' in r.text
+
+
+def test_listing_offline_htmx_200(make_client):
+    client, adb, dev = setup(make_client)
+    adb.states = ["offline"]
+    r = client.get(f"/devices/{dev}/files/live", headers=HX)
+    assert r.status_code == 200 and "offline" in r.text

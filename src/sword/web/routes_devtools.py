@@ -365,19 +365,25 @@ def device_files_live(request: Request, name: str, path: str = "") -> Response:
     st = get_state(request)
     device = _device(st, name)
     p = _path(path)
-    ctx = {"device": device, "crumbs": _crumbs(p), "entries": [], "offline": None}
+    ctx = {"device": device, "crumbs": _crumbs(p), "entries": [], "offline": None, "error": None}
     try:
         listing = fs.read_listing(st.manager.adb, open_device(st.manager.adb, device), p)
     except DeviceOffline as e:
         return render(request, "partials/files_live.html", **{**ctx, "offline": e.reason})
     except fs.PathError as e:
-        raise HTTPException(400, str(e)) from None
+        status, error = 400, str(e)
     except (FileNotFoundError, NotADirectoryError):
-        raise HTTPException(404, f"no such folder: {p}") from None
+        status, error = 404, f"no such folder: {p}"
     except PermissionError as e:
-        raise HTTPException(403, f"cannot list {p}: {e}") from None
-    q = {e.name: urlencode({"path": posixpath.join(p, e.name)}) for e in listing.entries}
-    return render(request, "partials/files_live.html", **{**ctx, "entries": listing.entries, "q": q})
+        status, error = 403, f"cannot list {p}: {e}"
+    else:
+        q = {e.name: urlencode({"path": posixpath.join(p, e.name)}) for e in listing.entries}
+        return render(request, "partials/files_live.html", **{**ctx, "entries": listing.entries, "q": q})
+    if not request.headers.get("HX-Request"):
+        raise HTTPException(status, error)
+    # htmx swaps only 2xx answers: the page would stay on "Reading the device"
+    up = urlencode({"path": posixpath.dirname(p) if p != fs.ROOT else fs.ROOT})
+    return render(request, "partials/files_live.html", **{**ctx, "error": error, "up": up})
 
 
 @router.get("/devices/{name}/files/view")

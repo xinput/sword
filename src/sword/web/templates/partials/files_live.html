@@ -3,6 +3,8 @@
 {% include "partials/file_crumbs.html" %}
 {% if offline is not none %}
 <div class="banner" role="alert"><strong>{{ device.name }} is offline: {{ offline }}.</strong></div>
+{% elif error %}
+<div class="banner" role="alert"><strong>{{ error }}</strong> <a href="{{ base }}?{{ up }}">Back to the parent folder</a></div>
 {% else %}
 <table class="cards">
 <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr></thead>
