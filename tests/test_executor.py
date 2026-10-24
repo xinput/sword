@@ -566,7 +566,7 @@ def test_open_playstore_is_not_a_change(env, tmp_path):
     adb.replies[HOME_CMD] = f"priority=0\n{STOCK_HOME}\n"
     status, _ = go(env, adb, default_sources(tmp_path))
     assert status == "ok"
-    assert mutating(adb) == [f"am start -a android.intent.action.VIEW -d market://details?id={PROJ}"]
+    assert mutating(adb) == [f"am start -a android.intent.action.VIEW -d 'market://details?id={PROJ}'"]
     assert steps(env[1])["open_playstore:projectivy"].status == "ok"
 
 
@@ -603,3 +603,36 @@ def test_unknown_device_fails(env, tmp_path):
     assert status == "failed"
     assert adb.calls == []
     assert runs(sm)[0].status == "failed"
+
+
+def _raise(e: Event) -> None:
+    raise RuntimeError("emit broke")
+
+
+@pytest.mark.parametrize(
+    ("setup", "expected"),
+    [
+        ("ok", "ok"),
+        ("changed", "changed"),
+        ("unreachable", "unreachable"),
+        ("crash", "failed"),
+    ],
+)
+def test_raising_emit_still_finalizes_run(env, tmp_path, setup, expected):
+    adb = up_to_date_adb()
+    sources = default_sources(tmp_path)
+    if setup == "changed":
+        adb.replies["settings get global anim"] = "1.0\n"
+    elif setup == "unreachable":
+        adb.states = ["offline"]
+    elif setup == "crash":
+
+        def resolve(app_id, app, abi):
+            raise RuntimeError("kaboom")
+
+        sources.resolve = resolve  # type: ignore[method-assign]
+    status, _ = go(env, adb, sources, emit=_raise)
+    assert status == expected
+    run = runs(env[1])[0]
+    assert run.status == expected
+    assert run.finished_at is not None

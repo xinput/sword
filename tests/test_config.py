@@ -151,3 +151,61 @@ def test_load_missing_file_is_config_error(tmp_path):
 def test_round_trip():
     cfg = load(EXAMPLE)
     assert parse(yaml.safe_dump(cfgmod.to_data(cfg), sort_keys=False)) == cfg
+
+
+BAD_PKGS = ["x;reboot", "com.ok;reboot", "nodot", "com..x", "com.x ", "$(id).x", "com.x/.A", ".com.x", "com.x."]
+
+
+@pytest.mark.parametrize("pkg", BAD_PKGS)
+def test_rejects_bad_app_package(pkg):
+    data = yaml.safe_load(BASE)
+    data["apps"]["kb"]["package"] = pkg
+    with pytest.raises(ConfigError) as e:
+        parse(yaml.safe_dump(data))
+    assert repr(pkg) in str(e.value)
+
+
+@pytest.mark.parametrize("field", ["disable", "uninstall"])
+@pytest.mark.parametrize("pkg", BAD_PKGS)
+def test_rejects_bad_profile_package(field, pkg):
+    with pytest.raises(ConfigError) as e:
+        parse(doc(**{f"profile_{field}": [pkg]}))
+    assert repr(pkg) in str(e.value)
+
+
+@pytest.mark.parametrize("pkg", [*BAD_PKGS, "com.x*", "*", "com.*.x"])
+def test_rejects_bad_protected_entry(pkg):
+    with pytest.raises(ConfigError) as e:
+        parse(doc(protected=[pkg]))
+    assert repr(pkg) in str(e.value)
+
+
+def test_accepts_protected_wildcard():
+    assert parse(doc(protected=["com.example.*", "org.example_1.Keep"])).protected == [
+        "com.example.*",
+        "org.example_1.Keep",
+    ]
+
+
+LAUNCHER = {"app": "kb", "activity": "org.example.kb/.Main", "replaces": "com.stock.launcher"}
+
+
+@pytest.mark.parametrize("pkg", BAD_PKGS)
+def test_rejects_bad_launcher_replaces(pkg):
+    with pytest.raises(ConfigError) as e:
+        parse(doc(profile_launcher={**LAUNCHER, "replaces": pkg}))
+    assert repr(pkg) in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "activity", ["org.example.kb", "org.example.kb/.Main;reboot", "a/b c", "/x", "a/", "org.x/.M$(id)", "a/b/c"]
+)
+def test_rejects_bad_launcher_activity(activity):
+    with pytest.raises(ConfigError) as e:
+        parse(doc(profile_launcher={**LAUNCHER, "activity": activity}))
+    assert repr(activity) in str(e.value)
+
+
+@pytest.mark.parametrize("activity", ["org.example.kb/.Main", "org.example.kb/org.example.kb.ui.Main$Inner"])
+def test_accepts_launcher_activity(activity):
+    assert parse(doc(profile_launcher={**LAUNCHER, "activity": activity})).profiles["p"].launcher.activity == activity

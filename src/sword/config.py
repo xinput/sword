@@ -1,6 +1,7 @@
 """Desired-state config: models, validation, load/save of config.yaml."""
 
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import Set as AbstractSet
@@ -27,6 +28,12 @@ PROTECTED_FLOOR: tuple[str, ...] = (
     "com.android.tv.settings",
     "com.google.android.apps.tv.launcherx.cec",
 )
+
+
+# Values that end up in device shell commands: only plain Android names are allowed.
+PACKAGE_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$")
+PROTECTED_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+(\.\*)?$")
+ACTIVITY_RE = re.compile(r"^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$")
 
 
 class ConfigError(Exception):
@@ -148,6 +155,12 @@ def _validate(cfg: Config) -> list[str]:
             CronTrigger.from_crontab(cfg.schedule)
         except ValueError as e:
             errors.append(f"schedule {cfg.schedule!r} is not a valid cron expression: {e}")
+    for pattern in cfg.protected:
+        if not PROTECTED_RE.match(pattern):
+            errors.append(f"protected: {pattern!r} is not a package name (optionally ending in .*)")
+    for app_id, app in cfg.apps.items():
+        if not PACKAGE_RE.match(app.package):
+            errors.append(f"app {app_id!r}: package {app.package!r} is not a valid package name")
     seen: set[str] = set()
     for d in cfg.devices:
         if d.name in seen:
@@ -163,9 +176,16 @@ def _validate(cfg: Config) -> list[str]:
             errors.append(f"profile {pname!r}: keyboard {p.keyboard!r} is not in the profile's apps")
         if p.launcher is not None and p.launcher.app not in p.apps:
             errors.append(f"profile {pname!r}: launcher app {p.launcher.app!r} is not in the profile's apps")
+        if p.launcher is not None:
+            if not ACTIVITY_RE.match(p.launcher.activity):
+                errors.append(f"profile {pname!r}: launcher activity {p.launcher.activity!r} is not package/class")
+            if p.launcher.replaces is not None and not PACKAGE_RE.match(p.launcher.replaces):
+                errors.append(f"profile {pname!r}: launcher replaces {p.launcher.replaces!r} is not a package name")
         for field in ("disable", "uninstall"):
             for pkg in getattr(p, field):
-                if is_protected(pkg, cfg, set()):
+                if not PACKAGE_RE.match(pkg):
+                    errors.append(f"profile {pname!r}: {pkg!r} in {field} is not a valid package name")
+                elif is_protected(pkg, cfg, set()):
                     errors.append(f"profile {pname!r}: protected package {pkg!r} in {field}")
     return errors
 

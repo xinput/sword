@@ -1,5 +1,6 @@
 """Executor: one device run end to end (connect, read state, plan, back up, apply, re-read)."""
 
+import logging
 import shlex
 import time
 from collections.abc import Callable
@@ -23,6 +24,8 @@ CONNECT_TIMEOUT = 120.0
 CONNECT_INTERVAL = 2.0
 IME_POLLS = 10
 IME_INTERVAL = 1.0
+
+log = logging.getLogger(__name__)
 
 Level = Literal["info", "warn", "error"]
 
@@ -100,7 +103,11 @@ class _Runner:
     # -- plumbing -------------------------------------------------------------
 
     def event(self, level: Level, message: str, step_id: str | None = None, status: str | None = None) -> None:
-        self._emit(Event(datetime.now(UTC), self.req.device, level, message, step_id, status))
+        ev = Event(datetime.now(UTC), self.req.device, level, message, step_id, status)
+        try:
+            self._emit(ev)
+        except Exception:  # a broken listener must never stop or skew a device run
+            log.exception("event listener failed for %s: %s", self.req.device, message)
 
     def add(self, obj: Any) -> None:
         self.session.add(obj)
@@ -229,7 +236,7 @@ class _Runner:
             return self.install(step)
         if a == "open_playstore":
             pkg = self.config.apps[step.target].package
-            r = self.sh("am", "start", "-a", "android.intent.action.VIEW", "-d", f"market://details?id={pkg}")
+            r = self.sh("am", "start", "-a", "android.intent.action.VIEW", "-d", q(f"market://details?id={pkg}"))
         elif a == "set_ime":
             return self.set_ime(step)
         elif a == "set_home":
@@ -380,16 +387,20 @@ def run_device(
         runner.run = run
         try:
             status, summary = runner.go()
+            reason = None
         except _RunFailed as e:
             status, summary = e.status, str(e)
-            runner.event("error", summary)
+            reason = summary
         except Exception as e:  # noqa: BLE001 -- any crash ends the run as failed, with the reason stored
             session.rollback()
             status, summary = "failed", f"{type(e).__name__}: {e}"
-            runner.event("error", f"run failed: {summary}")
+            reason = f"run failed: {summary}"
+        # finalize the row first; events (guarded in runner.event) come after
         run.status = status
         run.summary = summary
         run.finished_at = datetime.now(UTC)
         session.commit()
+        if reason is not None:
+            runner.event("error", reason)
         runner.event("info" if status in ("ok", "changed") else "error", f"run {status}: {summary}", status=status)
         return status
