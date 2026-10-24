@@ -1,0 +1,2 @@
+org.liskovsoft.androidtv.rukeyboard/com.liskovsoft.leankeyboard.ime.LeanbackImeService
+com.google.android.tv.inputmethod/.Ime

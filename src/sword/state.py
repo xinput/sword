@@ -1,0 +1,76 @@
+"""Read the current state of a device over ADB."""
+
+from dataclasses import dataclass
+
+from sword.adb import Adb, FakeAdb
+from sword.config import Config, Profile
+
+HOME_CMD = "cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN"
+
+
+class StateError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class DeviceState:
+    model: str
+    firmware: str
+    android: str
+    abi: str
+    known: frozenset[str]
+    installed: frozenset[str]
+    disabled: frozenset[str]
+    versions: dict[str, str | None]
+    settings: dict[tuple[str, str], str | None]
+    imes: list[str]
+    default_ime: str | None
+    home: str | None
+
+
+def parse_packages(text: str) -> frozenset[str]:
+    return frozenset(
+        line.strip().removeprefix("package:") for line in text.splitlines() if line.strip().startswith("package:")
+    )
+
+
+def parse_version_name(dumpsys: str) -> str | None:
+    for line in dumpsys.splitlines():
+        s = line.strip()
+        if s.startswith("versionName="):
+            return s.removeprefix("versionName=").strip() or None
+    return None
+
+
+def parse_home(text: str) -> str | None:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[-1] if lines else None
+
+
+def _value(text: str) -> str | None:
+    v = text.strip()
+    return None if v in ("", "null") else v
+
+
+def read_state(adb: Adb | FakeAdb, serial: str, config: Config, profile: Profile) -> DeviceState:
+    def sh(cmd: str) -> str:
+        r = adb.shell(serial, *cmd.split())
+        if not r.ok:
+            raise StateError(f"command failed: {cmd}: {(r.stderr or r.stdout).strip()}")
+        return r.stdout
+
+    model = sh("getprop ro.product.model").strip()
+    firmware = sh("getprop ro.build.display.id").strip()
+    android = sh("getprop ro.build.version.release").strip()
+    abi = sh("getprop ro.product.cpu.abi").strip()
+    known = parse_packages(sh("pm list packages -u"))
+    installed = parse_packages(sh("pm list packages"))
+    disabled = parse_packages(sh("pm list packages -d"))
+    versions = {a: parse_version_name(sh(f"dumpsys package {config.apps[a].package}")) for a in profile.apps}
+    settings = {(s.ns, s.key): _value(sh(f"settings get {s.ns} {s.key}")) for s in profile.settings}
+    imes = [ln.strip() for ln in sh("ime list -a -s").splitlines() if ln.strip()]
+    default_ime = _value(sh("settings get secure default_input_method"))
+    home = parse_home(sh(HOME_CMD))
+    return DeviceState(
+        model, firmware, android, abi, known, installed, disabled, versions, settings, imes, default_ime, home
+    )

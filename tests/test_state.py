@@ -1,0 +1,119 @@
+from pathlib import Path
+
+import pytest
+
+from sword.adb import FakeAdb, Result
+from sword.config import Config
+from sword.state import StateError, parse_home, parse_packages, parse_version_name, read_state
+
+FIX = Path(__file__).parent / "fixtures" / "adb"
+HOME_CMD = "cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN"
+
+
+def fx(name: str) -> str:
+    return (FIX / name).read_text()
+
+
+def test_parse_packages():
+    pkgs = parse_packages(fx("pm-list-d.txt"))
+    assert pkgs == frozenset({"com.nvidia.ota"})
+    assert "org.mozilla.tv.firefox" in parse_packages(fx("pm-list-u.txt"))
+    assert parse_packages("") == frozenset()
+
+
+def test_parse_version_name_first_only():
+    assert parse_version_name(fx("dumpsys-package-smarttube.txt")) == "30.12"
+
+
+def test_parse_version_name_missing():
+    assert parse_version_name("Unable to find package: x\n") is None
+
+
+def test_parse_home_last_line():
+    assert parse_home(fx("resolve-home.txt")) == "com.spocky.projengmenu/.ui.home.MainActivity"
+    assert parse_home("\n\n") is None
+
+
+@pytest.fixture
+def cfg() -> Config:
+    return Config.model_validate(
+        {
+            "apps": {
+                "tube": {"name": "T", "package": "com.liskovsoft.smarttubetv.beta", "source": {"playstore": True}},
+                "gone": {"name": "G", "package": "com.gone", "source": {"playstore": True}},
+                "other": {"name": "O", "package": "com.other", "source": {"playstore": True}},
+            },
+            "profiles": {
+                "p": {
+                    "apps": ["tube", "gone"],
+                    "settings": [
+                        {"ns": "global", "key": "a", "value": "1"},
+                        {"ns": "secure", "key": "b", "value": "2"},
+                    ],
+                }
+            },
+            "devices": [{"name": "D", "host": "h", "profile": "p"}],
+        }
+    )
+
+
+def fake() -> FakeAdb:
+    a = FakeAdb()
+    a.replies = {
+        "getprop ro.product.model": fx("getprop-model.txt"),
+        "getprop ro.build.display.id": fx("getprop-display-id.txt"),
+        "getprop ro.build.version.release": fx("getprop-release.txt"),
+        "getprop ro.product.cpu.abi": fx("getprop-abi.txt"),
+        "pm list packages -u": fx("pm-list-u.txt"),
+        "pm list packages -d": fx("pm-list-d.txt"),
+        "pm list packages": fx("pm-list.txt"),
+        "dumpsys package com.liskovsoft.smarttubetv.beta": fx("dumpsys-package-smarttube.txt"),
+        "dumpsys package com.gone": "Unable to find package: com.gone\n",
+        "settings get global a": "null\n",
+        "settings get secure b": "42\n",
+        "ime list -a -s": fx("ime-list.txt"),
+        "settings get secure default_input_method": "com.google.android.tv.inputmethod/.Ime\n",
+        HOME_CMD: fx("resolve-home.txt"),
+    }
+    return a
+
+
+def test_read_state(cfg):
+    a = fake()
+    s = read_state(a, "h:5555", cfg, cfg.profiles["p"])
+    assert (s.model, s.firmware, s.android, s.abi) == (
+        "SHIELD_ANDROID_TV",
+        "SHIELD Android TV 9 (synthetic)",
+        "9",
+        "arm64-v8a",
+    )
+    assert "org.mozilla.tv.firefox" in s.known
+    assert "org.mozilla.tv.firefox" not in s.installed
+    assert s.disabled == frozenset({"com.nvidia.ota"})
+    assert s.versions == {"tube": "30.12", "gone": None}
+    assert s.settings == {("global", "a"): None, ("secure", "b"): "42"}
+    assert s.imes[0].startswith("org.liskovsoft")
+    assert s.default_ime == "com.google.android.tv.inputmethod/.Ime"
+    assert s.home == "com.spocky.projengmenu/.ui.home.MainActivity"
+    cmds = [c[2] for c in a.calls if c[0] == "shell"]
+    assert [c for c in cmds if c.startswith("dumpsys")] == [
+        "dumpsys package com.liskovsoft.smarttubetv.beta",
+        "dumpsys package com.gone",
+    ]
+    assert [c for c in cmds if c.startswith("settings get") and "default_input" not in c] == [
+        "settings get global a",
+        "settings get secure b",
+    ]
+
+
+def test_null_default_ime(cfg):
+    a = fake()
+    a.replies["settings get secure default_input_method"] = "null\n"
+    assert read_state(a, "s", cfg, cfg.profiles["p"]).default_ime is None
+
+
+def test_command_failure_raises(cfg):
+    a = fake()
+    a.replies["pm list packages -d"] = Result(False, "", "boom", 1)
+    with pytest.raises(StateError, match="pm list packages -d"):
+        read_state(a, "s", cfg, cfg.profiles["p"])

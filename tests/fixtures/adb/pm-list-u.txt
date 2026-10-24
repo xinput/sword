@@ -1,0 +1,7 @@
+package:com.android.vending
+package:com.google.android.youtube.tv
+package:org.mozilla.tv.firefox
+package:com.spocky.projengmenu
+package:com.liskovsoft.smarttubetv.beta
+package:org.liskovsoft.androidtv.rukeyboard
+package:com.nvidia.ota

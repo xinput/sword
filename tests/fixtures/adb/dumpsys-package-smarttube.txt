@@ -1,0 +1,12 @@
+Packages:
+  Package [com.liskovsoft.smarttubetv.beta] (3f2a1c9):
+    userId=10123
+    pkg=Package{8b1d4e2 com.liskovsoft.smarttubetv.beta}
+    codePath=/data/app/~~abc==/com.liskovsoft.smarttubetv.beta-xyz==
+    versionCode=1234 minSdk=21 targetSdk=33
+    versionName=30.12
+    flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    User 0: ceDataInode=123 installed=true hidden=false suspended=false
+Hidden system packages:
+  Package [com.liskovsoft.smarttubetv.beta] (1):
+    versionName=29.99
