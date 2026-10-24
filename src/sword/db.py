@@ -124,10 +124,11 @@ def retention(session: Session, backups_dir: Path, days: int, keep_backups: int)
     session.execute(delete(Snapshot).where(Snapshot.taken_at < cutoff))
     if backups_dir.is_dir():
         for dev_dir in backups_dir.iterdir():
-            if not dev_dir.is_dir():
+            if dev_dir.is_symlink() or not dev_dir.is_dir():
                 continue
             files = sorted(
-                (p for p in dev_dir.iterdir() if p.is_file() and _BACKUP_NAME.match(p.name)), key=lambda p: p.name
+                (p for p in dev_dir.iterdir() if not p.is_symlink() and p.is_file() and _BACKUP_NAME.match(p.name)),
+                key=lambda p: p.name,
             )
             doomed = files[: max(0, len(files) - keep_backups)]
             for p in doomed:

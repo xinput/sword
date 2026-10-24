@@ -94,3 +94,21 @@ def test_retention_backups(sm, tmp_path: Path):
 def test_retention_missing_backups_dir(sm, tmp_path: Path):
     with sm() as s:
         retention(s, tmp_path / "nope", days=1, keep_backups=1)
+
+
+def test_retention_skips_symlinks(sm, tmp_path: Path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for i in range(3):
+        (outside / f"20260101-00000{i}.txt").write_text("x")
+    bdir = tmp_path / "backups"
+    (bdir / "real").mkdir(parents=True)
+    (bdir / "linked").symlink_to(outside, target_is_directory=True)
+    target = outside / "20260101-000000.txt"
+    (bdir / "real" / "20260101-000001.txt").symlink_to(target)
+    (bdir / "real" / "20260101-000002.txt").write_text("x")
+    with sm() as s:
+        retention(s, bdir, days=180, keep_backups=0)
+    assert len(list(outside.iterdir())) == 3
+    assert (bdir / "real" / "20260101-000001.txt").is_symlink()
+    assert not (bdir / "real" / "20260101-000002.txt").exists()
