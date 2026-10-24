@@ -1,0 +1,15 @@
+#!/bin/sh
+# Fake adb: behaviour chosen by FAKE_ADB_MODE; args appended to $FAKE_ADB_LOG when set.
+[ -n "$FAKE_ADB_LOG" ] && echo "$*" >> "$FAKE_ADB_LOG"
+case "$FAKE_ADB_MODE" in
+crlf) printf 'a\r\nb\r\n' ;;
+failure) echo 'Failure [DELETE_FAILED_INTERNAL_ERROR]' ;;
+error) echo 'Error: something broke' ;;
+exception) echo 'Exception occurred while executing' ;;
+sleep) sleep 5 ;;
+keyenv) printf '%s' "$ADB_VENDOR_KEYS" ;;
+exit1) echo 'boom' >&2; exit 1 ;;
+*)
+  if [ "$3" = "pubkey" ] || [ "$1" = "pubkey" ]; then echo 'PUBKEYDATA'; exit 0; fi
+  echo ok ;;
+esac

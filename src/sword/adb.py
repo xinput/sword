@@ -1,0 +1,139 @@
+import os
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Result:
+    ok: bool
+    stdout: str
+    stderr: str
+    exit_code: int
+
+
+def serial(host: str, port: int) -> str:
+    return f"{host}:{port}"
+
+
+def _looks_failed(text: str) -> bool:
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith(("Failure", "Error:")) or "Exception occurred" in s:
+            return True
+    return False
+
+
+class Adb:
+    def __init__(self, key_file: Path, binary: str = "adb", timeout: float = 60):
+        self.key_file = key_file
+        self.binary = binary
+        self.timeout = timeout
+
+    def _run(self, args: list[str], timeout: float | None = None) -> Result:
+        env = {**os.environ, "ADB_VENDOR_KEYS": str(self.key_file)}
+        try:
+            p = subprocess.run(
+                [self.binary, *args],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout or self.timeout,
+                env=env,
+                stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired:
+            return Result(False, "", f"timeout after {timeout or self.timeout}s", -1)
+        except OSError as e:
+            return Result(False, "", str(e), -1)
+        out = p.stdout.replace("\r", "")
+        err = p.stderr.replace("\r", "")
+        ok = p.returncode == 0 and not _looks_failed(out) and not _looks_failed(err)
+        return Result(ok, out, err, p.returncode)
+
+    def connect(self, serial: str) -> Result:
+        return self._run(["connect", serial])
+
+    def get_state(self, serial: str) -> str:
+        r = self._run(["-s", serial, "get-state"])
+        return r.stdout.strip() if r.ok else ""
+
+    def shell(self, serial: str, *args: str, timeout: float | None = None) -> Result:
+        return self._run(["-s", serial, "shell", *args], timeout)
+
+    def install(self, serial: str, apk: Path) -> Result:
+        return self._run(["-s", serial, "install", "-r", str(apk)])
+
+    def pull(self, serial: str, remote: str, local: Path) -> Result:
+        return self._run(["-s", serial, "pull", remote, str(local)])
+
+
+def ensure_pubkey(key_file: Path, cache_dir: Path, binary: str = "adb") -> Path:
+    """Return path of the public key; derive it into cache_dir if the key mount has none."""
+    pub = key_file.with_name(key_file.name + ".pub")
+    if pub.exists():
+        return pub
+    out = cache_dir / "adbkey.pub"
+    r = subprocess.run(
+        [binary, "pubkey", str(key_file)], check=False, capture_output=True, text=True, stdin=subprocess.DEVNULL
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"adb pubkey failed: {r.stderr.strip()}")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out.write_text(r.stdout)
+    return out
+
+
+class FakeAdb:
+    """Test double with the same interface as Adb."""
+
+    def __init__(self) -> None:
+        self.replies: dict[str, Result | str | list] = {}
+        self.calls: list[tuple] = []
+        self.states: list[str] = ["device"]
+        self.fail_on: set[str] = set()
+
+    @staticmethod
+    def _ok(stdout: str = "") -> Result:
+        return Result(True, stdout, "", 0)
+
+    @staticmethod
+    def _failed() -> Result:
+        return Result(False, "", "failed", 1)
+
+    def _simple(self, key: str) -> Result:
+        return self._failed() if key in self.fail_on else self._ok()
+
+    def connect(self, serial: str) -> Result:
+        self.calls.append(("connect", serial))
+        return self._simple(f"connect {serial}")
+
+    def get_state(self, serial: str) -> str:
+        self.calls.append(("get_state", serial))
+        if not self.states:
+            return ""
+        return self.states.pop(0) if len(self.states) > 1 else self.states[0]
+
+    def shell(self, serial: str, *args: str, timeout: float | None = None) -> Result:
+        cmd = " ".join(args)
+        self.calls.append(("shell", serial, cmd))
+        if cmd in self.fail_on:
+            return self._failed()
+        matches = [k for k in self.replies if cmd.startswith(k)]
+        if not matches:
+            return self._ok()
+        reply = self.replies[max(matches, key=len)]
+        if isinstance(reply, list):
+            item = reply.pop(0) if len(reply) > 1 else reply[0]
+            reply = item
+        if isinstance(reply, Result):
+            return reply
+        return self._ok(reply)
+
+    def install(self, serial: str, apk: Path) -> Result:
+        self.calls.append(("install", serial, str(apk)))
+        return self._simple(f"install {serial} {apk}")
+
+    def pull(self, serial: str, remote: str, local: Path) -> Result:
+        self.calls.append(("pull", serial, remote, str(local)))
+        return self._simple(f"pull {serial} {remote} {local}")

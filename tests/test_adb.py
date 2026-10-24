@@ -1,0 +1,123 @@
+import os
+from pathlib import Path
+
+import pytest
+
+from sword.adb import Adb, FakeAdb, Result, ensure_pubkey, serial
+
+FAKE_BIN = str(Path(__file__).parent / "fixtures" / "bin" / "adb")
+
+
+@pytest.fixture
+def adb(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ADB_LOG", str(tmp_path / "log.txt"))
+    return Adb(tmp_path / "adbkey", binary=FAKE_BIN, timeout=10)
+
+
+def test_shell_strips_cr(adb, monkeypatch):
+    monkeypatch.setenv("FAKE_ADB_MODE", "crlf")
+    r = adb.shell("h:5555", "echo", "x")
+    assert r.ok
+    assert r.stdout == "a\nb\n"
+
+
+@pytest.mark.parametrize("mode", ["failure", "error", "exception"])
+def test_failure_in_stdout_counts_as_failed(adb, monkeypatch, mode):
+    monkeypatch.setenv("FAKE_ADB_MODE", mode)
+    r = adb.shell("h:5555", "pm", "x")
+    assert r.exit_code == 0
+    assert r.ok is False
+
+
+def test_nonzero_exit_fails(adb, monkeypatch):
+    monkeypatch.setenv("FAKE_ADB_MODE", "exit1")
+    r = adb.shell("h:5555", "x")
+    assert r.ok is False and r.exit_code == 1 and "boom" in r.stderr
+
+
+def test_timeout_returns_failed_result(adb, monkeypatch):
+    monkeypatch.setenv("FAKE_ADB_MODE", "sleep")
+    r = adb.shell("h:5555", "x", timeout=0.5)
+    assert r.ok is False
+    assert "timeout" in r.stderr
+
+
+def test_key_env_passed(adb, monkeypatch, tmp_path):
+    monkeypatch.setenv("FAKE_ADB_MODE", "keyenv")
+    assert adb.shell("h:5555", "x").stdout == str(tmp_path / "adbkey")
+
+
+def test_commands_built(adb, tmp_path):
+    adb.connect("h:5555")
+    adb.shell("h:5555", "pm", "list", "packages")
+    adb.install("h:5555", tmp_path / "a.apk")
+    adb.pull("h:5555", "/sdcard/x", tmp_path / "x")
+    assert adb.get_state("h:5555") == "ok"
+    lines = (tmp_path / "log.txt").read_text().splitlines()
+    assert lines == [
+        "connect h:5555",
+        "-s h:5555 shell pm list packages",
+        f"-s h:5555 install -r {tmp_path / 'a.apk'}",
+        f"-s h:5555 pull /sdcard/x {tmp_path / 'x'}",
+        "-s h:5555 get-state",
+    ]
+
+
+def test_get_state_empty_on_failure(adb, monkeypatch):
+    monkeypatch.setenv("FAKE_ADB_MODE", "exit1")
+    assert adb.get_state("h:5555") == ""
+
+
+def test_ensure_pubkey_readonly_dir(tmp_path, monkeypatch):
+    key = tmp_path / "ro" / "adbkey"
+    key.parent.mkdir()
+    key.write_text("k")
+    key.parent.chmod(0o555)
+    try:
+        monkeypatch.setenv("PATH", f"{Path(FAKE_BIN).parent}:{os.environ['PATH']}")
+        out = ensure_pubkey(key, tmp_path / "cache")
+    finally:
+        key.parent.chmod(0o755)
+    assert out == tmp_path / "cache" / "adbkey.pub"
+    assert out.read_text().strip() == "PUBKEYDATA"
+
+
+def test_ensure_pubkey_existing(tmp_path):
+    key = tmp_path / "adbkey"
+    pub = tmp_path / "adbkey.pub"
+    pub.write_text("x")
+    assert ensure_pubkey(key, tmp_path / "cache") == pub
+
+
+def test_serial():
+    assert serial("tv", 5555) == "tv:5555"
+
+
+def test_fake_adb_records_and_replies(tmp_path):
+    f = FakeAdb()
+    f.replies["pm list packages"] = "package:a\n"
+    f.replies["getprop"] = Result(True, "generic", "", 0)
+    f.replies["settings get"] = ["1", "2"]
+    f.fail_on.add("pm clear x")
+    f.states = ["offline", "device"]
+
+    assert f.shell("s", "pm", "list", "packages -3").stdout == "package:a\n"
+    assert f.shell("s", "getprop", "ro.x").stdout == "generic"
+    assert f.shell("s", "settings", "get", "a").stdout == "1"
+    assert f.shell("s", "settings", "get", "b").stdout == "2"
+    assert f.shell("s", "settings", "get", "c").stdout == "2"
+    assert f.shell("s", "unknown").ok and f.shell("s", "unknown").stdout == ""
+    assert f.shell("s", "pm", "clear", "x").ok is False
+    assert f.get_state("s") == "offline"
+    assert f.get_state("s") == "device"
+    assert f.get_state("s") == "device"
+    assert f.install("s", tmp_path / "a.apk").ok
+    assert f.pull("s", "/r", tmp_path / "l").ok
+    assert f.connect("s").ok
+    f.fail_on.add("connect s")
+    assert f.connect("s").ok is False
+    assert ("shell", "s", "pm list packages -3") in f.calls
+    assert ("install", "s", str(tmp_path / "a.apk")) in f.calls
+    assert ("pull", "s", "/r", str(tmp_path / "l")) in f.calls
+    assert ("connect", "s") in f.calls
+    assert ("get_state", "s") in f.calls
