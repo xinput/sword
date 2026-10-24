@@ -91,7 +91,12 @@ def notices(row: DeviceStatus, notify_updates: bool) -> list[Notice]:
         if notify_updates and row.update_fp and row.update_fp != row.notified_update_fp:
             lines = [f"{e['target']} {e['before'] or 'new'} -> {e['after'] or '?'}" for e in updates[:_MAX_LINES]]
             out.append(
-                Notice(f"{dev}: {len(updates)} updates", "\n".join(lines), "low", {"notified_update_fp": row.update_fp})
+                Notice(
+                    f"{dev}: {len(updates)} update{'' if len(updates) == 1 else 's'}",
+                    "\n".join(lines),
+                    "low",
+                    {"notified_update_fp": row.update_fp},
+                )
             )
     elif row.notified_reachable:
         out.append(Notice(f"{dev}: unreachable", "", "default", {"notified_reachable": False}))

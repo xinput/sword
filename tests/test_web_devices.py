@@ -306,7 +306,14 @@ def test_badge_drifted(make_client) -> None:
 def test_badge_updates(make_client) -> None:
     client = make_client()
     put_status(client, first_device(client), updates=[item()])
-    assert "1 updates" in client.get("/devices").text
+    text = client.get("/devices").text
+    assert "1 update<" in text and "1 updates" not in text
+
+
+def test_badge_two_updates_plural(make_client) -> None:
+    client = make_client()
+    put_status(client, first_device(client), updates=[item("a"), item("b")])
+    assert "2 updates" in client.get("/devices").text
 
 
 def test_badge_unreachable_shows_stale_lists(make_client) -> None:
@@ -341,3 +348,20 @@ def test_check_now_starts_check_run(make_client) -> None:
     with state(client).sessions() as s:
         run = s.scalars(select(Run)).one()
     assert (run.kind, run.trigger) == ("check", "manual")
+
+
+def test_device_page_shows_warnings(make_client) -> None:
+    client = make_client()
+    name = first_device(client)
+    put_status(client, name, warnings=["com.nvidia.ota not re-enabled"])
+    page = client.get(f"/devices/{name}").text
+    assert "Warnings" in page and "com.nvidia.ota not re-enabled" in page
+
+
+def test_device_page_drift_missing_values_dash(make_client) -> None:
+    client = make_client()
+    name = first_device(client)
+    gone = {"step_id": "s1", "action": "install_apk", "target": "com.x.y", "before": None, "after": None}
+    put_status(client, name, drift=[gone])
+    page = client.get(f"/devices/{name}").text
+    assert "com.x.y" in page and "None" not in page

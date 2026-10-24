@@ -27,9 +27,9 @@ def runs(
     for column, value in ((Run.device, device), (Run.status, status), (Run.trigger, trigger), (Run.kind, kind)):
         if value:
             q = q.where(column == value)
-    if not show_checks:
-        # scheduled checks that found nothing would drown the list
-        q = q.where((Run.kind != "check") | exists().where(StepRow.run_id == Run.id))
+    if not show_checks and kind != "check":
+        # checks that ran fine and found nothing would drown the list; failed or unreachable checks stay visible
+        q = q.where((Run.kind != "check") | (Run.status != "ok") | exists().where(StepRow.run_id == Run.id))
     with st.sessions() as s:
         rows = list(s.scalars(q))
         names = sorted(set(s.scalars(select(Run.device))) | {d.name for d in (st.config.devices if st.config else [])})

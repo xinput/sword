@@ -115,3 +115,17 @@ def test_profile_name_escaped(make_client) -> None:
     assert 'href="/profiles/a-b_c"' in client.get("/profiles").text
     assert client.get("/profiles/a-b_c").status_code == 200
     assert client.get("/profiles/%3Cb%3E").status_code == 404
+
+
+def test_delete_race_shows_error_not_500(make_client) -> None:
+    from sword.config import ConfigError
+
+    client = make_client(CFG)
+    st = state(client)
+
+    def boom(fn):
+        raise ConfigError(["device 'D': unknown profile 'lone'"])
+
+    st.update_config = boom
+    r = client.post("/profiles/lone/delete")
+    assert r.status_code == 400 and "unknown profile" in r.text

@@ -89,5 +89,13 @@ def delete(request: Request, name: str, cfgd: Annotated[Config, Depends(require_
         errors.append(f"profile {name!r} is used by devices: {', '.join(devs)}")
     if errors:
         return _detail_page(request, name, 400, errors)
-    get_state(request).update_config(lambda c: (c.profiles.pop(name), c)[1])
+
+    def drop(c: Config) -> Config:
+        c.profiles.pop(name, None)
+        return c
+
+    try:
+        get_state(request).update_config(drop)
+    except ConfigError as e:  # the config changed since the checks above (e.g. a device now uses the profile)
+        return _detail_page(request, name, 400, e.errors)
     return redirect("/profiles", f"deleted profile {name}")

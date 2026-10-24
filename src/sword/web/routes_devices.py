@@ -26,7 +26,7 @@ def badge(row: DeviceStatus | None) -> tuple[str, str]:
     if drift:
         return f"{len(drift)} drifted", "drift"
     if updates:
-        return f"{len(updates)} updates", "updates"
+        return f"{len(updates)} update{'' if len(updates) == 1 else 's'}", "updates"
     return "in sync", "ok"
 
 
@@ -121,8 +121,10 @@ def _snapshot_and_runs(st: AppState, name: str):
         status = s.get(DeviceStatus, name)
         drift = json.loads(status.drift) if status else []
         updates = json.loads(status.updates) if status else []
+        warnings = json.loads(status.warnings) if status else []
         stale = status is not None and not status.reachable
-        return snap, runs, {"badge": _badge_ctx(status), "drift": drift, "updates": updates, "stale": stale}
+        ctx = {"badge": _badge_ctx(status), "drift": drift, "updates": updates, "warnings": warnings, "stale": stale}
+        return snap, runs, ctx
 
 
 def _detail_page(request: Request, name: str, status_code: int = 200, errors: list[str] | None = None):

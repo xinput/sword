@@ -126,3 +126,22 @@ def test_runs_kind_filter(make_client) -> None:
     a, b = seed(client)
     r = client.get("/runs?kind=apply")
     assert f'href="/runs/{b}"' in r.text and f'href="/runs/{a}"' not in r.text
+
+
+def test_failed_empty_check_stays_visible(make_client) -> None:
+    client = make_client()
+    empty, _ = seed_checks(client)
+    with state(client).sessions() as s:
+        failed = Run(trigger="schedule", kind="check", device="Lounge", status="unreachable")
+        s.add(failed)
+        s.commit()
+        failed = failed.id
+    r = client.get("/runs")
+    assert f'href="/runs/{failed}"' in r.text and f'href="/runs/{empty}"' not in r.text
+
+
+def test_kind_check_filter_shows_empty_checks(make_client) -> None:
+    client = make_client()
+    empty, full = seed_checks(client)
+    r = client.get("/runs?kind=check")
+    assert f'href="/runs/{empty}"' in r.text and f'href="/runs/{full}"' in r.text

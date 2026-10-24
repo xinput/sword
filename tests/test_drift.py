@@ -136,9 +136,15 @@ def test_notice_back_in_sync(session):
 def test_notice_updates_changed(session):
     row = record(session, "tv", Plan([_apk()]), _state({"com.app"}), 1)
     [n] = notices(row, True)
-    assert n.title == "tv: 1 updates" and n.priority == "low"
+    assert n.title == "tv: 1 update" and n.priority == "low"
     assert n.message == "app 1 -> 2"
     assert n.marks == {"notified_update_fp": row.update_fp}
+
+
+def test_notice_two_updates_plural(session):
+    row = record(session, "tv", Plan([_apk(), _apk("b", "com.b")]), _state({"com.app", "com.b"}), 1)
+    [n] = notices(row, True)
+    assert n.title == "tv: 2 updates"
 
 
 def test_notice_unreachable_and_reachable_again(session):

@@ -46,5 +46,5 @@ def test_child_profile_and_check(page: Page, live_url: str) -> None:
     expect(page.locator("#run-status")).to_contain_text("ok", timeout=10000)
 
     page.goto(f"{live_url}/devices")
-    badge = page.get_by_role("row", name="Kid").get_by_role("link", name=re.compile(r"drifted|in sync|updates"))
+    badge = page.get_by_role("row", name="Kid").get_by_role("link", name=re.compile(r"drifted|in sync|updates?"))
     expect(badge).to_be_visible()
