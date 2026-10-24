@@ -1,0 +1,18 @@
+{
+  "tag_name": "25.12",
+  "name": "25.12",
+  "assets": [
+    {
+      "name": "SmartTube_stable_25.12_arm64-v8a.apk",
+      "browser_download_url": "https://github.com/yuliskov/SmartTube/releases/download/25.12/SmartTube_stable_25.12_arm64-v8a.apk"
+    },
+    {
+      "name": "SmartTube_stable_25.12_armeabi-v7a.apk",
+      "browser_download_url": "https://github.com/yuliskov/SmartTube/releases/download/25.12/SmartTube_stable_25.12_armeabi-v7a.apk"
+    },
+    {
+      "name": "SmartTube_stable_25.12_universal.apk",
+      "browser_download_url": "https://github.com/yuliskov/SmartTube/releases/download/25.12/SmartTube_stable_25.12_universal.apk"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+from dataclasses import dataclass
+
+
+class SourceError(Exception):
+    """Readable failure while resolving or fetching an app (shown in the UI)."""
+
+
+@dataclass(frozen=True)
+class Release:
+    app_id: str
+    version: str | None
+    url: str
+    tag: str | None
+    playstore: bool = False

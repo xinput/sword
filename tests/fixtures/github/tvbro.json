@@ -1,0 +1,14 @@
+{
+  "tag_name": "v2.0.0",
+  "name": "v2.0.0",
+  "assets": [
+    {
+      "name": "tv-bro-src.zip",
+      "browser_download_url": "https://github.com/truefedex/tv-bro/releases/download/v2.0.0/tv-bro-src.zip"
+    },
+    {
+      "name": "generic-geckoIncluded-armeabi-v7a.apk",
+      "browser_download_url": "https://github.com/truefedex/tv-bro/releases/download/v2.0.0/generic-geckoIncluded-armeabi-v7a.apk"
+    }
+  ]
+}

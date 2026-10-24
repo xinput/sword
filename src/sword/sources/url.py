@@ -1,0 +1,69 @@
+"""Download helper and conditional-request state for direct URL sources."""
+
+import contextlib
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import httpx
+
+from .apk import extract_member
+from .models import SourceError
+
+
+def download(client: httpx.Client, url: str, dest: Path, extract: str | None, headers: dict[str, str] | None = None):
+    """GET `url` into `dest` (extracting a member if `extract`). Returns response headers, or None on 304."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=".dl.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        try:
+            with client.stream("GET", url, headers=headers or {}) as resp:
+                if resp.status_code == 304:
+                    return None
+                if resp.status_code != 200:
+                    raise SourceError(f"download of {url} failed: HTTP {resp.status_code}")
+                with os.fdopen(fd, "wb") as f:
+                    fd = -1
+                    for chunk in resp.iter_bytes():
+                        f.write(chunk)
+                resp_headers = resp.headers
+        except httpx.HTTPError as e:
+            raise SourceError(f"download of {url} failed: {e}") from e
+        if extract:
+            out = tmp.with_suffix(".out")
+            try:
+                extract_member(tmp, extract, out)
+            except SourceError as e:
+                out.unlink(missing_ok=True)
+                raise SourceError(f"{url}: {e}") from e
+            os.replace(out, dest)
+        else:
+            os.replace(tmp, dest)
+        return resp_headers
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        tmp.unlink(missing_ok=True)
+
+
+def read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise

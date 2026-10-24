@@ -1,0 +1,10 @@
+{
+  "tag_name": "6.1",
+  "name": "6.1",
+  "assets": [
+    {
+      "name": "LeanKeyboard_6.1.apk",
+      "browser_download_url": "https://github.com/yuliskov/LeanKeyboard/releases/download/6.1/LeanKeyboard_6.1.apk"
+    }
+  ]
+}
