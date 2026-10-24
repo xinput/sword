@@ -591,3 +591,27 @@ def test_restore_from_backup_uninstall_handoff_waits_for_set_home():
     p = restore_from_backup(s, _cfg(), b)
     assert ids(p) == ["set_home:com.pj/.Main", "uninstall_pkg:com.stock"]
     assert p.steps[1].depends_on == ("set_home:com.pj/.Main",)
+
+
+# -- M-a: long and short component forms are the same activity -------------
+
+LONG_ACT = "com.new.launcher/com.new.launcher.Main"
+
+
+def test_launcher_long_form_matches_short_home():
+    profile = Profile(apps=["lau"], launcher=Launcher(app="lau", activity=LONG_ACT, replaces=STOCK))
+    cfg = make_config(profile, lau=app("L", "com.new.launcher", playstore=True))
+    s = make_state(
+        known=frozenset({STOCK, "com.new.launcher"}),
+        installed=frozenset({STOCK, "com.new.launcher"}),
+        home=LAUNCHER_ACT,
+    )
+    p = plan(s, cfg, profile, {})
+    assert ids(p) == [f"disable_pkg:{STOCK}"]  # HOME already right, the stock launcher can go
+
+
+def test_restore_from_backup_long_form_home_is_same():
+    b = _backup(home="com.old/com.old.Main")
+    assert (
+        restore_from_backup(make_state(home="com.old/.Main", installed=frozenset({"com.old"})), _cfg(), b).steps == []
+    )

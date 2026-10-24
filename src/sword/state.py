@@ -43,9 +43,26 @@ def parse_version_name(dumpsys: str) -> str | None:
     return None
 
 
+def short_component(component: str | None) -> str | None:
+    """`pkg/pkg.Class` -> `pkg/.Class` (the form `resolve-activity --brief` prints); other forms unchanged."""
+    if not component or "/" not in component:
+        return component
+    pkg, cls = component.split("/", 1)
+    if cls.startswith(f"{pkg}."):
+        cls = cls[len(pkg) :]
+    return f"{pkg}/{cls}"
+
+
 def parse_home(text: str) -> str | None:
+    """HOME activity from `resolve-activity --brief`; None when no single launcher is the default.
+
+    Without a default HOME the resolver activity of package `android` is printed, or "No activity found".
+    """
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    return lines[-1] if lines else None
+    if not lines or "/" not in lines[-1]:
+        return None
+    home = lines[-1]
+    return None if home.split("/", 1)[0] == "android" else home
 
 
 def _value(text: str) -> str | None:

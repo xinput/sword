@@ -129,3 +129,32 @@ def test_setting_key_is_passed_as_one_quoted_argument(cfg):
     cmds = [c[2] for c in a.calls if c[0] == "shell"]
     assert "settings get global 'a;reboot'" in cmds
     assert "settings get global a;reboot" not in cmds
+
+
+@pytest.mark.parametrize(
+    ("component", "short"),
+    [
+        ("com.a/com.a.Main", "com.a/.Main"),
+        ("com.a/com.a.ui.Main", "com.a/.ui.Main"),
+        ("com.a/.Main", "com.a/.Main"),
+        ("com.a/com.b.Main", "com.a/com.b.Main"),
+        ("com.a/com.ab.Main", "com.a/com.ab.Main"),
+        (None, None),
+    ],
+)
+def test_short_component(component, short):
+    from sword.state import short_component
+
+    assert short_component(component) == short
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\nandroid/com.android.internal.app.ResolverActivity\n",
+        "No activity found\n",
+        "",
+    ],
+)
+def test_parse_home_no_single_launcher(text):
+    assert parse_home(text) is None

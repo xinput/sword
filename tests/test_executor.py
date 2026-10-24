@@ -701,3 +701,22 @@ def test_executor_enables_ota_with_include_ota(env, tmp_path, monkeypatch):
     status, _ = go(env, adb, default_sources(tmp_path), kind="restore", restore=RestoreSpec("profile", None, True))
     assert status == "changed"
     assert mutating(adb) == [f"pm enable --user 0 {OTA}"]
+
+
+def test_set_home_readback_accepts_short_form(env, tmp_path):
+    long_home = f"{PROJ}/{PROJ}.ui.home.MainActivity"
+    cfg = make_config(launcher=Launcher(app="projectivy", activity=long_home, replaces=STOCK))
+    adb = make_adb(
+        installed={PROJ, STOCK, ST, LK},
+        versions={ST: "29.0", LK: "6.1"},
+        anim="0.5",
+        disabled={BLOAT},
+        home=[STOCK_HOME, STOCK_HOME, PROJ_HOME, PROJ_HOME],
+    )
+    adb.replies["ime list -a -s"] = f"{LK_IME}\n"
+    adb.replies["settings get secure default_input_method"] = f"{LK_IME}\n"
+    status, _ = go(env, adb, default_sources(tmp_path), config=cfg)
+    assert status == "changed"
+    rows = steps(env[1])
+    assert rows["set_home:projectivy"].status == "ok"
+    assert rows[f"disable_pkg:{STOCK}"].status == "ok"

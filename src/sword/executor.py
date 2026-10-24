@@ -18,7 +18,7 @@ from sword.db import BackupRow, Run, Snapshot, StepRow
 from sword.planner import OTA_PACKAGE, Plan, Step, plan, restore_from_backup, restore_from_profile
 from sword.settings import Settings
 from sword.sources import Release, SourceError, Sources
-from sword.state import HOME_CMD, DeviceState, StateError, parse_home, read_state
+from sword.state import HOME_CMD, DeviceState, StateError, parse_home, read_state, short_component
 
 CONNECT_TIMEOUT = 120.0
 CONNECT_INTERVAL = 2.0
@@ -308,7 +308,7 @@ class _Runner:
         if not back.ok:
             return False, f"cannot read the launcher back: {_output(back)}"
         home = parse_home(back.stdout)
-        if home != activity:
+        if short_component(home) != short_component(activity):
             return False, f"launcher is still {home or 'unknown'}"
         return True, _output(r)
 

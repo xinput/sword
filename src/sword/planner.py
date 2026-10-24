@@ -8,7 +8,7 @@ from packaging.version import InvalidVersion, Version
 from sword.backup import BackupData
 from sword.config import Config, PlaystoreSource, Profile, is_protected
 from sword.sources import Release
-from sword.state import DeviceState
+from sword.state import DeviceState, short_component
 
 Action = Literal[
     "install_apk",
@@ -133,7 +133,11 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
     # launcher
     launcher = profile.launcher
     set_home_id: str | None = None
-    if launcher is not None and launcher.app in available and state.home != launcher.activity:
+    if (
+        launcher is not None
+        and launcher.app in available
+        and short_component(state.home) != short_component(launcher.activity)
+    ):
         set_home_id = f"set_home:{launcher.app}"
         steps.append(
             Step(
@@ -154,7 +158,10 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
     # `replaces` is disabled only when the launcher is confirmed as HOME (or about to be set as HOME)
     confirmed = launcher is not None and (
         set_home_id is not None
-        or (config.apps[launcher.app].package in state.installed and state.home == launcher.activity)
+        or (
+            config.apps[launcher.app].package in state.installed
+            and short_component(state.home) == short_component(launcher.activity)
+        )
     )
     if replaces and confirmed and home_pkg == replaces and _pkg_of(state.default_ime) != replaces:
         extra.discard(replaces)
@@ -293,7 +300,7 @@ def restore_from_backup(state: DeviceState, config: Config, backup: BackupData, 
     old_home_pkg = _pkg_of(state.home)
     ime_pkg = _pkg_of(state.default_ime)
     extra = {p for p in (ime_pkg, old_home_pkg, _pkg_of(backup.home)) if p}
-    if backup.home is not None and backup.home != state.home:
+    if backup.home is not None and short_component(backup.home) != short_component(state.home):
         new_pkg = _pkg_of(backup.home)
         assert new_pkg is not None
         if new_pkg in backup.disabled:
