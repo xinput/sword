@@ -14,6 +14,7 @@ it to the internet.
 - Backups and restore per device, with retention.
 - Scheduled runs (cron expression in the config) and optional ntfy notifications.
 - App releases fetched from GitHub, cached for one hour.
+- Versioned APK cache, blocked app versions and rollback to an older version (see below).
 - YAML config editor with validation, atomic save and `.bak` copy. A first start creates an empty config.
 
 ## Quick start
@@ -50,7 +51,7 @@ Secrets are read from the environment only. They are never written to the config
   config.yaml.bak    previous version
   sword.db           run history
   backups/<device>/<YYYYmmdd-HHMMSS>.txt
-  cache/
+  cache/apk/<app>/<version>__<abi>.apk   cached APKs, with an index.json per app
   adbkey             ADB private key (mount read-only)
 ```
 
@@ -137,6 +138,87 @@ plans send nothing. Each message goes out once per change:
 | Device is reachable again | `<device>: reachable again` | low |
 
 A failed send is retried on the next check.
+
+## Rollback and blocked versions
+
+### Blocked versions (`skip`)
+
+An app can list versions that must never be installed. Use the version name, or for a GitHub app the release tag.
+
+```yaml
+apps:
+  tvbro:
+    name: TV Bro
+    package: com.phlox.tvwebbrowser
+    source:
+      github: truefedex/tv-bro
+      assets: ["generic-geckoExcluded\\.apk$"]
+    skip: ["1.2.3"]
+```
+
+- A blocked version is never installed, neither by apply nor by rollback. The planner installs the newest version
+  that is not blocked instead.
+- If the newest release is blocked, an installed app stays where it is. The plan shows a warning:
+  `<app> <version> skipped (blocked), staying on <current>`. If every known version is blocked and the app is not
+  installed, the warning is `<app>: every known version is blocked`.
+- `skip` is not allowed on Play Store apps. Duplicate or empty entries are config errors.
+- The apps page lists the blocked versions of each app. Remove one there to unblock it.
+
+### APK cache
+
+Every APK that is downloaded or installed is kept in `cache/apk/<app>/<version>__<abi>.apk`. An `index.json` per app
+holds the source URL, checksum and download time. The index is only derived data: S.W.O.R.D. rebuilds it from the
+files if it is missing or broken. A cached file is checked against its checksum before use. A file that fails is
+deleted.
+
+- The daily job (03:30) keeps the 3 newest versions per app and deletes the rest.
+- It never deletes the version that a device runs now (from the latest snapshot of each device), nor the newest
+  version that is not blocked. So more than 3 versions can stay.
+- Once, at the first start of v2, the flat v1 cache files (`cache/apk/<hash>.apk`) are moved into this layout.
+  Files that match no app in the config, or cannot be read, are dropped. The marker `cache/apk/.v1-migrated` records
+  that this is done. While `config.yaml` is invalid the migration waits.
+
+### GitHub release history
+
+For a GitHub app, S.W.O.R.D. lists the last 15 releases (drafts left out) that have an asset for the device's ABI.
+The list is cached for one hour, like the latest release. Pre-releases are listed and marked, but they are never
+installed automatically.
+
+### Roll back an app
+
+Open "Roll back" on the apps page. Play Store apps have no such link.
+
+1. Pick the target version. Cached versions come first, then history releases that are not cached yet. Blocked
+   versions are not offered. If GitHub is not reachable, only cached versions are shown.
+2. Pick the devices. Devices whose profile has the app are preselected.
+3. "Block the currently installed version(s)" is on by default. It adds the installed version of each chosen device
+   to `skip`, so the next apply does not undo the rollback. Turn it off to roll back once only.
+4. "Allow data loss" is off by default. See below.
+
+One run starts per device. Only manual rollbacks exist, a schedule never rolls back. With ntfy configured, one
+summary goes out for the whole batch.
+
+A rollback is refused, before any change, when the app:
+
+- is a Play Store app,
+- is protected (including `com.nvidia.ota`),
+- is a system package on the device, or
+- already runs the target version.
+
+The run takes a backup first. Then it installs the target with `adb install -r -d`. This works without data loss
+only if Android allows the downgrade (for example a debuggable build). If Android answers
+`INSTALL_FAILED_VERSION_DOWNGRADE`, the run stops with an explanation and nothing is removed.
+
+With "Allow data loss" on, and only for that error, the run uninstalls the app and installs the target again. The
+app's data is deleted: settings, logins, bookmarks. Any other install error (signature, storage, offline) never
+leads to an uninstall. If the reinstall fails, the app stays uninstalled and the next apply installs the newest
+unblocked version.
+
+If the app is the profile's launcher, the stock launcher is enabled again before the uninstall, so the TV always
+has a home screen. The next apply disables it again. After the rollback, the keyboard (IME) and launcher (HOME) are
+set again when the app is the profile's keyboard or launcher.
+
+To see on a real device which path to expect, follow `docs/rollback-device-check.md`.
 
 ## ADB key and device setup
 
