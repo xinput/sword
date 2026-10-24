@@ -96,10 +96,8 @@ def test_read_state(cfg):
     assert s.default_ime == "com.google.android.tv.inputmethod/.Ime"
     assert s.home == "com.spocky.projengmenu/.ui.home.MainActivity"
     cmds = [c[2] for c in a.calls if c[0] == "shell"]
-    assert [c for c in cmds if c.startswith("dumpsys")] == [
-        "dumpsys package com.liskovsoft.smarttubetv.beta",
-        "dumpsys package com.gone",
-    ]
+    # com.gone is not installed: no version, so no dumpsys
+    assert [c for c in cmds if c.startswith("dumpsys")] == ["dumpsys package com.liskovsoft.smarttubetv.beta"]
     assert [c for c in cmds if c.startswith("settings get") and "default_input" not in c] == [
         "settings get global a",
         "settings get secure b",
@@ -158,3 +156,14 @@ def test_short_component(component, short):
 )
 def test_parse_home_no_single_launcher(text):
     assert parse_home(text) is None
+
+
+def test_version_is_none_for_package_removed_for_the_user(cfg):
+    a = fake()
+    pkg = "com.liskovsoft.smarttubetv.beta"
+    a.replies["pm list packages"] = "".join(
+        ln + "\n" for ln in fx("pm-list.txt").splitlines() if ln.strip() != f"package:{pkg}"
+    )
+    s = read_state(a, "s", cfg, cfg.profiles["p"])
+    assert pkg not in s.installed
+    assert s.versions["tube"] is None  # dumpsys still prints the versionName of the system image copy

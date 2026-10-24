@@ -88,7 +88,13 @@ def read_state(
     known = parse_packages(sh("pm list packages -u"))
     installed = parse_packages(sh("pm list packages"))
     disabled = parse_packages(sh("pm list packages -d"))
-    versions = {a: parse_version_name(sh(f"dumpsys package {config.apps[a].package}")) for a in profile.apps}
+    versions = {
+        # a package removed for the user still has a versionName in dumpsys: it is not installed, so no version
+        a: parse_version_name(sh(f"dumpsys package {config.apps[a].package}"))
+        if config.apps[a].package in installed
+        else None
+        for a in profile.apps
+    }
     settings = {(s.ns, s.key): _value(sh("settings get", s.ns, s.key)) for s in profile.settings}
     imes = [ln.strip() for ln in sh("ime list -a -s").splitlines() if ln.strip()]
     default_ime = _value(sh("settings get secure default_input_method"))
