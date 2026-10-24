@@ -659,3 +659,45 @@ def test_run_id_reuses_existing_row(env, tmp_path):
     rows = runs(sm)
     assert status == "ok" and [r.id for r in rows] == [rid]
     assert rows[0].status == "ok" and rows[0].finished_at is not None
+
+
+# -- C1: last-line guard against enabling com.nvidia.ota ---------------------
+
+OTA = "com.nvidia.ota"
+OTA_MSG = "com.nvidia.ota is never enabled without include_ota"
+
+
+@pytest.mark.parametrize("action", ["enable_pkg", "reinstall_pkg"])
+@pytest.mark.parametrize(
+    ("kind", "restore"),
+    [
+        ("apply", None),
+        ("restore", RestoreSpec("profile", None)),
+    ],
+)
+def test_executor_refuses_to_enable_ota(env, tmp_path, monkeypatch, action, kind, restore):
+    import sword.executor as ex
+    from sword.planner import Plan, Step
+
+    bad = Plan([Step(f"{action}:{OTA}", action, OTA, "disabled", "enabled")])
+    monkeypatch.setattr(ex, "plan", lambda *a, **k: bad)
+    monkeypatch.setattr(ex, "restore_from_profile", lambda *a, **k: bad)
+    adb = make_adb()
+    status, _ = go(env, adb, default_sources(tmp_path), kind=kind, restore=restore)
+    assert status == "partial"
+    row = steps(env[1])[f"{action}:{OTA}"]
+    assert (row.status, row.output) == ("failed", OTA_MSG)
+    assert mutating(adb) == []
+
+
+def test_executor_enables_ota_with_include_ota(env, tmp_path, monkeypatch):
+    import sword.executor as ex
+    from sword.planner import Plan, Step
+
+    monkeypatch.setattr(
+        ex, "restore_from_profile", lambda *a, **k: Plan([Step(f"enable_pkg:{OTA}", "enable_pkg", OTA, None, None)])
+    )
+    adb = make_adb()
+    status, _ = go(env, adb, default_sources(tmp_path), kind="restore", restore=RestoreSpec("profile", None, True))
+    assert status == "changed"
+    assert mutating(adb) == [f"pm enable --user 0 {OTA}"]

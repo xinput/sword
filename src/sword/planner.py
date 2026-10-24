@@ -24,6 +24,7 @@ Action = Literal[
 ]
 
 OTA_PACKAGE = "com.nvidia.ota"
+OTA_WARNING = f"{OTA_PACKAGE} not re-enabled (firmware updates stay off unless explicitly requested)"
 
 
 @dataclass(frozen=True)
@@ -219,12 +220,15 @@ def restore_from_profile(
         if pkg not in state.disabled:
             continue
         if pkg == OTA_PACKAGE and not include_ota:
-            warnings.append(f"{pkg} not re-enabled (firmware updates stay off unless explicitly requested)")
+            warnings.append(OTA_WARNING)
             continue
         steps.append(Step(f"enable_pkg:{pkg}", "enable_pkg", pkg, "disabled", "enabled"))
 
     for pkg in profile.uninstall:
         if pkg in state.known and pkg not in state.installed:
+            if pkg == OTA_PACKAGE and not include_ota:
+                warnings.append(OTA_WARNING)
+                continue
             steps.append(Step(f"reinstall_pkg:{pkg}", "reinstall_pkg", pkg, "uninstalled", "installed"))
 
     for s in profile.settings:
@@ -263,13 +267,17 @@ def restore_from_backup(state: DeviceState, config: Config, backup: BackupData, 
     for pkg in sorted(backup.known):
         was_disabled = pkg in backup.disabled
         was_installed = backup.installed is not None and pkg in backup.installed
+        if pkg == OTA_PACKAGE and not include_ota and pkg not in state.installed and was_installed:
+            # reinstalling brings it back enabled; the dependent disable is skipped with it
+            warnings.append(OTA_WARNING)
+            continue
         if was_installed and pkg not in state.installed and pkg in state.known:
             sid = f"reinstall_pkg:{pkg}"
             pre.append(Step(sid, "reinstall_pkg", pkg, "uninstalled", "installed"))
             pre_ids[pkg] = sid
         elif not was_disabled and pkg in state.disabled and (was_installed or backup.installed is None):
             if pkg == OTA_PACKAGE and not include_ota:
-                warnings.append(f"{pkg} not re-enabled (firmware updates stay off unless explicitly requested)")
+                warnings.append(OTA_WARNING)
                 continue
             sid = f"enable_pkg:{pkg}"
             pre.append(Step(sid, "enable_pkg", pkg, "disabled", "enabled"))

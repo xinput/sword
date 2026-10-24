@@ -512,3 +512,27 @@ def test_restore_from_backup_disabled_and_removed_now_reinstall_then_disable():
     p = restore_from_backup(s, _cfg(), b)
     assert ids(p) == ["reinstall_pkg:x", "disable_pkg:x"]
     assert p.steps[1].depends_on == ("reinstall_pkg:x",)
+
+
+# -- C1: com.nvidia.ota is never reinstalled without include_ota -------------
+
+OTA = "com.nvidia.ota"
+
+
+def test_restore_profile_never_reinstalls_ota_without_include_ota():
+    profile = Profile(uninstall=[OTA])
+    state = make_state(known=frozenset({OTA}), installed=frozenset())
+    p = restore_from_profile(state, profile, {})
+    assert p.steps == []
+    assert any(OTA in w for w in p.warnings)
+    assert ids(restore_from_profile(state, profile, {}, include_ota=True)) == [f"reinstall_pkg:{OTA}"]
+
+
+def test_restore_from_backup_never_reinstalls_ota_without_include_ota():
+    b = _backup(known=frozenset({OTA}), installed=frozenset({OTA}), disabled=frozenset({OTA}))
+    s = make_state(known=frozenset({OTA}), installed=frozenset())
+    p = restore_from_backup(s, _cfg(), b)
+    assert p.steps == []  # neither the reinstall nor the dependent disable
+    assert any(OTA in w for w in p.warnings)
+    p2 = restore_from_backup(s, _cfg(), b, include_ota=True)
+    assert ids(p2) == [f"reinstall_pkg:{OTA}", f"disable_pkg:{OTA}"]

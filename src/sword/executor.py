@@ -15,7 +15,7 @@ from sword.adb import Adb, FakeAdb, Result, serial
 from sword.backup import BackupError, oldest_values, parse_backup, write_backup
 from sword.config import Config, Device, Profile
 from sword.db import BackupRow, Run, Snapshot, StepRow
-from sword.planner import Plan, Step, plan, restore_from_backup, restore_from_profile
+from sword.planner import OTA_PACKAGE, Plan, Step, plan, restore_from_backup, restore_from_profile
 from sword.settings import Settings
 from sword.sources import Release, SourceError, Sources
 from sword.state import HOME_CMD, DeviceState, StateError, parse_home, read_state
@@ -232,6 +232,11 @@ class _Runner:
         """Run one step; return (ok, output)."""
         a = step.action
         q = shlex.quote
+        if a in ("enable_pkg", "reinstall_pkg") and step.target == OTA_PACKAGE:
+            # last line of defence, whatever the planner produced
+            spec = self.req.restore
+            if spec is None or not spec.include_ota:
+                return False, f"{OTA_PACKAGE} is never enabled without include_ota"
         if a == "install_apk":
             return self.install(step)
         if a == "open_playstore":
