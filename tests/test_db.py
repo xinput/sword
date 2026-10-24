@@ -79,13 +79,16 @@ def test_retention_backups(sm, tmp_path: Path):
             s.add(BackupRow(device="tv", path=str(bdir / "tv" / n)))
         s.commit()
         retention(s, bdir, days=180, keep_backups=2)
+        # the oldest backup is the baseline of profile restores: always kept on top of the newest keep_backups
         assert sorted(p.name for p in (bdir / "tv").iterdir()) == [
+            "20260101-000000.txt",
             "20260101-000003.txt",
             "20260101-000004.txt",
             "notes.md",
         ]
-        assert len(list((bdir / "other").iterdir())) == 2
+        assert len(list((bdir / "other").iterdir())) == 3
         assert sorted(r.path for r in s.scalars(select(BackupRow))) == [
+            str(bdir / "tv" / "20260101-000000.txt"),
             str(bdir / "tv" / "20260101-000003.txt"),
             str(bdir / "tv" / "20260101-000004.txt"),
         ]
@@ -106,9 +109,31 @@ def test_retention_skips_symlinks(sm, tmp_path: Path):
     (bdir / "linked").symlink_to(outside, target_is_directory=True)
     target = outside / "20260101-000000.txt"
     (bdir / "real" / "20260101-000001.txt").symlink_to(target)
-    (bdir / "real" / "20260101-000002.txt").write_text("x")
+    (bdir / "real" / "20260101-000002.txt").write_text("x")  # oldest real file: the kept baseline
+    (bdir / "real" / "20260101-000003.txt").write_text("x")
     with sm() as s:
         retention(s, bdir, days=180, keep_backups=0)
     assert len(list(outside.iterdir())) == 3
     assert (bdir / "real" / "20260101-000001.txt").is_symlink()
-    assert not (bdir / "real" / "20260101-000002.txt").exists()
+    assert (bdir / "real" / "20260101-000002.txt").exists()
+    assert not (bdir / "real" / "20260101-000003.txt").exists()
+
+
+def test_retention_keeps_oldest_backup_and_its_row(sm, tmp_path: Path):
+    bdir = tmp_path / "backups"
+    (bdir / "tv").mkdir(parents=True)
+    names = [f"2026010{i}-000000.txt" for i in range(1, 4)]
+    old = _now() - timedelta(days=400)
+    with sm() as s:
+        run = Run(trigger="manual", kind="backup", device="tv", status="ok", started_at=old)
+        s.add(run)
+        s.commit()
+        for n in names:
+            (bdir / "tv" / n).write_text("x")
+            s.add(BackupRow(device="tv", path=str(bdir / "tv" / n), run_id=run.id if n == names[0] else None))
+        s.commit()
+        retention(s, bdir, days=180, keep_backups=1)
+        assert sorted(p.name for p in (bdir / "tv").iterdir()) == [names[0], names[2]]
+        rows = {r.path: r for r in s.scalars(select(BackupRow))}
+        assert sorted(rows) == [str(bdir / "tv" / names[0]), str(bdir / "tv" / names[2])]
+        assert s.scalars(select(Run)).all() == []  # the old run is gone, its baseline backup row is not

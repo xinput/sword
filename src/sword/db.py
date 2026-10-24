@@ -130,7 +130,8 @@ def retention(session: Session, backups_dir: Path, days: int, keep_backups: int)
                 (p for p in dev_dir.iterdir() if not p.is_symlink() and p.is_file() and _BACKUP_NAME.match(p.name)),
                 key=lambda p: p.name,
             )
-            doomed = files[: max(0, len(files) - keep_backups)]
+            # the oldest backup is the baseline that a profile restore reads: never delete it
+            doomed = files[1 : max(1, len(files) - keep_backups)]
             for p in doomed:
                 p.unlink(missing_ok=True)
             if doomed:

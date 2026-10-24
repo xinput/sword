@@ -37,7 +37,7 @@ Open http://localhost:8000. Health check: `GET /healthz`. A full example config 
 | `NTFY_TOKEN` | unset | ntfy access token. The variable name is configurable with `ntfy.token_env` in the config. |
 | `GITHUB_TOKEN` | unset | Optional. Raises the GitHub API rate limit. |
 | `SWORD_RETENTION_DAYS` | `180` | Days to keep run history. |
-| `SWORD_KEEP_BACKUPS` | `50` | Backups to keep per device. |
+| `SWORD_KEEP_BACKUPS` | `50` | Newest backups to keep per device. The oldest backup is always kept as well: it is the baseline for a restore to the profile's original values. |
 | `TZ` | `UTC` | Time zone for schedule times. |
 
 Secrets are read from the environment only. They are never written to the config, the database or the logs.
@@ -55,6 +55,20 @@ Secrets are read from the environment only. They are never written to the config
 ```
 
 The container runs as uid/gid 1000. Make `./data` writable for that user.
+
+## Moving from shield.sh
+
+Copy the old `shield.sh` backups (`~/shield-backups/<ip>-<ts>.txt`) into `backups/<device>/` and rename each one to
+`YYYYmmdd-HHMMSS.txt` with its own timestamp, for example:
+
+```
+mkdir -p data/backups/Lounge
+cp ~/shield-backups/192.0.2.10-20250301-101500.txt data/backups/Lounge/20250301-101500.txt
+```
+
+S.W.O.R.D. reads the old backup format. The oldest file per device becomes the baseline for "restore to profile"
+(the values before the first change) and is never removed by retention. Do this before the first run, so the
+baseline is the stock state and not the first S.W.O.R.D. backup.
 
 ## ADB key and device setup
 
