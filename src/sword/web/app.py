@@ -15,7 +15,7 @@ from sword.runs import RunManager
 from sword.scheduler import Scheduler
 from sword.settings import Settings
 from sword.sources import Sources
-from sword.web import routes_devices, routes_runs
+from sword.web import routes_apps, routes_devices, routes_runs
 from sword.web.deps import WEB_DIR, AppState
 
 log = logging.getLogger(__name__)
@@ -83,6 +83,7 @@ def create_app(
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
     app.include_router(routes_devices.router)
     app.include_router(routes_runs.router)
+    app.include_router(routes_apps.router)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

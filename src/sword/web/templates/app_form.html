@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit app' if app_id else 'Add app' }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>{{ 'Edit app ' ~ app_id if app_id else 'Add app' }}</h1>
+{% include "partials/errors.html" %}
+{% if assets %}
+<p>Latest release {{ tag }} has these assets:</p>
+<ul>{% for a in assets %}<li>{{ a }}</li>{% endfor %}</ul>
+{% endif %}
+<form class="stack" method="post" action="{{ ('/apps/' ~ (app_id|urlencode) ~ '/edit') if app_id else '/apps' }}">
+  <label>Name <input name="name" required value="{{ form.get('name', '') }}"></label>
+  <label>Package <input name="package" required value="{{ form.get('package', '') }}" placeholder="com.example.app"></label>
+  <label>Source
+    <select name="kind">
+      {% for k in ["github", "url", "playstore"] %}<option value="{{ k }}"{% if form.get('kind') == k %} selected{% endif %}>{{ k }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>GitHub repository <input name="repo" value="{{ form.get('repo', '') }}" placeholder="owner/repo"></label>
+  <label>Direct URL <input name="url" value="{{ form.get('url', '') }}" placeholder="https://example.com/app.apk"></label>
+  <label>Asset patterns (one regex per line, {abi} is replaced)
+    <textarea name="patterns" rows="4">{{ form.get('patterns', '') }}</textarea></label>
+  <label>Extract (glob inside an archive, optional) <input name="extract" value="{{ form.get('extract', '') }}"></label>
+  <div class="toolbar">
+    <button class="primary">Save</button>
+    <button type="submit" formaction="/apps/test" hx-post="/apps/test" hx-target="#test-result" hx-include="closest form">Test</button>
+  </div>
+</form>
+<div id="test-result" aria-live="polite">{% if result %}{% include "partials/app_test.html" %}{% endif %}</div>
+{% endblock %}

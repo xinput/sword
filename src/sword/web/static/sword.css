@@ -51,3 +51,5 @@ pre.log { background: var(--surface); border: 1px solid var(--border); padding: 
   table.cards td::before { content: attr(data-label); color: var(--muted); font-weight: 600; }
   dl.facts { grid-template-columns: 1fr; }
 }
+textarea { font: inherit; padding: .35rem .5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+.test-result { padding: .5rem 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
