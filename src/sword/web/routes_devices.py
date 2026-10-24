@@ -30,9 +30,17 @@ def _device_rows(st: AppState) -> list[dict]:
                 select(Snapshot).where(Snapshot.device == d.name).order_by(Snapshot.taken_at.desc(), Snapshot.id.desc())
             ).first()
             last = s.scalars(select(Run).where(Run.device == d.name).order_by(Run.id.desc())).first()
-            plan = s.scalars(
-                select(Run).where(Run.device == d.name, Run.kind == "plan").order_by(Run.id.desc())
-            ).first()
+            # the latest normal plan: a restore plan lists the way back, not changes the profile still needs
+            plan = next(
+                (
+                    r
+                    for r in s.scalars(
+                        select(Run).where(Run.device == d.name, Run.kind == "plan").order_by(Run.id.desc())
+                    )
+                    if st.manager.restore_spec(r.id) is None
+                ),
+                None,
+            )
             pending = None
             if plan is not None:
                 pending = s.scalar(

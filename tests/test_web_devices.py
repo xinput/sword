@@ -232,3 +232,24 @@ def test_no_inline_handlers_and_urlencoded_links(make_client) -> None:
         text = client.get(path).text.lower()
         assert "onsubmit=" not in text and "onclick=" not in text
     assert 'data-confirm="Remove' in client.get(f"/devices/{name}").text
+
+
+def test_pending_changes_ignore_restore_plans(make_client) -> None:
+    from sword.executor import RestoreSpec
+
+    client = make_client()
+    name = state(client).config.devices[0].name
+    with state(client).sessions() as s:
+        normal = Run(trigger="manual", kind="plan", device=name, status="changed")
+        s.add(normal)
+        s.flush()
+        s.add(StepRow(run_id=normal.id, seq=0, action="disable", status="planned"))
+        restore = Run(trigger="manual", kind="plan", device=name, status="changed")
+        s.add(restore)
+        s.flush()
+        for i in range(5):
+            s.add(StepRow(run_id=restore.id, seq=i, action="enable_pkg", status="planned"))
+        s.commit()
+        restore_id = restore.id
+    state(client).manager._restores[restore_id] = RestoreSpec("profile", None)
+    assert 'data-pending="1"' in client.get("/devices").text
