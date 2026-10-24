@@ -48,3 +48,38 @@ def test_child_profile_and_check(page: Page, live_url: str) -> None:
     page.goto(f"{live_url}/devices")
     badge = page.get_by_role("row", name="Kid").get_by_role("link", name=re.compile(r"drifted|in sync|updates?"))
     expect(badge).to_be_visible()
+
+
+def test_devtools_tabs(page: Page, live_url: str, tmp_path) -> None:
+    page.goto(f"{live_url}/devices")
+    page.get_by_label("Name").fill("Tools")
+    page.get_by_label("Host").fill("tools.lan")
+    page.get_by_label("Profile").select_option("shield")
+    page.get_by_role("button", name="Add device").click()
+
+    page.goto(f"{live_url}/devices/Tools/dashboard")
+    expect(page.get_by_text("52.0 °C")).to_be_visible(timeout=10000)
+
+    page.goto(f"{live_url}/devices/Tools/packages")
+    expect(page.get_by_role("link", name="com.google.android.tvrecommendations")).to_be_visible(timeout=10000)
+
+    page.goto(f"{live_url}/devices/Tools/files")
+    expect(page.get_by_text("Empty folder.")).to_be_visible(timeout=10000)
+    hello = tmp_path / "hello.txt"
+    hello.write_text("hi\n")
+    page.get_by_label("Upload (up to 2 GiB)").set_input_files(hello)
+    page.get_by_role("button", name="Upload", exact=True).click()
+    expect(page.locator(".flash")).to_contain_text("upload /sdcard/hello.txt: ok")
+    expect(page.get_by_role("link", name="hello.txt", exact=True)).to_be_visible(timeout=10000)
+
+    page.get_by_text("Rename or move").click()
+    page.get_by_label("New name").fill("hi.txt")
+    page.get_by_role("button", name="Rename", exact=True).click()
+    expect(page.locator(".flash")).to_contain_text("ok")
+    expect(page.get_by_role("link", name="hi.txt", exact=True)).to_be_visible(timeout=10000)
+    expect(page.get_by_role("link", name="hello.txt", exact=True)).to_have_count(0)
+
+    page.once("dialog", lambda d: d.accept())
+    page.get_by_role("button", name="Delete", exact=True).click()
+    expect(page.locator(".flash")).to_contain_text("delete /sdcard/hi.txt: ok")
+    expect(page.get_by_text("Empty folder.")).to_be_visible(timeout=10000)

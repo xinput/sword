@@ -55,7 +55,7 @@ def test_run_sections_missing_section_empty():
     adb = FakeAdb()
     adb.replies["echo"] = Result(True, "", "", 0)
     adb.shell = lambda s, *a, timeout=None: Result(
-        True, re.match(r"echo (\S+?)a@@", a[0]).group(1) + "a@@\nonly\n", "", 0
+        True, re.match(r"echo (@@SWORD\w+?@@)a@@", a[0]).group(1) + "a@@\nonly\n", "", 0
     )
     assert run_sections(adb, "s", {"a": "c1", "b": "c2"}) == {"a": "only\n", "b": ""}
 
