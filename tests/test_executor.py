@@ -636,3 +636,26 @@ def test_raising_emit_still_finalizes_run(env, tmp_path, setup, expected):
     run = runs(env[1])[0]
     assert run.status == expected
     assert run.finished_at is not None
+
+
+def test_run_id_reuses_existing_row(env, tmp_path):
+    settings, sm = env
+    with sm() as s:
+        row = Run(trigger="manual", kind="plan", device="tv", status="running")
+        s.add(row)
+        s.commit()
+        rid = row.id
+    status = run_device(
+        RunRequest(kind="plan", device="tv", trigger="manual"),
+        make_config(),
+        make_adb(),
+        default_sources(tmp_path),
+        sm,
+        settings,
+        lambda e: None,
+        sleep=Clock().sleep,
+        run_id=rid,
+    )
+    rows = runs(sm)
+    assert status == "ok" and [r.id for r in rows] == [rid]
+    assert rows[0].status == "ok" and rows[0].finished_at is not None

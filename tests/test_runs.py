@@ -1,0 +1,303 @@
+import asyncio
+import threading
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import select
+
+from sword import runs as runs_mod
+from sword.config import Config, Device, Profile
+from sword.db import Run, init_db
+from sword.executor import Event, RunRequest
+from sword.runs import RunBusy, RunManager
+
+
+class Fake:
+    """Replacement for run_device: blocks on a per-device gate, records, finishes the row."""
+
+    def __init__(self, sm):
+        self.sm = sm
+        self.gates: dict[str, threading.Event] = {}
+        self.started: dict[str, threading.Event] = {}
+        self.status: dict[str, str] = {}
+        self.order: list[str] = []
+        self.configs: list[Config] = []
+        self.lock = threading.Lock()
+
+    def gate(self, device: str) -> threading.Event:
+        self.gates.setdefault(device, threading.Event())
+        self.started.setdefault(device, threading.Event())
+        return self.gates[device]
+
+    def __call__(self, req, config, adb, sources, session_factory, settings, emit, run_id=None, **kw):
+        g = self.gate(req.device)
+        with self.lock:
+            self.configs.append(config)
+        emit(Event(datetime.now(UTC), req.device, "info", "start"))
+        self.started[req.device].set()
+        self.order.append(req.device)
+        assert g.wait(5)
+        status = self.status.get(req.device, "ok")
+        with session_factory() as s:
+            run = s.get(Run, run_id)
+            run.status = status
+            run.finished_at = datetime.now(UTC)
+            s.commit()
+        emit(Event(datetime.now(UTC), req.device, "info", f"run {status}", status=status))
+        return status
+
+
+class Spy:
+    def __init__(self):
+        self.sent: list[tuple] = []
+        self.done = threading.Event()
+
+    def send(self, title, message, priority):
+        self.sent.append((title, message, priority))
+        self.done.set()
+
+    def summarize(self, results):
+        from sword.notify import summarize
+
+        return summarize(results)
+
+
+def cfg(*names: str) -> Config:
+    return Config(
+        profiles={"p": Profile()},
+        devices=[Device(name=n, host=f"10.0.0.{i}", profile="p") for i, n in enumerate(names, 1)],
+    )
+
+
+@pytest.fixture
+def mk(tmp_settings, monkeypatch):
+    sm = init_db(tmp_settings.db_path)
+    fake = Fake(sm)
+    monkeypatch.setattr(runs_mod, "run_device", fake)
+    spy = Spy()
+    state = {"config": cfg("a", "b")}
+    managers = []
+
+    def make(notifier=True):
+        m = RunManager(
+            lambda: state["config"], object(), object(), sm, tmp_settings, lambda c: spy if notifier else None
+        )
+        managers.append(m)
+        return m
+
+    yield make, fake, spy, sm, state
+    for g in fake.gates.values():
+        g.set()
+    for m in managers:
+        m.shutdown(wait=True)
+    sm.kw["bind"].dispose()
+
+
+def row(sm, rid) -> Run:
+    with sm() as s:
+        return s.get(Run, rid)
+
+
+def req(device="a", kind="apply", trigger="manual"):
+    return RunRequest(kind=kind, device=device, trigger=trigger)
+
+
+def test_startup_aborts_running(mk):
+    make, _fake, _spy, sm, _ = mk
+    with sm() as s:
+        s.add(Run(trigger="manual", kind="apply", device="a", status="running"))
+        s.commit()
+    assert make().startup() == 1
+    with sm() as s:
+        assert s.scalars(select(Run)).one().status == "aborted"
+
+
+def test_manual_busy_raises(mk):
+    make, fake, _spy, _sm, _ = mk
+    m = make()
+    fake.gate("a")
+    rid = m.start(req())
+    assert fake.started["a"].wait(5)
+    assert m.active() == {"a": rid}
+    with pytest.raises(RunBusy, match="a run is already active on a"):
+        m.start(req())
+    # another device is fine
+    m.start(req("b", "plan"))
+    fake.gates["a"].set()
+
+
+def test_lock_released_after_run(mk):
+    make, fake, _spy, sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    rid = m.start(req(kind="plan"))
+    for _ in range(100):
+        if not m.active():
+            break
+        threading.Event().wait(0.01)
+    assert m.active() == {}
+    fake.gates["a"] = threading.Event()
+    fake.gates["a"].set()
+    m.start(req(kind="plan"))
+    assert row(sm, rid).status == "ok"
+
+
+def test_start_uses_config_copy_and_running_row(mk):
+    make, fake, _spy, sm, state = mk
+    m = make()
+    fake.gate("a")
+    rid = m.start(req())
+    assert row(sm, rid).status == "running"
+    assert fake.started["a"].wait(5)
+    assert fake.configs[0] is not state["config"] and fake.configs[0] == state["config"]
+    fake.gates["a"].set()
+
+
+def test_scheduled_waits_then_runs(mk):
+    make, fake, _spy, sm, _ = mk
+    m = make()
+    fake.gate("a")
+    first = m.start(req())
+    assert fake.started["a"].wait(5)
+    second = m.start(req(trigger="schedule", kind="plan"))
+    assert second != first
+    assert row(sm, second).status == "running"
+    fake.started["a"].clear()
+    fake.gates["a"].set()  # first finishes, then second takes the lock
+    assert fake.started["a"].wait(5) or fake.order.count("a") == 2
+    for _ in range(100):
+        if row(sm, second).status == "ok" and not m.active():
+            break
+        threading.Event().wait(0.01)
+    assert fake.order == ["a", "a"]
+    assert row(sm, second).status == "ok"
+
+
+def test_scheduled_lock_timeout_fails_run(mk, monkeypatch):
+    make, fake, _spy, sm, _ = mk
+    monkeypatch.setattr(runs_mod, "SCHEDULE_LOCK_TIMEOUT", 0.05)
+    m = make()
+    fake.gate("a")
+    m.start(req())
+    assert fake.started["a"].wait(5)
+    second = m.start(req(trigger="schedule", kind="plan"))
+    for _ in range(200):
+        if row(sm, second).status != "running":
+            break
+        threading.Event().wait(0.01)
+    r = row(sm, second)
+    assert r.status == "failed" and r.summary == "lock timeout" and r.finished_at is not None
+    assert fake.order == ["a"]
+    fake.gates["a"].set()
+
+
+def test_start_all_parallel_and_notifies_once(mk):
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.gate("a")
+    fake.gate("b")
+    fake.status = {"a": "changed", "b": "failed"}
+    ids = m.start_all("apply", "schedule")
+    assert len(ids) == 2
+    # both start before either finishes: parallel
+    assert fake.started["a"].wait(5) and fake.started["b"].wait(5)
+    assert spy.sent == []
+    fake.gates["a"].set()
+    fake.gates["b"].set()
+    assert spy.done.wait(5)
+    assert len(spy.sent) == 1
+    _title, body, prio = spy.sent[0]
+    assert prio == "high" and "a: changed" in body and "b: failed" in body
+    assert [row(sm, i).trigger for i in ids] == ["schedule", "schedule"]
+
+
+def test_start_all_plan_does_not_notify(mk):
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    fake.status = {"a": "failed"}
+    ids = m.start_all("plan", "schedule")
+    m.shutdown(wait=True)
+    assert [row(sm, i).status for i in ids] == ["failed", "ok"]
+    assert spy.sent == []
+
+
+def test_single_apply_notifies_but_plan_and_backup_do_not(mk):
+    make, fake, spy, _sm, _ = mk
+    m = make()
+    fake.status = {"a": "failed"}
+    fake.gate("a").set()
+    m.start(req(kind="plan"))
+    m.shutdown(wait=True)
+    assert spy.sent == []
+    m = make()
+    m.start(req(kind="backup"))
+    m.shutdown(wait=True)
+    assert spy.sent == []
+    m = make()
+    m.start(req(kind="apply"))
+    assert spy.done.wait(5)
+    assert spy.sent[0][1] == "a: failed"
+
+
+def test_all_ok_no_notification(mk):
+    make, fake, spy, _sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    m.start(req(kind="restore"))
+    m.shutdown(wait=True)
+    assert spy.sent == []
+
+
+def test_no_notifier_is_fine(mk):
+    make, fake, spy, _sm, _ = mk
+    m = make(notifier=False)
+    fake.status = {"a": "failed"}
+    fake.gate("a").set()
+    m.start(req())
+    m.shutdown(wait=True)
+    assert spy.sent == []
+
+
+async def collect(m, rid):
+    return [e async for e in m.subscribe(rid)]
+
+
+async def test_subscribe_replays_history_then_live_then_ends(mk):
+    make, fake, _spy, _sm, _ = mk
+    m = make()
+    fake.gate("a")
+    rid = m.start(req())
+    assert await asyncio.to_thread(fake.started["a"].wait, 5)
+    task = asyncio.create_task(collect(m, rid))
+    await asyncio.sleep(0)
+    fake.gates["a"].set()
+    events = await asyncio.wait_for(task, 5)
+    assert [e.message for e in events] == ["start", "run ok"]
+
+
+async def test_subscribe_finished_run_replays_and_ends(mk):
+    make, fake, _spy, _sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    rid = m.start(req(kind="plan"))
+    first = await asyncio.wait_for(collect(m, rid), 5)
+    again = await asyncio.wait_for(collect(m, rid), 5)
+    assert [e.message for e in again] == ["start", "run ok"] == [e.message for e in first]
+
+
+async def test_subscribe_unknown_run_ends(mk):
+    make, *_ = mk
+    assert await asyncio.wait_for(collect(make(), 999), 5) == []
+
+
+def test_history_kept_for_last_50_runs(mk):
+    make, fake, _spy, _sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    for _ in range(55):
+        m.start(req(kind="plan"))
+        m.shutdown(wait=True)
+        m = make()
+    assert len(m._buses) <= 50

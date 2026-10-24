@@ -375,14 +375,20 @@ def run_device(
     emit: Callable[[Event], None],
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    run_id: int | None = None,
 ) -> str:
-    """Run one device end to end and return the final status."""
+    """Run one device end to end and return the final status.
+
+    With `run_id` the existing Run row (already `running`) is reused instead of creating one.
+    """
     # the run works on its own copy, so config edits during the run cannot reach it
     config = config.model_copy(deep=True)
     with session_factory() as session:
-        run = Run(trigger=req.trigger, kind=req.kind, device=req.device, status="running")
-        session.add(run)
-        session.commit()
+        run = session.get(Run, run_id) if run_id is not None else None
+        if run is None:
+            run = Run(trigger=req.trigger, kind=req.kind, device=req.device, status="running")
+            session.add(run)
+            session.commit()
         runner = _Runner(req, config, adb, sources, session, settings, emit, sleep, clock)
         runner.run = run
         try:

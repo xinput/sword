@@ -1,0 +1,248 @@
+"""Run manager: per-device locks, a worker pool, live event streams and notifications."""
+
+import asyncio
+import logging
+import threading
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from sword.config import Config
+from sword.db import Run, abort_running
+from sword.executor import Event, RunRequest, run_device
+from sword.notify import Notifier
+from sword.settings import Settings
+
+log = logging.getLogger(__name__)
+
+SCHEDULE_LOCK_TIMEOUT = 1800.0  # a scheduled run waits this long for a busy device
+HISTORY_RUNS = 50  # runs whose event history stays in memory
+MAX_WORKERS = 32
+NOTIFY_KINDS = ("apply", "restore")
+
+
+class RunBusy(Exception):
+    pass
+
+
+class _Bus:
+    """Event history of one run plus the queues of its live subscribers."""
+
+    def __init__(self) -> None:
+        self.history: list[Event] = []
+        self.subs: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[Event | None]]] = []
+        self.done = False
+
+
+class RunManager:
+    def __init__(
+        self,
+        get_config: Callable[[], Config],
+        adb: Any,
+        sources: Any,
+        session_factory: sessionmaker[Session],
+        settings: Settings,
+        notifier_factory: Callable[[Config], Notifier | None],
+    ):
+        self.get_config = get_config
+        self.adb = adb
+        self.sources = sources
+        self.session_factory = session_factory
+        self.settings = settings
+        self.notifier_factory = notifier_factory
+        self._pool = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="sword-run")
+        self._guard = threading.Lock()
+        self._locks: dict[str, threading.Lock] = {}
+        self._active: dict[str, int] = {}
+        self._buses: OrderedDict[int, _Bus] = OrderedDict()
+
+    # -- lifecycle ------------------------------------------------------------
+
+    def startup(self) -> int:
+        """Mark runs left `running` by a previous process as aborted; return how many."""
+        with self.session_factory() as session:
+            return abort_running(session)
+
+    def shutdown(self, wait: bool = False) -> None:
+        self._pool.shutdown(wait=wait)
+
+    # -- starting runs --------------------------------------------------------
+
+    def _lock(self, device: str) -> threading.Lock:
+        with self._guard:
+            return self._locks.setdefault(device, threading.Lock())
+
+    def active(self) -> dict[str, int]:
+        with self._guard:
+            return dict(self._active)
+
+    def start(self, req: RunRequest) -> int:
+        """Start one run and return its id. A manual run on a busy device raises RunBusy."""
+        run_id, future = self._submit(req)
+        if req.kind in NOTIFY_KINDS:
+            threading.Thread(target=self._notify, args=([future], req.kind), daemon=True).start()
+        return run_id
+
+    def start_all(self, kind: str, trigger: str) -> list[int]:
+        """Start one run per configured device, in parallel; one notification when all are done."""
+        config = self.get_config()
+        ids: list[int] = []
+        futures: list[Future[tuple[str, str]]] = []
+        for device in config.devices:
+            try:
+                run_id, future = self._submit(RunRequest(kind=kind, device=device.name, trigger=trigger))  # type: ignore[arg-type]
+            except RunBusy as e:
+                log.warning("%s", e)
+                continue
+            ids.append(run_id)
+            futures.append(future)
+        if kind in NOTIFY_KINDS and futures:
+            threading.Thread(target=self._notify, args=(futures, kind), daemon=True).start()
+        return ids
+
+    def _submit(self, req: RunRequest) -> tuple[int, Future[tuple[str, str]]]:
+        lock = self._lock(req.device)
+        held = False
+        if req.trigger == "manual":
+            if not lock.acquire(blocking=False):
+                raise RunBusy(f"a run is already active on {req.device}")
+            held = True
+        try:
+            with self.session_factory() as session:
+                run = Run(trigger=req.trigger, kind=req.kind, device=req.device, status="running")
+                session.add(run)
+                session.commit()
+                run_id = run.id
+            config = self.get_config().model_copy(deep=True)
+            with self._guard:
+                self._buses[run_id] = _Bus()
+                while len(self._buses) > HISTORY_RUNS:
+                    oldest = next(iter(self._buses))
+                    if not self._buses[oldest].done:
+                        break
+                    del self._buses[oldest]
+            return run_id, self._pool.submit(self._work, run_id, req, config, lock, held)
+        except BaseException:
+            if held:
+                lock.release()
+            raise
+
+    # -- worker ---------------------------------------------------------------
+
+    def _work(self, run_id: int, req: RunRequest, config: Config, lock: threading.Lock, held: bool) -> tuple[str, str]:
+        """Run in a pool thread; never raises. Returns (device, final status)."""
+        status = "failed"
+        try:
+            if not held:
+                held = lock.acquire(timeout=SCHEDULE_LOCK_TIMEOUT)
+            if not held:
+                status = self._fail(run_id, req, "lock timeout")
+                return req.device, status
+            with self._guard:
+                self._active[req.device] = run_id
+            try:
+                status = run_device(
+                    req,
+                    config,
+                    self.adb,
+                    self.sources,
+                    self.session_factory,
+                    self.settings,
+                    lambda ev: self._emit(run_id, ev),
+                    run_id=run_id,
+                )
+            finally:
+                with self._guard:
+                    self._active.pop(req.device, None)
+                lock.release()
+        except Exception:
+            log.exception("run %s on %s crashed", run_id, req.device)
+            status = self._fail(run_id, req, "run crashed")
+        finally:
+            self._finish(run_id)
+        return req.device, status
+
+    def _fail(self, run_id: int, req: RunRequest, reason: str) -> str:
+        try:
+            with self.session_factory() as session:
+                run = session.get(Run, run_id)
+                if run is not None and run.status == "running":
+                    run.status = "failed"
+                    run.summary = reason
+                    run.finished_at = datetime.now(UTC)
+                    session.commit()
+        except Exception:
+            log.exception("cannot record failure of run %s", run_id)
+        self._emit(run_id, Event(datetime.now(UTC), req.device, "error", reason, status="failed"))
+        return "failed"
+
+    def _notify(self, futures: list[Future[tuple[str, str]]], kind: str) -> None:
+        try:
+            results = dict(f.result() for f in futures)
+            notifier = self.notifier_factory(self.get_config())
+            if notifier is None:
+                return
+            summary = notifier.summarize(results)
+            if summary is not None:
+                notifier.send(*summary)
+        except Exception:
+            log.exception("notification failed")
+
+    # -- event bus ------------------------------------------------------------
+
+    def _emit(self, run_id: int, ev: Event) -> None:
+        with self._guard:
+            bus = self._buses.get(run_id)
+            if bus is None:
+                return
+            bus.history.append(ev)
+            subs = list(bus.subs)
+        for loop, q in subs:
+            self._push(loop, q, ev)
+
+    def _finish(self, run_id: int) -> None:
+        with self._guard:
+            bus = self._buses.get(run_id)
+            if bus is None:
+                return
+            bus.done = True
+            subs, bus.subs = bus.subs, []
+        for loop, q in subs:
+            self._push(loop, q, None)
+
+    @staticmethod
+    def _push(loop: asyncio.AbstractEventLoop, q: asyncio.Queue[Event | None], item: Event | None) -> None:
+        try:
+            loop.call_soon_threadsafe(q.put_nowait, item)
+        except RuntimeError:  # the subscriber's loop is closed
+            pass
+
+    async def subscribe(self, run_id: int) -> AsyncIterator[Event]:
+        """Replay the run's events so far, then follow it live until it ends."""
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[Event | None] = asyncio.Queue()
+        sub = (loop, q)
+        with self._guard:
+            bus = self._buses.get(run_id)
+            if bus is None:
+                return
+            history = list(bus.history)
+            live = not bus.done
+            if live:
+                bus.subs.append(sub)
+        try:
+            for ev in history:
+                yield ev
+            while live:
+                item = await q.get()
+                if item is None:
+                    return
+                yield item
+        finally:
+            with self._guard:
+                if sub in bus.subs:
+                    bus.subs.remove(sub)
