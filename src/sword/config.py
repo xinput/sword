@@ -190,12 +190,19 @@ def _validate(cfg: Config) -> list[str]:
                 errors.append(f"profile {pname!r}: launcher activity {p.launcher.activity!r} is not package/class")
             if p.launcher.replaces is not None and not PACKAGE_RE.fullmatch(p.launcher.replaces):
                 errors.append(f"profile {pname!r}: launcher replaces {p.launcher.replaces!r} is not a package name")
+        roles = {
+            cfg.apps[a].package: role
+            for role, a in (("keyboard", p.keyboard), ("launcher", p.launcher.app if p.launcher else None))
+            if a is not None and a in cfg.apps
+        }
         for field in ("disable", "uninstall"):
             for pkg in getattr(p, field):
                 if not PACKAGE_RE.fullmatch(pkg):
                     errors.append(f"profile {pname!r}: {pkg!r} in {field} is not a valid package name")
                 elif is_protected(pkg, cfg, set()):
                     errors.append(f"profile {pname!r}: protected package {pkg!r} in {field}")
+                elif pkg in roles:
+                    errors.append(f"profile {pname!r}: {pkg!r} in {field} is the profile's {roles[pkg]}")
     return errors
 
 

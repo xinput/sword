@@ -664,3 +664,19 @@ def test_debloat_budget_bounds_a_slow_connect(make_client, monkeypatch) -> None:
     assert "device not reachable, showing snapshot from" in r.text and PKG_A in r.text
     adb2 = state(client).manager.adb
     assert not [c for c in adb2.calls if c[0] == "shell"]
+
+
+def test_debloat_locks_profile_launcher_and_keyboard(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    prof = profile_of(client)
+    cfg = state(client).config
+    lau = cfg.apps[prof.launcher.app].package
+    kb = cfg.apps[prof.keyboard].package
+    fake_device(client, [PKG_A, lau, kb], [PKG_A, lau, kb], [])
+    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    assert r.status_code == 200
+    assert f'title="launcher of profile {d.profile}"' in r.text
+    assert f'title="keyboard of profile {d.profile}"' in r.text
+    for pkg in (lau, kb):
+        assert client.post("/debloat", data={"profile": d.profile, **picks(f"{pkg}|disable")}).status_code == 400

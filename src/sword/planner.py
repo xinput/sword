@@ -158,6 +158,10 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
     )
     if replaces and confirmed and home_pkg == replaces and _pkg_of(state.default_ime) != replaces:
         extra.discard(replaces)
+    # the configured keyboard and launcher are about to become the current ones: never disable or remove them
+    for role_app in (profile.keyboard, launcher.app if launcher is not None else None):
+        if role_app is not None and role_app in config.apps:
+            extra.add(config.apps[role_app].package)
 
     planned_disable: set[str] = set()
 
@@ -288,11 +292,13 @@ def restore_from_backup(state: DeviceState, config: Config, backup: BackupData, 
     set_home_id: str | None = None
     old_home_pkg = _pkg_of(state.home)
     ime_pkg = _pkg_of(state.default_ime)
-    extra = {p for p in (ime_pkg, old_home_pkg) if p}
+    extra = {p for p in (ime_pkg, old_home_pkg, _pkg_of(backup.home)) if p}
     if backup.home is not None and backup.home != state.home:
         new_pkg = _pkg_of(backup.home)
         assert new_pkg is not None
-        if new_pkg in state.installed or new_pkg in pre_ids:
+        if new_pkg in backup.disabled:
+            warnings.append(f"{backup.home} from the backup belongs to a disabled package; HOME not changed")
+        elif new_pkg in state.installed or new_pkg in pre_ids:
             set_home_id = f"set_home:{backup.home}"
             deps = (pre_ids[new_pkg],) if new_pkg in pre_ids else ()
             home_steps.append(

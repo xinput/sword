@@ -121,10 +121,21 @@ def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None
     return profile, (candidates[0] if candidates else None)
 
 
+def _profile_roles(config: Config, profile: str) -> dict[str, str]:
+    """Packages of the profile's configured keyboard and launcher apps -> lock reason."""
+    prof = config.profiles[profile]
+    roles: dict[str, str] = {}
+    for role, app_id in (("keyboard", prof.keyboard), ("launcher", prof.launcher.app if prof.launcher else None)):
+        if app_id is not None and app_id in config.apps:
+            roles[config.apps[app_id].package] = f"{role} of profile {profile}"
+    return roles
+
+
 def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
     prof = config.profiles[profile]
     current = {**{p: "disable" for p in prof.disable}, **{p: "uninstall" for p in prof.uninstall}}
     extras = (_pkg(src.ime) | _pkg(src.home)) if src else set()
+    roles = _profile_roles(config, profile)
     rows = []
     for pkg in sorted((src.known if src else frozenset()) | set(current)):
         if src is None or pkg not in src.known:
@@ -136,7 +147,9 @@ def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
         else:
             status = "installed"
         reason = None
-        if is_protected(pkg, config, extras):
+        if pkg in roles:
+            reason = roles[pkg]
+        elif is_protected(pkg, config, extras):
             reason = "current keyboard or launcher" if pkg in extras else "protected package"
         rows.append({"pkg": pkg, "status": status, "choice": current.get(pkg, "keep"), "protected": reason})
     return rows
@@ -207,6 +220,7 @@ def _save(request: Request, config: Config, profile: str, items: list[tuple[str,
     for d in config.devices:
         if d.profile == profile and (snap := _latest_snapshot(st, d.name)) is not None:
             extras |= _pkg(snap.ime) | _pkg(snap.home)
+    extras |= set(_profile_roles(config, profile))
     bad = sorted(p for p, c in picks.items() if c != "keep" and is_protected(p, config, extras))
     if bad:
         raise HTTPException(400, "protected packages cannot be disabled or uninstalled: " + ", ".join(bad))

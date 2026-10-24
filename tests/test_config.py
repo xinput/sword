@@ -232,3 +232,15 @@ def test_rejects_unsafe_identifiers(bad):
         parse(yaml.safe_dump({"profiles": {bad: {}}}))
     with pytest.raises(ConfigError, match="app id"):
         parse(yaml.safe_dump({"apps": {bad: {"name": "x", "package": "a.b", "source": {"playstore": True}}}}))
+
+
+@pytest.mark.parametrize("field", ["disable", "uninstall"])
+@pytest.mark.parametrize("role", ["keyboard", "launcher"])
+def test_rejects_own_launcher_or_keyboard_package_in_debloat_lists(field, role):
+    over = {f"profile_{field}": ["org.example.kb"]}
+    if role == "keyboard":
+        over["profile_keyboard"] = "kb"
+    else:
+        over["profile_launcher"] = {"app": "kb", "activity": "org.example.kb/.Main"}
+    with pytest.raises(ConfigError, match=rf"org\.example\.kb.*{role}"):
+        parse(doc(**over))

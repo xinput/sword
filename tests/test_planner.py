@@ -536,3 +536,58 @@ def test_restore_from_backup_never_reinstalls_ota_without_include_ota():
     assert any(OTA in w for w in p.warnings)
     p2 = restore_from_backup(s, _cfg(), b, include_ota=True)
     assert ids(p2) == [f"reinstall_pkg:{OTA}", f"disable_pkg:{OTA}"]
+
+
+# -- I1: the configured launcher and keyboard packages stay protected --------
+
+
+def test_plan_never_disables_configured_launcher_or_keyboard():
+    profile = Profile(
+        apps=["kb", "lau"],
+        keyboard="kb",
+        launcher=Launcher(app="lau", activity=LAUNCHER_ACT, replaces=STOCK),
+        disable=["com.new.launcher"],
+        uninstall=["com.kb"],
+    )
+    cfg = make_config(profile, kb=app("KB", "com.kb", playstore=True), lau=app("L", "com.new.launcher", playstore=True))
+    s = make_state(
+        known=frozenset({STOCK, "com.new.launcher", "com.kb"}),
+        installed=frozenset({STOCK, "com.new.launcher", "com.kb"}),
+        home=f"{STOCK}/.Main",
+        default_ime="com.other/.Ime",
+    )
+    p = plan(s, cfg, profile, {})
+    assert ids(p) == ["set_ime:kb", "set_home:lau", f"disable_pkg:{STOCK}"]
+    assert "com.new.launcher is protected, not disabling" in p.warnings
+    assert "com.kb is protected, not uninstalling" in p.warnings
+
+
+def test_restore_from_backup_keeps_new_home_package():
+    b = _backup(
+        known=frozenset({"com.stock", "com.pj"}),
+        installed=frozenset({"com.stock", "com.pj"}),
+        disabled=frozenset({"com.pj"}),
+        home="com.pj/.Main",
+    )
+    s = make_state(
+        known=frozenset({"com.stock", "com.pj"}),
+        installed=frozenset({"com.stock", "com.pj"}),
+        home="com.stock/.Main",
+    )
+    p = restore_from_backup(s, _cfg(), b)
+    assert p.steps == []
+    assert any("com.pj/.Main" in w and "HOME not changed" in w for w in p.warnings)
+    assert "com.pj is protected, not disabling" in p.warnings
+
+
+def test_restore_from_backup_uninstall_handoff_waits_for_set_home():
+    b = _backup(known=frozenset({"com.stock", "com.pj"}), installed=frozenset({"com.pj"}), home="com.pj/.Main")
+    s = make_state(
+        known=frozenset({"com.stock", "com.pj"}),
+        installed=frozenset({"com.stock", "com.pj"}),
+        home="com.stock/.Main",
+        default_ime="com.ime/.S",
+    )
+    p = restore_from_backup(s, _cfg(), b)
+    assert ids(p) == ["set_home:com.pj/.Main", "uninstall_pkg:com.stock"]
+    assert p.steps[1].depends_on == ("set_home:com.pj/.Main",)
