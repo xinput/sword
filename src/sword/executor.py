@@ -430,6 +430,8 @@ class _Runner:
         current = state.versions.get(spec.app_id) if pkg in state.installed else None
         if current is not None and spec.target == current:
             raise _RunFailed("failed", f"{app.name} {current} is already installed")
+        if current is None:
+            raise _RunFailed("failed", f"{app.name} is not installed; an apply installs it")
 
     def still_installed(self, pkg: str) -> bool | None:
         """Whether `pkg` is installed according to `pm list packages`; None when that cannot be read."""
@@ -486,6 +488,10 @@ class _Runner:
             raise self.fail_step(step, f"APK package {info.package} does not match {pkg}")
         if current is not None and info.version_name == current:
             raise self.fail_step(step, f"{app.name} {current} is already installed")
+        if info.version_name in app.skip:
+            # a history URL names its version only now; a blocked version is never installed, not even here
+            msg = f"{app.name} {info.version_name} is blocked; remove it from the blocked versions to roll back to it"
+            raise self.fail_step(step, msg)
         if _is_url(spec.target):
             self.store(spec.app_id, path, spec.target)
         self.event("info", f"{step.id}: start", step.id)
@@ -528,7 +534,8 @@ class _Runner:
             self.event("error", f"{un.id}: failed: {un_out}", un.id, "failed")
         out = "\n".join(p for p in (f"install -d: {first}", _output(r)) if p)
         if not r.ok:
-            msg = f"{app.name} is now uninstalled; the next apply reinstalls the newest unblocked version"
+            gone = "is now" if u.ok or still is False else "may now be"
+            msg = f"{app.name} {gone} uninstalled; the next apply reinstalls the newest unblocked version"
             raise self.fail_step(step, out, ms, msg)
         self.ok_step(step, out, ms)
 
@@ -585,6 +592,8 @@ class _Runner:
                         self.wrap_up()
                     except Exception:
                         log.exception("cannot re-read %s after the failed rollback", self.req.device)
+                        # a DB error leaves the session unusable: the run row must still be finalized
+                        self.session.rollback()
                 raise
             self.reset_roles(spec.app_id, state)
             return self.wrap_up()

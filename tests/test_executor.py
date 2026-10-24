@@ -1397,3 +1397,80 @@ def test_rollback_refuses_installed_version(env, tmp_path):
     assert status == "failed"
     assert runs(env[1])[-1].summary == "SmartTube 29.0 is already installed"
     assert not any(c[0] == "install" for c in adb.calls)
+
+
+def test_rollback_refuses_app_not_installed(env, tmp_path):
+    adb = make_adb(
+        installed={PROJ, STOCK, LK},
+        disabled={BLOAT, STOCK},
+        versions={LK: "6.1"},
+        anim="0.5",
+        imes=f"{GBOARD_IME}\n{LK_IME}\n",
+        default_ime=LK_IME,
+        home=PROJ_HOME,
+    )
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    assert runs(env[1])[0].summary == "SmartTube is not installed; an apply installs it"
+    assert mutating(adb) == [] and not any(c[0] == "install" for c in adb.calls)
+    assert steps(env[1]) == {}
+    with env[1]() as s:
+        assert s.scalars(select(BackupRow)).all() == []
+
+
+def test_rollback_refuses_blocked_version(env, tmp_path):
+    # a history URL names its version only after the download: refused after the package check, before any install
+    adb = up_to_date_adb()
+    sources = default_sources(tmp_path)
+    sources.apk_versions["smarttube"] = "28.1"
+    url = "https://github.com/yuliskov/SmartTube/releases/download/v28.1/st.apk"
+    status, _ = rollback(env, adb, sources, target=url, allow_data_loss=True, config=skip_config("28.1"))
+    assert status == "failed"
+    msg = "SmartTube 28.1 is blocked; remove it from the blocked versions to roll back to it"
+    assert runs(env[1])[0].summary == msg
+    assert steps(env[1])["install_apk:smarttube"].status == "failed"
+    assert mutating(adb) == [] and not any(c[0] == "install" for c in adb.calls)
+    assert sources.stored == []
+
+    # the package check still comes first
+    adb = up_to_date_adb()
+    sources = default_sources(tmp_path)
+    sources.apk_versions["smarttube"] = "28.1"
+    sources.packages["smarttube"] = "org.evil"
+    status, _ = rollback(env, adb, sources, target=url, config=skip_config("28.1"))
+    assert status == "failed"
+    assert runs(env[1])[-1].summary == f"APK package org.evil does not match {ST}"
+
+
+def test_rollback_unknown_uninstall_then_reinstall_failure_says_may(env, tmp_path):
+    apk = tmp_path / APK
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    adb.fail_on = {f"pm uninstall {ST}", f"pm list packages {ST}", f"install {SER} {apk}"}
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    msg = "SmartTube may now be uninstalled; the next apply reinstalls the newest unblocked version"
+    assert runs(env[1])[0].summary == msg
+
+
+def test_rollback_wrap_up_db_error_keeps_message(env, tmp_path, monkeypatch, caplog):
+    apk = tmp_path / APK
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    adb.fail_on = {f"install {SER} {apk}"}
+    snapshot = ex._Runner.snapshot
+    calls = {"n": 0}
+
+    def broken(self, state):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return snapshot(self, state)
+        self.add(Snapshot(device=None))  # NOT NULL: the commit fails and the session needs a rollback
+
+    monkeypatch.setattr(ex._Runner, "snapshot", broken)
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    run = runs(env[1])[0]
+    assert run.status == "failed"
+    assert run.summary == "SmartTube is now uninstalled; the next apply reinstalls the newest unblocked version"
+    assert "cannot re-read tv after the failed rollback" in caplog.text
