@@ -238,8 +238,7 @@ def test_debloat_keep_on_child_reverts(make_client) -> None:
     r = client.post("/debloat", data={"profile": "kid", **picks(f"{KATNISS}|disable", f"{PKG_A}|keep")})
     assert r.status_code == 303
     kid = saved(client, "kid")
-    assert not kid["disable"].get("add") and not kid["disable"].get("remove")
-    assert not kid["uninstall"].get("add") and not kid["uninstall"].get("remove")
+    assert "disable" not in kid and "uninstall" not in kid  # empty deltas are not written
     # keep for an inherited package removes it from the child
     client.post("/debloat", data={"profile": "kid", **picks(f"{KATNISS}|keep")})
     assert saved(client, "kid")["disable"]["remove"] == [KATNISS]
@@ -364,8 +363,7 @@ def test_settings_revert_on_child(make_client) -> None:
     assert "Revert to parent" in page.text
     r = client.post("/settings", data={"profile": "kid", "action": "revert", "orig": DNS})
     assert r.status_code == 303
-    kid = saved(client, "kid")
-    assert not kid["settings"].get("set") and not kid["settings"].get("remove")
+    assert "settings" not in saved(client, "kid")  # an empty delta is not written
     # a removed row is shown struck through with a revert button, and reverting brings it back
     client.post("/settings", data={"profile": "kid", "action": "remove", "orig": DNS})
     page = client.get("/settings?profile=kid")
@@ -854,3 +852,30 @@ def test_invalid_drift_schedule_400(make_client) -> None:
     r = client.post("/config/drift", data={"drift_schedule": "nonsense"})
     assert r.status_code == 400 and "drift_schedule" in r.text
     assert config_text(client) == before
+
+
+def test_debloat_base_edit_the_child_agrees_with(make_client) -> None:
+    client = with_kid(make_client, disable={"add": [PKG_A], "remove": [KATNISS]})
+    r = client.post("/debloat", data={"profile": "shield", **picks(f"{PKG_A}|disable", f"{KATNISS}|keep")})
+    assert r.status_code == 303
+    assert "disable" not in saved(client, "kid")
+    assert PKG_A in saved(client, "shield")["disable"] and KATNISS not in saved(client, "shield")["disable"]
+
+
+def test_settings_base_edit_the_child_agrees_with(make_client) -> None:
+    over = {"ns": "secure", "key": "foo", "value": "1"}
+    client = with_kid(make_client, settings={"set": [over], "remove": [{"ns": "global", "key": "default_dns_server"}]})
+    r = client.post("/settings", data={"profile": "shield", "action": "remove", "orig": DNS})
+    assert r.status_code == 303
+    assert saved(client, "kid")["settings"] == {"set": [over], "remove": []}
+    assert client.post("/settings", data={"profile": "shield", "action": "add", **over}).status_code == 303
+    assert "settings" not in saved(client, "kid")
+    assert over in saved(client, "shield")["settings"]
+
+
+def test_settings_base_rename_the_child_agrees_with(make_client) -> None:
+    client = with_kid(make_client, settings={"remove": [{"ns": "global", "key": "default_dns_server"}]})
+    edit = {"profile": "shield", "action": "edit", "orig": DNS, "ns": "global", "key": "dns2", "value": "9.9.9.9"}
+    assert client.post("/settings", data=edit).status_code == 303
+    assert "settings" not in saved(client, "kid")
+    assert saved(client, "shield")["settings"][0] == {"ns": "global", "key": "dns2", "value": "9.9.9.9"}

@@ -360,7 +360,7 @@ def test_assign_app_on_child_writes_delta(make_client) -> None:
     # reverting both clears the delta
     c.post("/profiles/kid/apps", data={"app": "plezy", "action": "add"})
     c.post("/profiles/kid/apps", data={"app": "extra", "action": "remove"})
-    assert saved(c, "kid")["apps"] == {"add": [], "remove": []}
+    assert "apps" not in saved(c, "kid")  # an empty delta is not written
 
 
 def test_assign_on_child_keyboard_protected(make_client) -> None:
@@ -384,3 +384,24 @@ def test_delete_app_used_only_by_child_rejected(make_client) -> None:
     r = c.post("/apps/extra/delete")
     assert r.status_code == 400 and "kid" in r.text
     assert "extra" in state(c).config.apps
+
+
+def test_assign_on_base_the_child_agrees_with(make_client) -> None:
+    data = yaml.safe_load((Path(__file__).parent.parent / "examples/config.shield.yaml").read_text())
+    data["apps"]["extra"] = {"name": "Extra", "package": "com.extra.app", "source": {"playstore": True}}
+    data["profiles"]["kid"] = {"extends": "shield", "apps": {"add": ["extra"], "remove": ["plezy"]}}
+    c = make_client(yaml.safe_dump(data))
+    assert c.post("/profiles/shield/apps", data={"app": "extra", "action": "add"}).status_code == 303
+    assert saved(c, "kid")["apps"] == {"add": [], "remove": ["plezy"]}
+    assert c.post("/profiles/shield/apps", data={"app": "plezy", "action": "remove"}).status_code == 303
+    assert "apps" not in saved(c, "kid")
+    assert "extra" in saved(c, "shield")["apps"] and "plezy" not in saved(c, "shield")["apps"]
+
+
+def test_assign_on_base_real_child_conflict_names_child(make_client) -> None:
+    data = yaml.safe_load((Path(__file__).parent.parent / "examples/config.shield.yaml").read_text())
+    data["profiles"]["kid"] = {"extends": "shield", "keyboard": "tvbro"}
+    c = make_client(yaml.safe_dump(data))
+    r = c.post("/profiles/shield/apps", data={"app": "tvbro", "action": "remove"})
+    assert r.status_code == 400 and "kid" in r.text and "keyboard" in r.text
+    assert "tvbro" in saved(c, "shield")["apps"]

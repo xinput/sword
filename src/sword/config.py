@@ -265,6 +265,34 @@ def children_of(cfg: Config, name: str) -> list[str]:
     return [n for n, p in cfg.profiles.items() if p.extends == name]
 
 
+def _sync_children_list(cfg: Config, base: str, field: str, item: str) -> None:
+    """After a base edit of `item`, drop child deltas that now repeat the base (an add of a base item,
+    a remove of an item the base no longer has). A child field that was never given stays unset."""
+    on = item in getattr(cfg.profiles[base], field)
+    for name in children_of(cfg, base):
+        child = cfg.profiles[name]
+        d = _list_delta(child, field)
+        if (on and item in d.add) or (not on and item in d.remove):
+            add = [x for x in d.add if not (on and x == item)]
+            remove = [x for x in d.remove if not (not on and x == item)]
+            setattr(child, field, ListDelta(add=add, remove=remove))
+
+
+def _sync_children_setting(cfg: Config, base: str, ns: str, key: str) -> None:
+    """After a base edit of ns/key, drop a child remove the base no longer has and a child set equal to the base."""
+    current = next((s for s in cfg.profiles[base].settings if (s.ns, s.key) == (ns, key)), None)
+    for name in children_of(cfg, base):
+        child = cfg.profiles[name]
+        sd = _settings_delta(child)
+        stale_remove = current is None and any((k.ns, k.key) == (ns, key) for k in sd.remove)
+        same_set = current is not None and any(x == current for x in sd.set)
+        if stale_remove or same_set:
+            child.settings = SettingsDelta(
+                set=[x for x in sd.set if not (same_set and x == current)],
+                remove=[k for k in sd.remove if not (stale_remove and (k.ns, k.key) == (ns, key))],
+            )
+
+
 def set_member(cfg: Config, profile: str, field: Literal["apps", "disable", "uninstall"], item: str, on: bool) -> None:
     p = cfg.profiles[profile]
     if not is_child(p):
@@ -274,6 +302,7 @@ def set_member(cfg: Config, profile: str, field: Literal["apps", "disable", "uni
         elif not on:
             items = [x for x in items if x != item]
         setattr(p, field, items)
+        _sync_children_list(cfg, profile, field, item)
         return
     d = _list_delta(p, field)
     in_parent = item in getattr(_parent_of(cfg, p), field)
@@ -297,6 +326,7 @@ def put_setting(cfg: Config, profile: str, s: Setting) -> None:
         else:
             items.append(s)
         p.settings = items
+        _sync_children_setting(cfg, profile, s.ns, s.key)
         return
     sd = _settings_delta(p)
     remove = [k for k in sd.remove if (k.ns, k.key) != (s.ns, s.key)]
@@ -317,12 +347,25 @@ def drop_setting(cfg: Config, profile: str, ns: str, key: str) -> None:
     p = cfg.profiles[profile]
     if not is_child(p):
         p.settings = [x for x in p.settings if (x.ns, x.key) != (ns, key)]
+        _sync_children_setting(cfg, profile, ns, key)
         return
     sd = _settings_delta(p)
     remove = [k for k in sd.remove if (k.ns, k.key) != (ns, key)]
     if any((x.ns, x.key) == (ns, key) for x in _parent_of(cfg, p).settings):
         remove.append(SettingKey(ns=ns, key=key))
     p.settings = SettingsDelta(set=[x for x in sd.set if (x.ns, x.key) != (ns, key)], remove=remove)
+
+
+def rename_setting(cfg: Config, profile: str, ns: str, key: str, new: Setting) -> None:
+    """Replace setting ns/key with `new` under another ns/key. A base profile keeps the row's position, as in v1."""
+    p = cfg.profiles[profile]
+    if not is_child(p):
+        p.settings = [new if (x.ns, x.key) == (ns, key) else x for x in p.settings]
+        _sync_children_setting(cfg, profile, ns, key)
+        _sync_children_setting(cfg, profile, new.ns, new.key)
+        return
+    drop_setting(cfg, profile, ns, key)
+    put_setting(cfg, profile, new)
 
 
 def revert_setting(cfg: Config, profile: str, ns: str, key: str) -> None:
@@ -509,7 +552,9 @@ def to_data(config: Config) -> dict[str, Any]:
         out = data["profiles"][name]
         # Children distinguish unset (inherit) from explicit null (none); defaults of the other fields are not written.
         for field in (*LIST_FIELDS, "settings"):
-            if field not in p.model_fields_set:
+            # an all-empty delta means the same as no delta, so it is not written
+            v = out.get(field)
+            if field not in p.model_fields_set or (isinstance(v, dict) and not any(v.values())):
                 out.pop(field, None)
         for field in ("keyboard", "launcher"):
             if field in p.model_fields_set and getattr(p, field) is None:

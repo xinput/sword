@@ -15,6 +15,7 @@ from sword.config import (
     is_child,
     profile_rows,
     put_setting,
+    rename_setting,
     resolve_profile,
     revert_setting,
 )
@@ -122,13 +123,9 @@ def save_setting(
         else:
             new = Setting(ns=ns, key=key, value=value)  # type: ignore[arg-type]
             if action == "edit" and (ns, key) != (o_ns, o_key):
-                prof = c.profiles[profile]
-                if not is_child(prof):
-                    # a renamed row keeps its position in a base profile, as in v1
-                    prof.settings = [new if (x.ns, x.key) == (o_ns, o_key) else x for x in prof.settings]
-                    return c
-                drop_setting(c, profile, o_ns, o_key)
-            put_setting(c, profile, new)
+                rename_setting(c, profile, o_ns, o_key, new)
+            else:
+                put_setting(c, profile, new)
         return c
 
     try:

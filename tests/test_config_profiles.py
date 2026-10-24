@@ -11,6 +11,7 @@ from sword.config import (
     parse,
     profile_rows,
     put_setting,
+    rename_setting,
     resolve_profile,
     revert_setting,
     set_member,
@@ -311,3 +312,94 @@ def test_profile_rows_markers():
     base = profile_rows(cfg, "shield")
     assert all(r["marker"] is None for section in base.values() for r in section)
     assert [r["item"] for r in base["apps"]] == ["a", "b"]
+
+
+# -- base edits keep children valid (final review I-1, M-1) --------------------
+
+
+def kid_with_deltas():
+    return parse(
+        make(
+            kid=kid(
+                apps={"add": ["c"], "remove": ["b"]},
+                disable={"add": ["p.new"], "remove": ["p.two"]},
+                settings={
+                    "set": [{"ns": "secure", "key": "s", "value": "5"}],
+                    "remove": [{"ns": "global", "key": "x"}],
+                },
+                launcher=None,
+            ),
+            kid2=kid(),
+        )
+    )
+
+
+def roundtrip(cfg):
+    return parse(yaml.safe_dump(to_data(cfg)))
+
+
+def test_base_add_drops_redundant_child_add():
+    cfg = kid_with_deltas()
+    set_member(cfg, "shield", "apps", "c", True)
+    set_member(cfg, "shield", "disable", "p.new", True)
+    kid_ = cfg.profiles["kid"]
+    assert kid_.apps == ListDelta(remove=["b"]) and kid_.disable == ListDelta(remove=["p.two"])
+    assert resolve_profile(roundtrip(cfg), "kid").apps == ["a", "c"]
+    assert "apps" not in roundtrip(cfg).profiles["kid2"].model_fields_set
+
+
+def test_base_remove_drops_redundant_child_remove():
+    cfg = kid_with_deltas()
+    cfg.profiles["shield"].launcher = None  # the launcher app b is removed below
+    set_member(cfg, "shield", "apps", "b", False)
+    set_member(cfg, "shield", "disable", "p.two", False)
+    kid_ = cfg.profiles["kid"]
+    assert kid_.apps == ListDelta(add=["c"]) and kid_.disable == ListDelta(add=["p.new"])
+    assert resolve_profile(roundtrip(cfg), "kid").apps == ["a", "c"]
+
+
+def test_base_drop_setting_drops_child_remove():
+    cfg = kid_with_deltas()
+    drop_setting(cfg, "shield", "global", "x")
+    assert cfg.profiles["kid"].settings.remove == []
+    assert [s.key for s in resolve_profile(roundtrip(cfg), "kid").settings] == ["y", "s"]
+
+
+def test_base_put_setting_equal_to_child_set_drops_it():
+    cfg = kid_with_deltas()
+    put_setting(cfg, "shield", Setting(ns="secure", key="s", value="5"))
+    assert cfg.profiles["kid"].settings.set == []
+    cfg2 = kid_with_deltas()
+    put_setting(cfg2, "shield", Setting(ns="secure", key="s", value="6"))
+    assert [s.value for s in cfg2.profiles["kid"].settings.set] == ["5"]
+    assert {s.key: s.value for s in resolve_profile(roundtrip(cfg2), "kid").settings}["s"] == "5"
+
+
+def test_base_rename_setting_keeps_children_valid():
+    cfg = kid_with_deltas()
+    rename_setting(cfg, "shield", "global", "x", Setting(ns="secure", key="s", value="5"))
+    assert [(s.ns, s.key) for s in cfg.profiles["shield"].settings] == [("secure", "s"), ("global", "y")]
+    assert cfg.profiles["kid"].settings.remove == [] and cfg.profiles["kid"].settings.set == []
+    roundtrip(cfg)
+
+
+def test_child_rename_setting_is_drop_then_put():
+    cfg = cfg_with_kid()
+    rename_setting(cfg, "kid", "global", "x", Setting(ns="global", key="q", value="1"))
+    sd = cfg.profiles["kid"].settings
+    assert [(k.ns, k.key) for k in sd.remove] == [("global", "x")] and [s.key for s in sd.set] == ["q"]
+
+
+def test_empty_child_deltas_not_written():
+    cfg = cfg_with_kid()
+    set_member(cfg, "kid", "disable", "p.new", True)
+    set_member(cfg, "kid", "disable", "p.new", False)
+    put_setting(cfg, "kid", Setting(ns="global", key="z", value="1"))
+    drop_setting(cfg, "kid", "global", "z")
+    assert to_data(cfg)["profiles"]["kid"] == {"extends": "shield"}
+    cfg = parse(make(kid=kid(apps={"add": ["c"]}, keyboard=None)))
+    assert to_data(cfg)["profiles"]["kid"] == {
+        "extends": "shield",
+        "apps": {"add": ["c"], "remove": []},
+        "keyboard": None,
+    }
