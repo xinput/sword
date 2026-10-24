@@ -4,13 +4,14 @@
 <h1>Devices</h1>
 {% include "partials/errors.html" %}
 <table class="cards">
-<thead><tr><th>Name</th><th>Host</th><th>Online</th><th>Model</th><th>Firmware</th><th>Last run</th><th>Pending changes</th></tr></thead>
+<thead><tr><th>Name</th><th>Host</th><th>Online</th><th>Drift</th><th>Model</th><th>Firmware</th><th>Last run</th><th>Pending changes</th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr>
   <td data-label="Name"><a href="/devices/{{ r.device.name|urlencode }}">{{ r.device.name }}</a></td>
   <td data-label="Host">{{ r.device.host }}:{{ r.device.port }}</td>
   <td data-label="Online">{{ r.online }}</td>
+  <td data-label="Drift">{% with b=r.badge %}{% include "partials/badge.html" %}{% endwith %}</td>
   <td data-label="Model">{{ r.snapshot.model if r.snapshot else "–" }}</td>
   <td data-label="Firmware">{{ r.snapshot.firmware if r.snapshot else "–" }}</td>
   <td data-label="Last run">{% if r.last %}<a href="/runs/{{ r.last.id }}">{% with status=r.last.status %}{% include "partials/status.html" %}{% endwith %}</a>{% else %}–{% endif %}</td>

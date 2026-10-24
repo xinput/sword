@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}{{ pname }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>Profile {{ pname }}</h1>
+{% include "partials/errors.html" %}
+<p>{% if child %}Extends <a href="/profiles/{{ parent|urlencode }}">{{ parent }}</a>.{% else %}Base profile.{% endif %}
+  <a href="/debloat?profile={{ pname|urlencode }}">Debloat</a> ·
+  <a href="/settings?profile={{ pname|urlencode }}">Settings</a> ·
+  <a href="/apps">Apps</a></p>
+
+{% macro marker(r) %}{% if r.marker %} <span class="marker {{ r.marker }}">{{ r.marker }}</span>{% endif %}{% endmacro %}
+
+{% for section in ["apps", "disable", "uninstall"] %}
+<h2>{{ section|capitalize }}</h2>
+<ul>
+{% for r in rows[section] %}
+  <li>{% if r.marker == "removed" %}<del>{{ r.item }}</del>{% else %}{{ r.item }}{% endif %}{{ marker(r) }}</li>
+{% else %}
+  <li>none</li>
+{% endfor %}
+</ul>
+{% endfor %}
+
+<h2>Settings</h2>
+<ul>
+{% for r in rows.settings %}
+  <li>{% if r.marker == "removed" %}<del>{{ r.ns }} {{ r.key }} = {{ r.value }}</del>{% else %}{{ r.ns }} {{ r.key }} = {{ r.value }}{% endif %}{% if r.marker == "overridden" %} (parent: {{ r.parent_value }}){% endif %}{{ marker(r) }}</li>
+{% else %}
+  <li>none</li>
+{% endfor %}
+</ul>
+
+<h2>Keyboard</h2>
+<ul>
+{% for r in rows.keyboard %}
+  <li>{% if r.marker == "removed" %}<del>{{ r.item }}</del>{% else %}{{ r.item }}{% endif %}{{ marker(r) }}</li>
+{% else %}
+  <li>none</li>
+{% endfor %}
+</ul>
+
+<h2>Launcher</h2>
+<ul>
+{% for r in rows.launcher %}
+  <li>{% if r.marker == "removed" %}<del>{{ r.item.app }} {{ r.item.activity }}</del>{% else %}{{ r.item.app }} {{ r.item.activity }}{% endif %}{% if r.item.replaces %} (replaces {{ r.item.replaces }}){% endif %}{{ marker(r) }}</li>
+{% else %}
+  <li>none</li>
+{% endfor %}
+</ul>
+
+<h2>Copy</h2>
+<form class="stack" method="post" action="/profiles/{{ pname|urlencode }}/copy">
+  <label>New name <input name="new_name" required></label>
+  <label>Mode
+    <select name="mode">
+      <option value="independent">independent (full copy)</option>
+      {% if not child %}<option value="extends">extends (inherit from {{ pname }})</option>{% endif %}
+    </select>
+  </label>
+  <button class="primary">Copy</button>
+</form>
+
+<h2>Delete</h2>
+<form class="inline" method="post" action="/profiles/{{ pname|urlencode }}/delete" data-confirm="Delete profile {{ pname }}?">
+  <button class="danger">Delete profile</button>
+</form>
+{% endblock %}

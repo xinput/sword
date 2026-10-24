@@ -10,6 +10,8 @@
   <label>Device <select name="device"><option value="">all</option>{% for d in devices %}<option{% if f.device == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
   <label>Status <select name="status"><option value="">all</option>{% for x in statuses %}<option{% if f.status == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
   <label>Trigger <select name="trigger"><option value="">all</option>{% for x in triggers %}<option{% if f.trigger == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
+  <label>Kind <select name="kind"><option value="">all</option>{% for x in kinds %}<option{% if f.kind == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
+  <label><input type="checkbox" name="show_checks" value="1"{% if f.show_checks %} checked{% endif %}> Show empty checks</label>
   <button>Filter</button>
 </form>
 <table class="cards">

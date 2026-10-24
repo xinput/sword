@@ -10,7 +10,7 @@
 <body>
 <nav>
   <span class="brand">S.W.O.R.D.</span>
-  {% for href, label in [("/devices","Devices"),("/apps","Apps"),("/debloat","Debloat"),("/settings","Settings"),("/runs","Runs"),("/backups","Backups"),("/logs","Logs"),("/config","Config")] %}
+  {% for href, label in [("/devices","Devices"),("/profiles","Profiles"),("/apps","Apps"),("/debloat","Debloat"),("/settings","Settings"),("/runs","Runs"),("/backups","Backups"),("/logs","Logs"),("/config","Config")] %}
   <a href="{{ href }}"{% if path == href or path.startswith(href ~ "/") %} class="active"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>

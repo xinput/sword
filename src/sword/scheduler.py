@@ -1,4 +1,4 @@
-"""Scheduler: the cron-driven apply run and the daily retention job."""
+"""Scheduler: the cron-driven apply and check runs and the daily retention job."""
 
 import logging
 import os
@@ -17,6 +17,7 @@ from sword.db import retention
 log = logging.getLogger(__name__)
 
 APPLY_JOB = "apply"
+CHECK_JOB = "check"
 RETENTION_JOB = "retention"
 
 
@@ -52,24 +53,30 @@ class Scheduler:
         return self._scheduler.running
 
     def reload(self) -> None:
-        """Make the apply job match config.schedule (called after every config save)."""
-        schedule = self.get_config().schedule
+        """Make the apply and check jobs match config.schedule and config.drift_schedule (after every save)."""
+        config = self.get_config()
+        self._set_job(APPLY_JOB, self._apply, config.schedule)
+        self._set_job(CHECK_JOB, self._check, config.drift_schedule)
+
+    def _set_job(self, job_id: str, func: Callable[[], None], schedule: str | None) -> None:
         # remove first: replace_existing does not replace a job still pending before start()
-        if self._scheduler.get_job(APPLY_JOB):
-            self._scheduler.remove_job(APPLY_JOB)
+        if self._scheduler.get_job(job_id):
+            self._scheduler.remove_job(job_id)
         if not schedule:
             return
-        self._scheduler.add_job(
-            self._apply,
-            CronTrigger.from_crontab(schedule, timezone=self.tz),
-            id=APPLY_JOB,
-        )
+        self._scheduler.add_job(func, CronTrigger.from_crontab(schedule, timezone=self.tz), id=job_id)
 
-    def next_run(self) -> datetime | None:
-        job = self._scheduler.get_job(APPLY_JOB)
+    def _next(self, job_id: str) -> datetime | None:
+        job = self._scheduler.get_job(job_id)
         if job is None:
             return None
         return job.trigger.get_next_fire_time(None, datetime.now(self.tz))
+
+    def next_run(self) -> datetime | None:
+        return self._next(APPLY_JOB)
+
+    def next_check(self) -> datetime | None:
+        return self._next(CHECK_JOB)
 
     def shutdown(self) -> None:
         if self._scheduler.running:
@@ -78,7 +85,11 @@ class Scheduler:
     def _apply(self) -> None:
         self.manager.start_all("apply", "schedule")
 
+    def _check(self) -> None:
+        self.manager.start_all("check", "schedule")
+
     def _retention(self) -> None:
         s = self.manager.settings
         with self.manager.session_factory() as session:
-            retention(session, s.backups_dir, s.retention_days, s.keep_backups)
+            devices = {d.name for d in self.get_config().devices}
+            retention(session, s.backups_dir, s.retention_days, s.keep_backups, devices)

@@ -22,6 +22,7 @@ from sword.web import (
     routes_debloat,
     routes_devices,
     routes_logs,
+    routes_profiles,
     routes_runs,
     routes_settings,
 )
@@ -93,7 +94,7 @@ def create_app(
     app.include_router(routes_devices.router)
     app.include_router(routes_runs.router)
     app.include_router(routes_apps.router)
-    for module in (routes_debloat, routes_settings, routes_backups, routes_logs, routes_config):
+    for module in (routes_debloat, routes_settings, routes_profiles, routes_backups, routes_logs, routes_config):
         app.include_router(module.router)
 
     @app.get("/healthz")

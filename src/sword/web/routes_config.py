@@ -25,6 +25,7 @@ def _page(
     st = get_state(request)
     config = st.config
     nxt = st.scheduler.next_run() if config is not None and config.schedule else None
+    nxt_check = st.scheduler.next_check() if config is not None and config.drift_schedule else None
     return render(
         request,
         "config.html",
@@ -32,6 +33,7 @@ def _page(
         errors=errors or [],
         form=form or {},
         next_run=nxt,
+        next_check=nxt_check,
         floor=PROTECTED_FLOOR,
     )
 
@@ -60,6 +62,28 @@ def save_schedule(
     except ConfigError as e:
         return _page(request, 400, e.errors, {"schedule": schedule})
     return redirect("/config", "schedule saved" if value else "schedule turned off")
+
+
+@router.post("/config/drift")
+def save_drift(
+    request: Request,
+    _: Annotated[Config, Depends(require_config)],
+    drift_schedule: Annotated[str, Form()] = "",
+    notify_updates: Annotated[str, Form()] = "",
+) -> Response:
+    value = drift_schedule.strip() or None
+    notify = bool(notify_updates)  # an unchecked checkbox sends nothing
+
+    def apply(c: Config) -> Config:
+        c.drift_schedule = value
+        c.notify_updates = notify
+        return c
+
+    try:
+        get_state(request).update_config(apply)
+    except ConfigError as e:
+        return _page(request, 400, e.errors, {"drift_schedule": drift_schedule, "notify_updates": notify})
+    return redirect("/config", "drift check saved" if value else "drift check turned off")
 
 
 @router.post("/config/ntfy")

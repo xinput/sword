@@ -1,5 +1,7 @@
 import asyncio
+import json
 import threading
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -7,7 +9,7 @@ from sqlalchemy import select
 
 from sword import runs as runs_mod
 from sword.config import Config, Device, Profile
-from sword.db import Run, init_db
+from sword.db import DeviceStatus, Run, init_db
 from sword.executor import Event, RunRequest
 from sword.runs import RunBusy, RunManager
 
@@ -56,6 +58,7 @@ class Spy:
     def send(self, title, message, priority):
         self.sent.append((title, message, priority))
         self.done.set()
+        return True
 
     def summarize(self, results):
         from sword.notify import summarize
@@ -317,3 +320,138 @@ def test_history_kept_for_last_50_runs(mk):
     assert set(m._buses) == set(ids[5:])
     assert asyncio.run(collect(m, ids[0])) == []
     assert [e.message for e in asyncio.run(collect(m, ids[-1]))] == ["start", "run ok"]
+
+
+# -- drift checks --------------------------------------------------------------
+
+
+def seed_drift(sm, device="a"):
+    with sm() as s:
+        s.add(
+            DeviceStatus(
+                device=device,
+                drift=json.dumps([{"step_id": "disable_pkg:x", "action": "disable_pkg", "target": "x"}]),
+                drift_fp="f" * 64,
+            )
+        )
+        s.commit()
+
+
+@pytest.fixture
+def noticed(monkeypatch):
+    """Counts finished drift notice passes, so a test can wait for the notice thread."""
+    calls = threading.Semaphore(0)
+    real = runs_mod.drift.send_notices
+
+    def wrapped(*a, **k):
+        try:
+            return real(*a, **k)
+        finally:
+            calls.release()
+
+    monkeypatch.setattr(runs_mod.drift, "send_notices", wrapped)
+    return calls
+
+
+def test_scheduled_check_skips_busy_device(mk):
+    make, fake, _spy, sm, _ = mk
+    m = make()
+    fake.gate("a")
+    busy = m.start(req())
+    assert fake.started["a"].wait(5)
+    fake.gate("b").set()
+    ids = m.start_all("check", "schedule")
+    assert len(ids) == 1 and row(sm, ids[0]).device == "b" and row(sm, ids[0]).kind == "check"
+    with sm() as s:
+        assert [r.id for r in s.scalars(select(Run).where(Run.device == "a"))] == [busy]
+    fake.gates["a"].set()
+
+
+def test_scheduled_apply_still_waits_for_busy_device(mk):
+    make, fake, _spy, sm, _ = mk
+    m = make()
+    fake.gate("a")
+    m.start(req())
+    assert fake.started["a"].wait(5)
+    fake.gate("b").set()
+    ids = m.start_all("apply", "schedule")
+    assert len(ids) == 2 and row(sm, ids[0]).device == "a"
+    fake.gates["a"].set()
+    m.shutdown(wait=True)
+    assert fake.order.count("a") == 2 and row(sm, ids[0]).status == "ok"
+
+
+def test_check_sends_drift_notice_once(mk, noticed):
+    make, fake, spy, sm, _ = mk
+    seed_drift(sm)
+    m = make()
+    fake.gate("a").set()
+    m.start(req(kind="check"))
+    assert noticed.acquire(timeout=5)
+    m.start(req(kind="check"))
+    assert noticed.acquire(timeout=5)
+    assert spy.sent == [("a: 1 drifted", "disable_pkg x", "default")]
+
+
+def test_shutdown_waits_for_drift_notices(mk, noticed, monkeypatch):
+    # a notice thread still using the DB after shutdown would race the engine's dispose()
+    make, fake, _spy, sm, _ = mk
+    seed_drift(sm)
+    m = make()
+    slow = runs_mod.drift.send_notices
+
+    def delayed(*a, **k):
+        time.sleep(0.3)
+        return slow(*a, **k)
+
+    monkeypatch.setattr(runs_mod.drift, "send_notices", delayed)
+    fake.gate("a").set()
+    m.start(req(kind="check"))
+    m.shutdown(wait=True)
+    assert noticed.acquire(timeout=0)
+
+
+def test_scheduled_apply_sends_drift_notice(mk, noticed):
+    make, fake, spy, sm, _ = mk
+    seed_drift(sm)
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    m.start_all("apply", "schedule")
+    assert noticed.acquire(timeout=5) and noticed.acquire(timeout=5)
+    assert ("a: 1 drifted", "disable_pkg x", "default") in spy.sent
+
+
+def test_manual_plan_sends_no_notice(mk, noticed):
+    make, fake, spy, sm, _ = mk
+    seed_drift(sm)
+    m = make()
+    fake.gate("a").set()
+    m.start(req(kind="plan"))
+    m.start_all("plan", "schedule")
+    m.shutdown(wait=True)
+    assert not noticed.acquire(timeout=0.2)
+    assert spy.sent == []
+
+
+def test_manual_apply_sends_no_drift_notice(mk, noticed):
+    make, fake, spy, sm, _ = mk
+    seed_drift(sm)
+    m = make()
+    fake.gate("a").set()
+    m.start(req(kind="apply"))
+    assert spy.summarized.wait(5)
+    m.shutdown(wait=True)
+    assert not noticed.acquire(timeout=0.2)
+    assert spy.sent == []
+
+
+def test_check_without_notifier_is_fine(mk, noticed):
+    make, fake, spy, sm, _ = mk
+    seed_drift(sm)
+    m = make(notifier=False)
+    fake.gate("a").set()
+    m.start(req(kind="check"))
+    m.shutdown(wait=True)
+    assert not noticed.acquire(timeout=0.2)
+    assert spy.sent == []

@@ -1,0 +1,199 @@
+import json
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from sword.db import DeviceStatus, init_db
+from sword.drift import classify, fingerprint, notices, record, record_unreachable, send_notices
+from sword.planner import Action, Plan, Step
+from sword.state import DeviceState
+
+OTHER_ACTIONS = [
+    "open_playstore",
+    "set_ime",
+    "set_home",
+    "disable_pkg",
+    "uninstall_pkg",
+    "enable_pkg",
+    "reinstall_pkg",
+    "put_setting",
+    "delete_setting",
+]
+
+
+@pytest.fixture
+def session(tmp_path: Path):
+    maker = init_db(tmp_path / "sword.db")
+    with maker() as s:
+        yield s
+    maker.kw["bind"].dispose()
+
+
+def _state(installed: set[str] = frozenset()) -> DeviceState:
+    return DeviceState(
+        model="m",
+        firmware="f",
+        android="a",
+        abi="arm64-v8a",
+        known=frozenset(installed),
+        installed=frozenset(installed),
+        disabled=frozenset(),
+        versions={},
+        settings={},
+        imes=[],
+        default_ime=None,
+        home=None,
+    )
+
+
+def _step(action: Action = "disable_pkg", target: str = "com.x", **kw) -> Step:
+    return Step(f"{action}:{target}", action, target, kw.pop("before", None), kw.pop("after", None), **kw)
+
+
+def _apk(app: str = "app", package: str = "com.app") -> Step:
+    return _step("install_apk", app, before="1", after="2", data={"package": package})
+
+
+class FakeNotifier:
+    def __init__(self, ok: bool = True):
+        self.ok = ok
+        self.sent: list[tuple[str, str, str]] = []
+
+    def send(self, title, message, priority) -> bool:
+        self.sent.append((title, message, priority))
+        return self.ok
+
+
+def test_classify_update_vs_missing_app():
+    step = _apk()
+    assert classify(step, _state({"com.app"})) == "update"
+    assert classify(step, _state()) == "drift"
+
+
+@pytest.mark.parametrize("action", OTHER_ACTIONS)
+def test_classify_every_other_action_is_drift(action):
+    assert classify(_step(action), _state({"com.x"})) == "drift"
+
+
+def test_fingerprint_empty_and_order_independent():
+    a, b = _step(target="a"), _step(target="b")
+    assert fingerprint([]) == ""
+    assert fingerprint([a, b]) == fingerprint([b, a])
+    assert len(fingerprint([a])) == 64
+    assert fingerprint([a]) != fingerprint([a, b])
+
+
+def test_record_upsert_and_unreachable_keeps_lists(session):
+    plan = Plan([_step(target="a", before="enabled", after="disabled"), _apk()], ["w"])
+    row = record(session, "tv", plan, _state({"com.app"}), 1)
+    assert row.reachable and row.last_run_id == 1 and row.checked_at is not None
+    assert json.loads(row.drift) == [
+        {"step_id": "disable_pkg:a", "action": "disable_pkg", "target": "a", "before": "enabled", "after": "disabled"}
+    ]
+    assert json.loads(row.updates)[0]["step_id"] == "install_apk:app"
+    assert json.loads(row.warnings) == ["w"]
+    assert row.drift_fp == fingerprint([plan.steps[0]]) and row.update_fp == fingerprint([plan.steps[1]])
+
+    record_unreachable(session, "tv", 2)
+    row = session.get(DeviceStatus, "tv")
+    assert not row.reachable and row.last_run_id == 2
+    assert json.loads(row.drift)[0]["target"] == "a"
+
+    record(session, "tv", Plan(), _state(), 3)
+    row = session.get(DeviceStatus, "tv")
+    assert row.reachable and row.drift == "[]" and row.drift_fp == ""
+    assert len(session.scalars(select(DeviceStatus)).all()) == 1
+
+
+def test_record_unreachable_without_row_creates_one(session):
+    record_unreachable(session, "tv", 1)
+    row = session.get(DeviceStatus, "tv")
+    assert not row.reachable and row.drift == "[]"
+
+
+def _drift_row(session, n: int = 1) -> DeviceStatus:
+    return record(session, "tv", Plan([_step(target=f"p{i}") for i in range(n)]), _state(), 1)
+
+
+def test_notice_drift_changed(session):
+    row = _drift_row(session, 7)
+    [n] = notices(row, False)
+    assert n.title == "tv: 7 drifted" and n.priority == "default"
+    assert n.message.splitlines() == [f"disable_pkg p{i}" for i in range(5)]
+    assert n.marks == {"notified_drift_fp": row.drift_fp}
+
+
+def test_notice_back_in_sync(session):
+    row = _drift_row(session)
+    row.notified_drift_fp = row.drift_fp
+    row = record(session, "tv", Plan(), _state(), 2)
+    [n] = notices(row, False)
+    assert n.title == "tv: back in sync" and n.priority == "low"
+    assert n.marks == {"notified_drift_fp": ""}
+
+
+def test_notice_updates_changed(session):
+    row = record(session, "tv", Plan([_apk()]), _state({"com.app"}), 1)
+    [n] = notices(row, True)
+    assert n.title == "tv: 1 update" and n.priority == "low"
+    assert n.message == "app 1 -> 2"
+    assert n.marks == {"notified_update_fp": row.update_fp}
+
+
+def test_notice_two_updates_plural(session):
+    row = record(session, "tv", Plan([_apk(), _apk("b", "com.b")]), _state({"com.app", "com.b"}), 1)
+    [n] = notices(row, True)
+    assert n.title == "tv: 2 updates"
+
+
+def test_notice_unreachable_and_reachable_again(session):
+    record_unreachable(session, "tv", 1)
+    [n] = notices(session.get(DeviceStatus, "tv"), False)
+    assert n.title == "tv: unreachable" and n.priority == "default"
+    assert n.marks == {"notified_reachable": False}
+    row = record(session, "tv", Plan(), _state(), 2)
+    row.notified_reachable = False
+    [n] = notices(row, False)
+    assert n.title == "tv: reachable again" and n.priority == "low"
+    assert n.marks == {"notified_reachable": True}
+
+
+def test_same_drift_twice_notifies_once(session):
+    notifier = FakeNotifier()
+    _drift_row(session)
+    send_notices(session, "tv", notifier, False)
+    _drift_row(session)
+    send_notices(session, "tv", notifier, False)
+    assert len(notifier.sent) == 1
+
+
+def test_updates_silent_without_notify_updates(session):
+    notifier = FakeNotifier()
+    record(session, "tv", Plan([_apk()]), _state({"com.app"}), 1)
+    send_notices(session, "tv", notifier, False)
+    assert notifier.sent == []
+    send_notices(session, "tv", notifier, True)
+    assert len(notifier.sent) == 1
+
+
+def test_unreachable_suppresses_drift_notice(session):
+    notifier = FakeNotifier()
+    _drift_row(session)
+    record_unreachable(session, "tv", 2)
+    send_notices(session, "tv", notifier, True)
+    assert [t for t, _, _ in notifier.sent] == ["tv: unreachable"]
+
+
+def test_failed_send_not_marked(session):
+    _drift_row(session)
+    send_notices(session, "tv", FakeNotifier(ok=False), False)
+    assert session.get(DeviceStatus, "tv").notified_drift_fp == ""
+    notifier = FakeNotifier()
+    send_notices(session, "tv", notifier, False)
+    assert len(notifier.sent) == 1
+    assert session.get(DeviceStatus, "tv").notified_drift_fp != ""
+
+
+def test_send_notices_without_row_is_noop(session):
+    send_notices(session, "tv", FakeNotifier(), True)

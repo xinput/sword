@@ -28,7 +28,7 @@ th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--
 th { color: var(--muted); font-weight: 600; font-size: .85rem; }
 .status { font-weight: 600; }
 .status-ok, .status-changed { color: var(--ok); }
-.status-partial, .status-running, .status-aborted, .status-planned { color: var(--warn); }
+.status-partial, .status-running, .status-aborted, .status-planned, .status-drift, .status-updates { color: var(--warn); }
 .status-failed, .status-unreachable { color: var(--bad); }
 button, .btn { font: inherit; padding: .35rem .8rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; text-decoration: none; }
 button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
@@ -60,3 +60,10 @@ textarea { width: 100%; font-family: ui-monospace, monospace; }
 .inline-row { display: flex; flex-wrap: wrap; gap: .4rem; }
 label.check { display: inline-flex; grid-auto-flow: column; align-items: center; gap: .3rem; }
 .pager { display: flex; gap: 1rem; align-items: center; }
+.marker { display: inline-block; margin-left: .4rem; padding: .05rem .45rem; border-radius: 999px; border: 1px solid currentColor; font-size: .72rem; font-weight: 600; line-height: 1.4; white-space: nowrap; vertical-align: middle; background: color-mix(in srgb, currentColor 12%, transparent); }
+.marker.inherited { color: var(--muted); font-weight: 400; background: transparent; border-color: var(--border); }
+.marker.added { color: var(--ok); }
+.marker.removed { color: var(--bad); }
+.marker.overridden { color: var(--warn); }
+li, td, dd, code { overflow-wrap: anywhere; }
+table.cards td { min-width: 0; }

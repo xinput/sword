@@ -106,11 +106,27 @@ class Launcher(_Model):
     replaces: str | None = None
 
 
+class ListDelta(_Model):
+    add: list[str] = []
+    remove: list[str] = []
+
+
+class SettingKey(_Model):
+    ns: Literal["global", "secure", "system"]
+    key: str
+
+
+class SettingsDelta(_Model):
+    set: list[Setting] = []
+    remove: list[SettingKey] = []
+
+
 class Profile(_Model):
-    disable: list[str] = []
-    uninstall: list[str] = []
-    settings: list[Setting] = []
-    apps: list[str] = []
+    extends: str | None = None
+    disable: list[str] | ListDelta = []
+    uninstall: list[str] | ListDelta = []
+    settings: list[Setting] | SettingsDelta = []
+    apps: list[str] | ListDelta = []
     keyboard: str | None = None
     launcher: Launcher | None = None
 
@@ -129,6 +145,8 @@ class Ntfy(_Model):
 
 class Config(_Model):
     schedule: str | None = None
+    drift_schedule: str | None = None
+    notify_updates: bool = False
     ntfy: Ntfy | None = None
     protected: list[str] = []
     apps: dict[str, App] = {}
@@ -142,7 +160,238 @@ class Config(_Model):
         raise KeyError(name)
 
     def profile_for(self, device: Device) -> Profile:
-        return self.profiles[device.profile]
+        return resolve_profile(self, device.profile)
+
+
+LIST_FIELDS = ("apps", "disable", "uninstall")
+
+
+def is_child(p: Profile) -> bool:
+    return p.extends is not None
+
+
+def _list_delta(p: Profile, field: str) -> ListDelta:
+    # A child field that was never given parses as the plain-list default; it means an empty delta.
+    v = getattr(p, field)
+    return v if isinstance(v, ListDelta) else ListDelta()
+
+
+def _settings_delta(p: Profile) -> SettingsDelta:
+    return p.settings if isinstance(p.settings, SettingsDelta) else SettingsDelta()
+
+
+def _parent_of(cfg: Config, p: Profile) -> Profile:
+    parent = cfg.profiles.get(p.extends) if p.extends is not None else None
+    if parent is None or is_child(parent):
+        raise ValueError(f"profile extends {p.extends!r}, which is not a base profile")
+    return parent
+
+
+def resolve_profile(cfg: Config, name: str) -> Profile:
+    p = cfg.profiles[name]
+    if not is_child(p):
+        return p
+    parent = _parent_of(cfg, p)
+    lists: dict[str, list[str]] = {}
+    for field in LIST_FIELDS:
+        d = _list_delta(p, field)
+        lists[field] = [x for x in getattr(parent, field) if x not in d.remove] + d.add
+    sd = _settings_delta(p)
+    dropped = {(k.ns, k.key) for k in sd.remove}
+    overrides = {(s.ns, s.key): s for s in sd.set}
+    settings = [overrides.get((s.ns, s.key), s) for s in parent.settings if (s.ns, s.key) not in dropped]
+    have = {(s.ns, s.key) for s in parent.settings}
+    settings += [s for s in sd.set if (s.ns, s.key) not in have]
+    return Profile(
+        **lists,
+        settings=settings,
+        keyboard=p.keyboard if "keyboard" in p.model_fields_set else parent.keyboard,
+        launcher=p.launcher if "launcher" in p.model_fields_set else parent.launcher,
+    )
+
+
+def profile_rows(cfg: Config, name: str) -> dict[str, list[dict]]:
+    """Resolved rows per section with a provenance marker (None for a base profile).
+
+    Markers: inherited | added | removed | overridden. Removed rows are parent items the child drops.
+    List rows are {"item", "marker"}; settings rows add ns/key/value and, if overridden, parent_value;
+    keyboard/launcher hold at most one {"item", "marker"} row.
+    """
+    p = cfg.profiles[name]
+    if not is_child(p):
+        out: dict[str, list[dict]] = {f: [{"item": x, "marker": None} for x in getattr(p, f)] for f in LIST_FIELDS}
+        out["settings"] = [{"item": s, "ns": s.ns, "key": s.key, "value": s.value, "marker": None} for s in p.settings]
+        for f in ("keyboard", "launcher"):
+            v = getattr(p, f)
+            out[f] = [] if v is None else [{"item": v, "marker": None}]
+        return out
+    parent = _parent_of(cfg, p)
+    out = {}
+    for f in LIST_FIELDS:
+        d = _list_delta(p, f)
+        rows = [{"item": x, "marker": "removed" if x in d.remove else "inherited"} for x in getattr(parent, f)]
+        out[f] = rows + [{"item": x, "marker": "added"} for x in d.add]
+    sd = _settings_delta(p)
+    dropped = {(k.ns, k.key) for k in sd.remove}
+    overrides = {(s.ns, s.key): s for s in sd.set}
+    rows = []
+    for s in parent.settings:
+        k = (s.ns, s.key)
+        row = {"item": s, "ns": s.ns, "key": s.key, "value": s.value, "marker": "inherited"}
+        if k in dropped:
+            row["marker"] = "removed"
+        elif k in overrides:
+            row.update(item=overrides[k], value=overrides[k].value, parent_value=s.value, marker="overridden")
+        rows.append(row)
+    have = {(s.ns, s.key) for s in parent.settings}
+    rows += [
+        {"item": s, "ns": s.ns, "key": s.key, "value": s.value, "marker": "added"}
+        for s in sd.set
+        if (s.ns, s.key) not in have
+    ]
+    out["settings"] = rows
+    for f in ("keyboard", "launcher"):
+        own, inherited = getattr(p, f), getattr(parent, f)
+        if f not in p.model_fields_set or own == inherited:
+            out[f] = [] if inherited is None else [{"item": inherited, "marker": "inherited"}]
+        elif own is None:  # explicitly cleared: the parent's value is dropped
+            out[f] = [{"item": inherited, "marker": "removed"}]
+        else:
+            out[f] = [{"item": own, "marker": "added" if inherited is None else "overridden"}]
+    return out
+
+
+def children_of(cfg: Config, name: str) -> list[str]:
+    return [n for n, p in cfg.profiles.items() if p.extends == name]
+
+
+def _sync_children_list(cfg: Config, base: str, field: str, item: str) -> None:
+    """After a base edit of `item`, drop child deltas that now repeat the base (an add of a base item,
+    a remove of an item the base no longer has). A child field that was never given stays unset."""
+    on = item in getattr(cfg.profiles[base], field)
+    for name in children_of(cfg, base):
+        child = cfg.profiles[name]
+        d = _list_delta(child, field)
+        if (on and item in d.add) or (not on and item in d.remove):
+            add = [x for x in d.add if not (on and x == item)]
+            remove = [x for x in d.remove if not (not on and x == item)]
+            setattr(child, field, ListDelta(add=add, remove=remove))
+
+
+def _sync_children_setting(cfg: Config, base: str, ns: str, key: str) -> None:
+    """After a base edit of ns/key, drop a child remove the base no longer has and a child set equal to the base."""
+    current = next((s for s in cfg.profiles[base].settings if (s.ns, s.key) == (ns, key)), None)
+    for name in children_of(cfg, base):
+        child = cfg.profiles[name]
+        sd = _settings_delta(child)
+        stale_remove = current is None and any((k.ns, k.key) == (ns, key) for k in sd.remove)
+        same_set = current is not None and any(x == current for x in sd.set)
+        if stale_remove or same_set:
+            child.settings = SettingsDelta(
+                set=[x for x in sd.set if not (same_set and x == current)],
+                remove=[k for k in sd.remove if not (stale_remove and (k.ns, k.key) == (ns, key))],
+            )
+
+
+def set_member(cfg: Config, profile: str, field: Literal["apps", "disable", "uninstall"], item: str, on: bool) -> None:
+    p = cfg.profiles[profile]
+    if not is_child(p):
+        items = list(getattr(p, field))
+        if on and item not in items:
+            items.append(item)
+        elif not on:
+            items = [x for x in items if x != item]
+        setattr(p, field, items)
+        _sync_children_list(cfg, profile, field, item)
+        return
+    d = _list_delta(p, field)
+    in_parent = item in getattr(_parent_of(cfg, p), field)
+    add = [x for x in d.add if x != item]
+    remove = [x for x in d.remove if x != item]
+    if on and not in_parent:
+        add.append(item)
+    elif not on and in_parent:
+        remove.append(item)
+    setattr(p, field, ListDelta(add=add, remove=remove))
+
+
+def put_setting(cfg: Config, profile: str, s: Setting) -> None:
+    p = cfg.profiles[profile]
+    if not is_child(p):
+        items = list(p.settings)
+        for i, cur in enumerate(items):
+            if (cur.ns, cur.key) == (s.ns, s.key):
+                items[i] = s
+                break
+        else:
+            items.append(s)
+        p.settings = items
+        _sync_children_setting(cfg, profile, s.ns, s.key)
+        return
+    sd = _settings_delta(p)
+    remove = [k for k in sd.remove if (k.ns, k.key) != (s.ns, s.key)]
+    if any(x == s for x in _parent_of(cfg, p).settings):
+        p.settings = SettingsDelta(set=[x for x in sd.set if (x.ns, x.key) != (s.ns, s.key)], remove=remove)
+        return
+    items = list(sd.set)
+    for i, cur in enumerate(items):
+        if (cur.ns, cur.key) == (s.ns, s.key):
+            items[i] = s
+            break
+    else:
+        items.append(s)
+    p.settings = SettingsDelta(set=items, remove=remove)
+
+
+def drop_setting(cfg: Config, profile: str, ns: str, key: str) -> None:
+    p = cfg.profiles[profile]
+    if not is_child(p):
+        p.settings = [x for x in p.settings if (x.ns, x.key) != (ns, key)]
+        _sync_children_setting(cfg, profile, ns, key)
+        return
+    sd = _settings_delta(p)
+    remove = [k for k in sd.remove if (k.ns, k.key) != (ns, key)]
+    if any((x.ns, x.key) == (ns, key) for x in _parent_of(cfg, p).settings):
+        remove.append(SettingKey(ns=ns, key=key))
+    p.settings = SettingsDelta(set=[x for x in sd.set if (x.ns, x.key) != (ns, key)], remove=remove)
+
+
+def rename_setting(cfg: Config, profile: str, ns: str, key: str, new: Setting) -> None:
+    """Replace setting ns/key with `new` under another ns/key. A base profile keeps the row's position, as in v1."""
+    p = cfg.profiles[profile]
+    if not is_child(p):
+        p.settings = [new if (x.ns, x.key) == (ns, key) else x for x in p.settings]
+        _sync_children_setting(cfg, profile, ns, key)
+        _sync_children_setting(cfg, profile, new.ns, new.key)
+        return
+    drop_setting(cfg, profile, ns, key)
+    put_setting(cfg, profile, new)
+
+
+def revert_setting(cfg: Config, profile: str, ns: str, key: str) -> None:
+    p = cfg.profiles[profile]
+    if not is_child(p):
+        raise ValueError(f"profile {profile!r} is a base profile and has nothing to revert to")
+    sd = _settings_delta(p)
+    p.settings = SettingsDelta(
+        set=[x for x in sd.set if (x.ns, x.key) != (ns, key)],
+        remove=[k for k in sd.remove if (k.ns, k.key) != (ns, key)],
+    )
+
+
+def copy_profile(cfg: Config, source: str, new: str, mode: Literal["independent", "extends"]) -> None:
+    if source not in cfg.profiles:
+        raise ValueError(f"unknown profile {source!r}")
+    if new in cfg.profiles:
+        raise ValueError(f"profile {new!r} already exists")
+    if not IDENT_RE.fullmatch(new):
+        raise ValueError(f"profile name {new!r} must match [A-Za-z0-9][A-Za-z0-9_-]{{0,63}}")
+    if mode == "independent":
+        cfg.profiles[new] = resolve_profile(cfg, source).model_copy(deep=True)
+    elif is_child(cfg.profiles[source]):
+        raise ValueError(f"profile {source!r} is itself a child and cannot be extended")
+    else:
+        cfg.profiles[new] = Profile(extends=source)
 
 
 def is_protected(pkg: str, config: Config, extra: AbstractSet[str] = frozenset()) -> bool:
@@ -150,13 +399,58 @@ def is_protected(pkg: str, config: Config, extra: AbstractSet[str] = frozenset()
     return any(fnmatchcase(pkg, p) for p in patterns)
 
 
+def _validate_structure(cfg: Config, pname: str, p: Profile) -> list[str] | None:
+    """Structural rules of base/child forms; None if the profile is sound and can be resolved."""
+    errors: list[str] = []
+    pre = f"profile {pname!r}"
+    if not is_child(p):
+        for field in (*LIST_FIELDS, "settings"):
+            if not isinstance(getattr(p, field), list):
+                errors.append(f"{pre}: {field} must be a plain list in a base profile (no extends)")
+        return errors or None
+    parent = cfg.profiles.get(p.extends)
+    if parent is None:
+        return [f"{pre}: unknown parent profile {p.extends!r}"]
+    if is_child(parent):
+        return [f"{pre}: parent profile {p.extends!r} is itself a child; extends must name a base profile"]
+    if any(not isinstance(getattr(parent, f), list) for f in (*LIST_FIELDS, "settings")):
+        return []  # the parent reports its own error; resolving against it is not possible
+    where = f"profile {p.extends!r}"
+    for field in LIST_FIELDS:
+        if field in p.model_fields_set and not isinstance(getattr(p, field), ListDelta):
+            errors.append(f"{pre}: {field} must use the add/remove form in a child profile")
+            continue
+        d = _list_delta(p, field)
+        have = getattr(parent, field)
+        for x in d.remove:
+            if x not in have:
+                errors.append(f"{pre}: {field} remove {x!r} is not in {where}")
+        for x in d.add:
+            if x in have:
+                errors.append(f"{pre}: {field} add {x!r} is already in {where}")
+            if x in d.remove:
+                errors.append(f"{pre}: {field} item {x!r} is in both add and remove")
+    if "settings" in p.model_fields_set and not isinstance(p.settings, SettingsDelta):
+        errors.append(f"{pre}: settings must use the set/remove form in a child profile")
+    else:
+        sd = _settings_delta(p)
+        have = {(s.ns, s.key) for s in parent.settings}
+        for k in sd.remove:
+            if (k.ns, k.key) not in have:
+                errors.append(f"{pre}: settings remove {k.ns}/{k.key} is not in {where}")
+            if any((s.ns, s.key) == (k.ns, k.key) for s in sd.set):
+                errors.append(f"{pre}: setting {k.ns}/{k.key} is in both set and remove")
+    return errors or None
+
+
 def _validate(cfg: Config) -> list[str]:
     errors: list[str] = []
-    if cfg.schedule:
-        try:
-            CronTrigger.from_crontab(cfg.schedule)
-        except ValueError as e:
-            errors.append(f"schedule {cfg.schedule!r} is not a valid cron expression: {e}")
+    for label, expr in (("schedule", cfg.schedule), ("drift_schedule", cfg.drift_schedule)):
+        if expr:
+            try:
+                CronTrigger.from_crontab(expr)
+            except ValueError as e:
+                errors.append(f"{label} {expr!r} is not a valid cron expression: {e}")
     for pattern in cfg.protected:
         if not PROTECTED_RE.fullmatch(pattern):
             errors.append(f"protected: {pattern!r} is not a package name (optionally ending in .*)")
@@ -178,7 +472,11 @@ def _validate(cfg: Config) -> list[str]:
         seen.add(d.name)
         if d.profile not in cfg.profiles:
             errors.append(f"device {d.name!r}: unknown profile {d.profile!r}")
-    for pname, p in cfg.profiles.items():
+    for pname, raw in cfg.profiles.items():
+        if (structural := _validate_structure(cfg, pname, raw)) is not None:
+            errors.extend(structural)
+            continue
+        p = resolve_profile(cfg, pname)
         for s in p.settings:
             if not KEY_RE.fullmatch(s.key):
                 errors.append(f"profile {pname!r}: setting key {s.key!r} may contain only letters, digits and _ . : -")
@@ -245,7 +543,25 @@ def load(path: Path) -> Config:
 
 
 def to_data(config: Config) -> dict[str, Any]:
-    return config.model_dump(mode="json", exclude_none=True)
+    data = config.model_dump(mode="json", exclude_none=True)
+    if not config.notify_updates:
+        data.pop("notify_updates", None)
+    for name, p in config.profiles.items():
+        if not is_child(p):
+            continue
+        out = data["profiles"][name]
+        # Children distinguish unset (inherit) from explicit null (none); defaults of the other fields are not written.
+        for field in (*LIST_FIELDS, "settings"):
+            # an all-empty delta means the same as no delta, so it is not written
+            v = out.get(field)
+            if field not in p.model_fields_set or (isinstance(v, dict) and not any(v.values())):
+                out.pop(field, None)
+        for field in ("keyboard", "launcher"):
+            if field in p.model_fields_set and getattr(p, field) is None:
+                out[field] = None
+            elif field not in p.model_fields_set:
+                out.pop(field, None)
+    return data
 
 
 def save(path: Path, config: Config) -> None:

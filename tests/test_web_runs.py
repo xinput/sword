@@ -93,3 +93,55 @@ def test_sse_finished_run_without_history_ends_immediately(make_client) -> None:
         body = "".join(r.iter_text())
     assert "event: end" in body and "data: ok" in body
     assert client.get("/runs/9999/events").status_code == 404
+
+
+def seed_checks(client):
+    with state(client).sessions() as s:
+        empty = Run(trigger="schedule", kind="check", device="Lounge", status="ok")
+        full = Run(trigger="schedule", kind="check", device="Lounge", status="changed")
+        s.add_all([empty, full])
+        s.flush()
+        s.add(StepRow(run_id=full.id, seq=1, action="disable", target="com.x.y", status="planned"))
+        s.commit()
+        return empty.id, full.id
+
+
+def test_runs_hides_empty_checks_by_default(make_client) -> None:
+    client = make_client()
+    empty, full = seed_checks(client)
+    r = client.get("/runs")
+    assert f'href="/runs/{full}"' in r.text and f'href="/runs/{empty}"' not in r.text
+
+
+def test_runs_show_checks_toggle(make_client) -> None:
+    client = make_client()
+    empty, full = seed_checks(client)
+    r = client.get("/runs?show_checks=1")
+    assert f'href="/runs/{full}"' in r.text and f'href="/runs/{empty}"' in r.text
+    assert "Show empty checks" in r.text
+
+
+def test_runs_kind_filter(make_client) -> None:
+    client = make_client()
+    a, b = seed(client)
+    r = client.get("/runs?kind=apply")
+    assert f'href="/runs/{b}"' in r.text and f'href="/runs/{a}"' not in r.text
+
+
+def test_failed_empty_check_stays_visible(make_client) -> None:
+    client = make_client()
+    empty, _ = seed_checks(client)
+    with state(client).sessions() as s:
+        failed = Run(trigger="schedule", kind="check", device="Lounge", status="unreachable")
+        s.add(failed)
+        s.commit()
+        failed = failed.id
+    r = client.get("/runs")
+    assert f'href="/runs/{failed}"' in r.text and f'href="/runs/{empty}"' not in r.text
+
+
+def test_kind_check_filter_shows_empty_checks(make_client) -> None:
+    client = make_client()
+    empty, full = seed_checks(client)
+    r = client.get("/runs?kind=check")
+    assert f'href="/runs/{empty}"' in r.text and f'href="/runs/{full}"' in r.text

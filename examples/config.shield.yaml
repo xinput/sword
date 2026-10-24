@@ -1,4 +1,6 @@
 schedule: "0 4 * * 0"
+# drift_schedule: "0 */6 * * *" # check only; enable after the v1 cutover
+notify_updates: false # ntfy message for new app versions
 ntfy:
   url: https://ntfy.example.com/shield
   token_env: NTFY_TOKEN

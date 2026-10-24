@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select, text
 
-from sword.db import BackupRow, LogRow, Run, Snapshot, StepRow, abort_running, init_db, retention
+from sword.db import BackupRow, DeviceStatus, LogRow, Run, Snapshot, StepRow, abort_running, init_db, retention
 
 
 @pytest.fixture
@@ -137,3 +137,13 @@ def test_retention_keeps_oldest_backup_and_its_row(sm, tmp_path: Path):
         rows = {r.path: r for r in s.scalars(select(BackupRow))}
         assert sorted(rows) == [str(bdir / "tv" / names[0]), str(bdir / "tv" / names[2])]
         assert s.scalars(select(Run)).all() == []  # the old run is gone, its baseline backup row is not
+
+
+def test_retention_deletes_status_of_unknown_devices(sm, tmp_path: Path):
+    with sm() as s:
+        s.add_all([DeviceStatus(device="tv", checked_at=_now()), DeviceStatus(device="gone", checked_at=_now())])
+        s.commit()
+        retention(s, tmp_path / "backups", days=180, keep_backups=50, devices={"tv"})
+        assert [d.device for d in s.scalars(select(DeviceStatus))] == ["tv"]
+        retention(s, tmp_path / "backups", days=180, keep_backups=50)  # no set: keep everything
+        assert len(s.scalars(select(DeviceStatus)).all()) == 1

@@ -10,8 +10,8 @@ from sword.config import Config
 
 log = logging.getLogger(__name__)
 
-Priority = Literal["low", "high"]
-_PRIORITY = {"low": "2", "high": "5"}
+Priority = Literal["low", "default", "high"]
+_PRIORITY = {"low": "2", "default": "3", "high": "5"}
 _BAD = ("failed", "partial", "unreachable")
 
 

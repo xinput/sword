@@ -13,6 +13,16 @@
   <button class="primary">Save schedule</button>
 </form>
 
+<h2>Drift check</h2>
+<form class="stack" method="post" action="/config/drift">
+  <label>Cron expression (empty = off)
+    <input name="drift_schedule" value="{{ form.drift_schedule if form.drift_schedule is defined else (config.drift_schedule or '') }}" placeholder="0 */6 * * *">
+  </label>
+  <label><input type="checkbox" name="notify_updates" value="1"{% if (form.notify_updates if form.notify_updates is defined else config.notify_updates) %} checked{% endif %}> Notify about available updates</label>
+  <p>Next check: <strong>{{ next_check.strftime("%Y-%m-%d %H:%M %Z") if next_check else "off" }}</strong></p>
+  <button class="primary">Save drift check</button>
+</form>
+
 <h2>Notifications (ntfy)</h2>
 <form class="stack" method="post" action="/config/ntfy">
   <label>Topic URL (empty = off)

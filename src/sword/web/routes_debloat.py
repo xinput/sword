@@ -12,7 +12,16 @@ from fastapi.responses import Response
 from sqlalchemy import select
 
 from sword.adb import serial
-from sword.config import PACKAGE_RE, Config, ConfigError, Device, is_protected
+from sword.config import (
+    PACKAGE_RE,
+    Config,
+    ConfigError,
+    Device,
+    is_protected,
+    profile_rows,
+    resolve_profile,
+    set_member,
+)
 from sword.db import Snapshot
 from sword.state import DeviceState, read_state
 from sword.web.deps import AppState, get_state, redirect, render, require_config
@@ -123,7 +132,7 @@ def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None
 
 def _profile_roles(config: Config, profile: str) -> dict[str, str]:
     """Packages of the profile's configured keyboard and launcher apps -> lock reason."""
-    prof = config.profiles[profile]
+    prof = resolve_profile(config, profile)
     roles: dict[str, str] = {}
     for role, app_id in (("keyboard", prof.keyboard), ("launcher", prof.launcher.app if prof.launcher else None)):
         if app_id is not None and app_id in config.apps:
@@ -132,12 +141,19 @@ def _profile_roles(config: Config, profile: str) -> dict[str, str]:
 
 
 def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
-    prof = config.profiles[profile]
+    prof = resolve_profile(config, profile)
     current = {**{p: "disable" for p in prof.disable}, **{p: "uninstall" for p in prof.uninstall}}
+    # child provenance per package: (list, marker); removed parent packages are listed too
+    marks: dict[str, list[tuple[str, str]]] = {}
+    for field, section in profile_rows(config, profile).items():
+        if field in ("disable", "uninstall"):
+            for r in section:
+                if r["marker"] is not None:
+                    marks.setdefault(r["item"], []).append((field, r["marker"]))
     extras = (_pkg(src.ime) | _pkg(src.home)) if src else set()
     roles = _profile_roles(config, profile)
     rows = []
-    for pkg in sorted((src.known if src else frozenset()) | set(current)):
+    for pkg in sorted((src.known if src else frozenset()) | set(current) | set(marks)):
         if src is None or pkg not in src.known:
             status = "not on device"
         elif pkg not in src.installed:
@@ -151,7 +167,15 @@ def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
             reason = roles[pkg]
         elif is_protected(pkg, config, extras):
             reason = "current keyboard or launcher" if pkg in extras else "protected package"
-        rows.append({"pkg": pkg, "status": status, "choice": current.get(pkg, "keep"), "protected": reason})
+        rows.append(
+            {
+                "pkg": pkg,
+                "status": status,
+                "choice": current.get(pkg, "keep"),
+                "protected": reason,
+                "marks": marks.get(pkg, []),
+            }
+        )
     return rows
 
 
@@ -162,6 +186,7 @@ def debloat(request: Request, profile: str = "", device: str = "") -> Response:
     if config is None:
         return render(request, "debloat.html", profile="", device=None, devices=[], profiles=[], rows=[], note=None)
     profile, dev = _pick(config, profile, device)
+    parent = config.profiles[profile].extends
     note = None
     src: Source | None = None
     if dev is not None:
@@ -186,6 +211,7 @@ def debloat(request: Request, profile: str = "", device: str = "") -> Response:
         request,
         "debloat.html",
         profile=profile,
+        parent=parent,
         device=dev,
         devices=[d for d in config.devices if d.profile == profile],
         profiles=list(config.profiles),
@@ -226,12 +252,10 @@ def _save(request: Request, config: Config, profile: str, items: list[tuple[str,
         raise HTTPException(400, "protected packages cannot be disabled or uninstalled: " + ", ".join(bad))
 
     def apply(c: Config) -> Config:
-        prof = c.profiles[profile]
-        for field, wanted in (("disable", "disable"), ("uninstall", "uninstall")):
-            old = getattr(prof, field)
-            kept = [p for p in old if p not in picks or picks[p] == wanted]
-            added = [p for p, ch in picks.items() if ch == wanted and p not in old]
-            setattr(prof, field, kept + added)
+        # set_member keeps base lists in v1 order (append new, drop deselected) and writes deltas for a child
+        for pkg, what in picks.items():
+            set_member(c, profile, "disable", pkg, what == "disable")
+            set_member(c, profile, "uninstall", pkg, what == "uninstall")
         return c
 
     try:

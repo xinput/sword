@@ -70,6 +70,74 @@ S.W.O.R.D. reads the old backup format. The oldest file per device becomes the b
 (the values before the first change) and is never removed by retention. Do this before the first run, so the
 baseline is the stock state and not the first S.W.O.R.D. backup.
 
+## Child profiles
+
+A profile can extend another profile, so a device can differ from a shared profile without a full copy. A profile
+without `extends` is a base profile and uses plain lists. A profile with `extends` is a child profile.
+
+```yaml
+profiles:
+  workshop:
+    extends: shield
+    apps:      {add: [kodi], remove: [plezy]}
+    disable:   {add: [com.example.app], remove: [com.google.android.katniss]}
+    uninstall: {add: [], remove: []}
+    settings:
+      set:    [{ns: global, key: window_animation_scale, value: "1"}]
+      remove: [{ns: global, key: default_dns_server}]
+    keyboard: null
+    launcher: null
+```
+
+Rules:
+
+- `extends` must name a base profile. A child cannot extend another child.
+- A child uses only the delta forms. `apps`, `disable` and `uninstall` take `{add: [...], remove: [...]}`.
+  `settings` takes `{set: [...], remove: [{ns, key}]}`. Every key is optional.
+- A base profile with a delta form, or a child with a plain list, is an error.
+- A `remove` entry must exist in the parent. An `add` entry must not exist in the parent. An item cannot be in both.
+- `settings.set` replaces a parent setting with the same `ns` and `key`, or adds a new one.
+- Order: parent items, minus `remove`, then `add`.
+- `keyboard` and `launcher` have three states. Omit the key to inherit the parent's value. Set `null` for none.
+  Set a value to override.
+- All normal checks run on the resolved profile. Errors name the child.
+
+In the UI, open a profile to see the resolved result. A child marks each row as inherited, added, removed or
+overridden. Edits on a child write deltas. Use "Copy" on the profile page to copy a profile. "Independent" writes a
+full copy. "Extends" writes an empty child of a base profile. You cannot delete a base profile while a child extends
+it.
+
+## Drift checks
+
+A check reads the device and runs the planner, but changes nothing and writes no backup. Anything the plan would
+change is drift. A newer app version for an installed app is an update, not drift.
+
+```yaml
+schedule: "0 4 * * 0"            # apply
+drift_schedule: "0 */6 * * *"    # check only; empty or missing = no checks
+notify_updates: false            # default false
+```
+
+- `drift_schedule` is a cron expression. Without it, no scheduled checks run. "Check now" on the device page checks
+  one device at any time.
+- A check skips a device that another run is using.
+- Each device shows one badge: in sync, N drifted, N updates, unreachable or not checked. Drift wins over updates.
+  The badge links to the run that wrote the status.
+- The runs page hides empty check runs. Use the toggle to show them.
+
+ntfy messages (needs `ntfy` in the config) are sent from checks and from the re-plan after a scheduled apply. Manual
+plans send nothing. Each message goes out once per change:
+
+| Event | Message | Priority |
+| --- | --- | --- |
+| New or changed drift | `<device>: N drifted` with up to 5 steps | default |
+| Drift gone after a drift message | `<device>: back in sync` | low |
+| New or changed updates, with `notify_updates: true` | `<device>: N updates` | low |
+| Device becomes unreachable | `<device>: unreachable` | default |
+| Device is reachable again | `<device>: reachable again` | low |
+
+A failed send is retried on the next check.
+
 ## ADB key and device setup
 
 Mount an ADB private key at `/data/adbkey` (or point `ADB_KEY_FILE` at another path). Accept the key once on each
