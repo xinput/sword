@@ -255,3 +255,10 @@ def test_rejects_unsafe_setting_key(key):
 def test_accepts_setting_key():
     p = parse(doc(profile_settings=[{"ns": "global", "key": "window_animation_scale.x:1-a", "value": "1"}]))
     assert p.profiles["p"].settings[0].key == "window_animation_scale.x:1-a"
+
+
+def test_load_non_utf8_file_is_config_error(tmp_path):
+    p = tmp_path / "config.yaml"
+    p.write_bytes(b"schedule: \xff\xfe\n")
+    with pytest.raises(ConfigError, match="cannot read"):
+        load(p)

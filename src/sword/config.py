@@ -238,8 +238,8 @@ def parse(text: str) -> Config:
 
 def load(path: Path) -> Config:
     try:
-        text = Path(path).read_text()
-    except OSError as e:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
         raise ConfigError([f"cannot read {path}: {e}"]) from e
     return parse(text)
 
@@ -254,7 +254,7 @@ def save(path: Path, config: Config) -> None:
     text = yaml.safe_dump(to_data(config), sort_keys=False, allow_unicode=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
