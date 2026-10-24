@@ -1,0 +1,96 @@
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select, text
+
+from sword.db import BackupRow, LogRow, Run, Snapshot, StepRow, abort_running, init_db, retention
+
+
+@pytest.fixture
+def sm(tmp_path: Path):
+    maker = init_db(tmp_path / "sword.db")
+    yield maker
+    maker.kw["bind"].dispose()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def test_create_and_query(sm, tmp_path: Path):
+    with sm() as s:
+        run = Run(trigger="manual", kind="apply", device="tv", status="running")
+        run.steps.append(StepRow(seq=0, step_id="s1", action="set_ime", target="x/.Ime", status="planned"))
+        s.add(run)
+        s.add(Snapshot(device="tv", model="m", packages={"a": True}, app_versions={"a": "1"}, settings={"k": "v"}))
+        s.add(LogRow(level="INFO", message="hi", run_id=None))
+        s.commit()
+        got = s.scalars(select(Run)).one()
+        assert got.id is not None and got.started_at is not None
+        assert got.steps[0].step_id == "s1"
+        assert s.scalars(select(Snapshot)).one().packages == {"a": True}
+        assert s.execute(text("PRAGMA foreign_keys")).scalar() == 1
+        assert s.execute(text("PRAGMA journal_mode")).scalar() == "wal"
+
+
+def test_abort_running(sm, tmp_path: Path):
+    with sm() as s:
+        s.add_all(
+            [
+                Run(trigger="manual", kind="apply", device="a", status="running"),
+                Run(trigger="manual", kind="apply", device="b", status="ok"),
+            ]
+        )
+        s.commit()
+        assert abort_running(s) == 1
+        a, b = s.scalars(select(Run).order_by(Run.id)).all()
+        assert a.status == "aborted" and a.finished_at is not None
+        assert b.status == "ok"
+
+
+def test_retention_rows(sm, tmp_path: Path):
+    old = _now() - timedelta(days=200)
+    with sm() as s:
+        r_old = Run(trigger="schedule", kind="apply", device="tv", status="ok", started_at=old)
+        r_old.steps.append(StepRow(seq=0, step_id="s", action="a", target="t", status="ok"))
+        r_new = Run(trigger="schedule", kind="apply", device="tv", status="ok")
+        s.add_all([r_old, r_new])
+        s.add_all([LogRow(ts=old, level="INFO", message="old"), LogRow(level="INFO", message="new")])
+        s.add_all([Snapshot(device="tv", taken_at=old), Snapshot(device="tv")])
+        s.commit()
+        retention(s, tmp_path / "backups", days=180, keep_backups=50)
+        assert [r.id for r in s.scalars(select(Run))] == [r_new.id]
+        assert s.scalars(select(StepRow)).all() == []
+        assert [x.message for x in s.scalars(select(LogRow))] == ["new"]
+        assert len(s.scalars(select(Snapshot)).all()) == 1
+
+
+def test_retention_backups(sm, tmp_path: Path):
+    bdir = tmp_path / "backups"
+    names = [f"20260101-00000{i}.txt" for i in range(5)]
+    for dev in ("tv", "other"):
+        (bdir / dev).mkdir(parents=True)
+        for n in names:
+            (bdir / dev / n).write_text("x")
+    (bdir / "tv" / "notes.md").write_text("keep")
+    with sm() as s:
+        for n in names:
+            s.add(BackupRow(device="tv", path=str(bdir / "tv" / n)))
+        s.commit()
+        retention(s, bdir, days=180, keep_backups=2)
+        assert sorted(p.name for p in (bdir / "tv").iterdir()) == [
+            "20260101-000003.txt",
+            "20260101-000004.txt",
+            "notes.md",
+        ]
+        assert len(list((bdir / "other").iterdir())) == 2
+        assert sorted(r.path for r in s.scalars(select(BackupRow))) == [
+            str(bdir / "tv" / "20260101-000003.txt"),
+            str(bdir / "tv" / "20260101-000004.txt"),
+        ]
+
+
+def test_retention_missing_backups_dir(sm, tmp_path: Path):
+    with sm() as s:
+        retention(s, tmp_path / "nope", days=1, keep_backups=1)

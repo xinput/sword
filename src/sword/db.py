@@ -1,0 +1,137 @@
+"""History database (SQLite): runs, steps, snapshots, backups, logs, plus retention."""
+
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, create_engine, delete, event, update
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
+
+Trigger = Literal["schedule", "manual"]
+Kind = Literal["apply", "plan", "backup", "restore"]
+RunStatus = Literal["running", "ok", "changed", "partial", "failed", "unreachable", "aborted"]
+StepStatus = Literal["ok", "skipped", "failed", "planned"]
+
+_BACKUP_NAME = re.compile(r"^\d{8}-\d{6}\.txt$")
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Run(Base):
+    __tablename__ = "runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    trigger: Mapped[str] = mapped_column(String(16))
+    kind: Mapped[str] = mapped_column(String(16))
+    device: Mapped[str] = mapped_column(String(128), index=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    summary: Mapped[str] = mapped_column(Text, default="")
+
+    steps: Mapped[list["StepRow"]] = relationship(
+        back_populates="run", cascade="all, delete-orphan", order_by="StepRow.seq", passive_deletes=True
+    )
+
+
+class StepRow(Base):
+    __tablename__ = "steps"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    step_id: Mapped[str] = mapped_column(String(256), default="")
+    action: Mapped[str] = mapped_column(String(32))
+    target: Mapped[str] = mapped_column(String(512), default="")
+    before: Mapped[str | None] = mapped_column(Text, default=None)
+    after: Mapped[str | None] = mapped_column(Text, default=None)
+    status: Mapped[str] = mapped_column(String(16))
+    output: Mapped[str] = mapped_column(Text, default="")
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+
+    run: Mapped[Run] = relationship(back_populates="steps")
+
+
+class Snapshot(Base):
+    __tablename__ = "snapshots"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device: Mapped[str] = mapped_column(String(128), index=True)
+    taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+    model: Mapped[str] = mapped_column(String(128), default="")
+    firmware: Mapped[str] = mapped_column(String(128), default="")
+    android: Mapped[str] = mapped_column(String(32), default="")
+    abi: Mapped[str] = mapped_column(String(64), default="")
+    packages: Mapped[Any] = mapped_column(JSON, default=dict)
+    app_versions: Mapped[Any] = mapped_column(JSON, default=dict)
+    settings: Mapped[Any] = mapped_column(JSON, default=dict)
+    ime: Mapped[str | None] = mapped_column(String(256), default=None)
+    home: Mapped[str | None] = mapped_column(String(256), default=None)
+
+
+class BackupRow(Base):
+    __tablename__ = "backups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device: Mapped[str] = mapped_column(String(128), index=True)
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"), default=None)
+    taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    path: Mapped[str] = mapped_column(String(1024))
+
+
+class LogRow(Base):
+    __tablename__ = "logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+    level: Mapped[str] = mapped_column(String(16))
+    run_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    device: Mapped[str | None] = mapped_column(String(128), default=None)
+    message: Mapped[str] = mapped_column(Text)
+
+
+def init_db(path: Path) -> sessionmaker[Session]:
+    engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
+
+    @event.listens_for(engine, "connect")
+    def _pragmas(dbapi_conn, _record) -> None:
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.close()
+
+    Base.metadata.create_all(engine)
+    return sessionmaker(engine, expire_on_commit=False)
+
+
+def abort_running(session: Session) -> int:
+    res = session.execute(update(Run).where(Run.status == "running").values(status="aborted", finished_at=_now()))
+    session.commit()
+    return res.rowcount
+
+
+def retention(session: Session, backups_dir: Path, days: int, keep_backups: int) -> None:
+    cutoff = _now() - timedelta(days=days)
+    session.execute(delete(Run).where(Run.started_at < cutoff))
+    session.execute(delete(LogRow).where(LogRow.ts < cutoff))
+    session.execute(delete(Snapshot).where(Snapshot.taken_at < cutoff))
+    if backups_dir.is_dir():
+        for dev_dir in backups_dir.iterdir():
+            if not dev_dir.is_dir():
+                continue
+            files = sorted(
+                (p for p in dev_dir.iterdir() if p.is_file() and _BACKUP_NAME.match(p.name)), key=lambda p: p.name
+            )
+            doomed = files[: max(0, len(files) - keep_backups)]
+            for p in doomed:
+                p.unlink(missing_ok=True)
+            if doomed:
+                session.execute(delete(BackupRow).where(BackupRow.path.in_([str(p) for p in doomed])))
+    session.commit()
