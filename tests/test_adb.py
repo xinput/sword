@@ -146,3 +146,16 @@ def test_fake_adb_install_reply_is_exact(tmp_path):
     f.replies[f"install s {apk}"] = "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n"
     assert f.install("s", apk, downgrade=True).ok  # the plain install's reply does not answer -d
     assert f.install("s", apk).ok is False
+
+
+def test_fake_adb_push_recorded(tmp_path):
+    f = FakeAdb()
+    assert f.push("s", tmp_path / "l", "/r").ok
+    assert ("push", "s", tmp_path / "l", "/r") in f.calls
+    f.fail_on.add(f"push s {tmp_path / 'l'} /r")
+    assert f.push("s", tmp_path / "l", "/r").ok is False
+
+
+def test_adb_push_args(adb, tmp_path):
+    adb.push("h:5555", tmp_path / "y", "/sdcard/y")
+    assert (tmp_path / "log.txt").read_text().splitlines() == [f"-s h:5555 push {tmp_path / 'y'} /sdcard/y"]

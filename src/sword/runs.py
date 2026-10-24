@@ -4,8 +4,9 @@ import asyncio
 import logging
 import threading
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -93,6 +94,18 @@ class RunManager:
     def _lock(self, device: str) -> threading.Lock:
         with self._guard:
             return self._locks.setdefault(device, threading.Lock())
+
+    @contextmanager
+    def device_lock(self, device: str) -> Iterator[bool]:
+        """Take the device lock without waiting: yield True while held (released on exit), False when busy."""
+        lock = self._lock(device)
+        if not lock.acquire(blocking=False):
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            lock.release()
 
     def active(self) -> dict[str, int]:
         with self._guard:

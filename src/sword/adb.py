@@ -68,6 +68,9 @@ class Adb:
     def pull(self, serial: str, remote: str, local: Path) -> Result:
         return self._run(["-s", serial, "pull", remote, str(local)])
 
+    def push(self, serial: str, local: Path, remote: str) -> Result:
+        return self._run(["-s", serial, "push", str(local), remote])
+
 
 def ensure_pubkey(key_file: Path, cache_dir: Path, binary: str = "adb") -> Path:
     """Return path of the public key; derive it into cache_dir if the key mount has none."""
@@ -158,3 +161,7 @@ class FakeAdb:
     def pull(self, serial: str, remote: str, local: Path) -> Result:
         self.calls.append(("pull", serial, remote, str(local)))
         return self._simple(f"pull {serial} {remote} {local}")
+
+    def push(self, serial: str, local: Path, remote: str) -> Result:
+        self.calls.append(("push", serial, local, remote))
+        return self._simple(f"push {serial} {local} {remote}")
