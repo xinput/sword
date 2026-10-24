@@ -63,6 +63,8 @@ class RunManager:
         # run id -> RestoreSpec of restore plan/apply runs, so the run page can offer "Apply this restore".
         # In memory only (like the event history): lost on restart, then the run page shows no apply form.
         self._restores: OrderedDict[int, RestoreSpec] = OrderedDict()
+        # notification waiters; shutdown(wait=True) joins them so none touches the DB after the engine is disposed
+        self._waiters: list[threading.Thread] = []
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -73,6 +75,18 @@ class RunManager:
 
     def shutdown(self, wait: bool = False) -> None:
         self._pool.shutdown(wait=wait)
+        if wait:
+            with self._guard:
+                waiters = list(self._waiters)
+            for t in waiters:
+                t.join()
+
+    def _spawn(self, target: Callable[..., None], *args: Any) -> None:
+        t = threading.Thread(target=target, args=args, daemon=True)
+        with self._guard:
+            self._waiters = [w for w in self._waiters if w.is_alive()]
+            self._waiters.append(t)
+        t.start()
 
     # -- starting runs --------------------------------------------------------
 
@@ -92,9 +106,9 @@ class RunManager:
         """Start one run and return its id. A manual run on a busy device raises RunBusy."""
         run_id, future = self._submit(req)
         if req.kind in NOTIFY_KINDS:
-            threading.Thread(target=self._notify, args=([future], req.kind), daemon=True).start()
+            self._spawn(self._notify, [future], req.kind)
         if req.kind == "check":
-            threading.Thread(target=self._notify_drift, args=([future],), daemon=True).start()
+            self._spawn(self._notify_drift, [future])
         return run_id
 
     def start_all(self, kind: str, trigger: str) -> list[int]:
@@ -121,9 +135,9 @@ class RunManager:
             ids.append(run_id)
             futures.append(future)
         if kind in NOTIFY_KINDS and futures:
-            threading.Thread(target=self._notify, args=(futures, kind), daemon=True).start()
+            self._spawn(self._notify, futures, kind)
         if (kind == "check" or (kind == "apply" and trigger == "schedule")) and futures:
-            threading.Thread(target=self._notify_drift, args=(futures,), daemon=True).start()
+            self._spawn(self._notify_drift, futures)
         return ids
 
     def _submit(self, req: RunRequest, held: bool = False) -> tuple[int, Future[tuple[str, str]]]:

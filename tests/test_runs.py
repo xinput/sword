@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -390,6 +391,24 @@ def test_check_sends_drift_notice_once(mk, noticed):
     m.start(req(kind="check"))
     assert noticed.acquire(timeout=5)
     assert spy.sent == [("a: 1 drifted", "disable_pkg x", "default")]
+
+
+def test_shutdown_waits_for_drift_notices(mk, noticed, monkeypatch):
+    # a notice thread still using the DB after shutdown would race the engine's dispose()
+    make, fake, _spy, sm, _ = mk
+    seed_drift(sm)
+    m = make()
+    slow = runs_mod.drift.send_notices
+
+    def delayed(*a, **k):
+        time.sleep(0.3)
+        return slow(*a, **k)
+
+    monkeypatch.setattr(runs_mod.drift, "send_notices", delayed)
+    fake.gate("a").set()
+    m.start(req(kind="check"))
+    m.shutdown(wait=True)
+    assert noticed.acquire(timeout=0)
 
 
 def test_scheduled_apply_sends_drift_notice(mk, noticed):
