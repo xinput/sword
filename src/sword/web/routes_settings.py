@@ -1,20 +1,18 @@
 """Settings page: the `ns/key = value` rows of a profile, with the current value per device."""
 
-import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import Response
 from sqlalchemy import select
 
-from sword.config import Config, ConfigError, Setting
+from sword.config import KEY_RE, Config, ConfigError, Setting
 from sword.db import Snapshot
 from sword.web.deps import get_state, redirect, render, require_config
 
 router = APIRouter()
 
 NAMESPACES = ("global", "secure", "system")
-KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 def _page(request: Request, profile: str, status_code: int = 200, errors: list[str] | None = None, form=None):

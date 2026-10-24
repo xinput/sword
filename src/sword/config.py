@@ -35,6 +35,7 @@ PACKAGE_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$")
 PROTECTED_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+(\.\*)?$")
 IDENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 ACTIVITY_RE = re.compile(r"^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$")
+KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 class ConfigError(Exception):
@@ -178,6 +179,9 @@ def _validate(cfg: Config) -> list[str]:
         if d.profile not in cfg.profiles:
             errors.append(f"device {d.name!r}: unknown profile {d.profile!r}")
     for pname, p in cfg.profiles.items():
+        for s in p.settings:
+            if not KEY_RE.fullmatch(s.key):
+                errors.append(f"profile {pname!r}: setting key {s.key!r} may contain only letters, digits and _ . : -")
         for app in p.apps:
             if app not in cfg.apps:
                 errors.append(f"profile {pname!r}: unknown app {app!r}")

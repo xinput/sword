@@ -1,5 +1,6 @@
 """Read the current state of a device over ADB."""
 
+import shlex
 from dataclasses import dataclass
 
 from sword.adb import Adb, FakeAdb
@@ -55,10 +56,12 @@ def _value(text: str) -> str | None:
 def read_state(
     adb: Adb | FakeAdb, serial: str, config: Config, profile: Profile, timeout: float | None = None
 ) -> DeviceState:
-    def sh(cmd: str) -> str:
-        r = adb.shell(serial, *cmd.split(), timeout=timeout)
+    def sh(cmd: str, *args: str) -> str:
+        """Run `cmd` (split on spaces) plus `args`, each passed as one shell-quoted argument."""
+        r = adb.shell(serial, *cmd.split(), *(shlex.quote(a) for a in args), timeout=timeout)
         if not r.ok:
-            raise StateError(f"command failed: {cmd}: {(r.stderr or r.stdout).strip()}")
+            full = " ".join((cmd, *args))
+            raise StateError(f"command failed: {full}: {(r.stderr or r.stdout).strip()}")
         return r.stdout
 
     model = sh("getprop ro.product.model").strip()
@@ -69,7 +72,7 @@ def read_state(
     installed = parse_packages(sh("pm list packages"))
     disabled = parse_packages(sh("pm list packages -d"))
     versions = {a: parse_version_name(sh(f"dumpsys package {config.apps[a].package}")) for a in profile.apps}
-    settings = {(s.ns, s.key): _value(sh(f"settings get {s.ns} {s.key}")) for s in profile.settings}
+    settings = {(s.ns, s.key): _value(sh("settings get", s.ns, s.key)) for s in profile.settings}
     imes = [ln.strip() for ln in sh("ime list -a -s").splitlines() if ln.strip()]
     default_ime = _value(sh("settings get secure default_input_method"))
     home = parse_home(sh(HOME_CMD))

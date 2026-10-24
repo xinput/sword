@@ -117,3 +117,15 @@ def test_command_failure_raises(cfg):
     a.replies["pm list packages -d"] = Result(False, "", "boom", 1)
     with pytest.raises(StateError, match="pm list packages -d"):
         read_state(a, "s", cfg, cfg.profiles["p"])
+
+
+def test_setting_key_is_passed_as_one_quoted_argument(cfg):
+    from sword.config import Setting
+
+    bad = Setting.model_construct(ns="global", key="a;reboot", value="1")
+    profile = cfg.profiles["p"].model_copy(update={"settings": [bad]})
+    a = fake()
+    read_state(a, "s", cfg, profile)
+    cmds = [c[2] for c in a.calls if c[0] == "shell"]
+    assert "settings get global 'a;reboot'" in cmds
+    assert "settings get global a;reboot" not in cmds

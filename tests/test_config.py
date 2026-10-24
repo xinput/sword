@@ -244,3 +244,14 @@ def test_rejects_own_launcher_or_keyboard_package_in_debloat_lists(field, role):
         over["profile_launcher"] = {"app": "kb", "activity": "org.example.kb/.Main"}
     with pytest.raises(ConfigError, match=rf"org\.example\.kb.*{role}"):
         parse(doc(**over))
+
+
+@pytest.mark.parametrize("key", ["a;reboot", "a b", "$(id)", "a\nb", "", "x" * 129])
+def test_rejects_unsafe_setting_key(key):
+    with pytest.raises(ConfigError, match="key"):
+        parse(doc(profile_settings=[{"ns": "global", "key": key, "value": "1"}]))
+
+
+def test_accepts_setting_key():
+    p = parse(doc(profile_settings=[{"ns": "global", "key": "window_animation_scale.x:1-a", "value": "1"}]))
+    assert p.profiles["p"].settings[0].key == "window_animation_scale.x:1-a"
