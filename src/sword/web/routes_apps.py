@@ -146,7 +146,7 @@ def _catalog(st: AppState) -> list[dict]:
                 "app": app,
                 "latest": latest,
                 "error": error,
-                "installed": [(d.name, installed[d.name].get(app.package) or "–") for d in st.config.devices],
+                "installed": [(d.name, installed[d.name].get(app_id) or "–") for d in st.config.devices],
                 "profiles": [(name, app_id in p.apps) for name, p in st.config.profiles.items()],
             }
         )

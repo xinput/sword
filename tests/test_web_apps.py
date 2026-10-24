@@ -81,9 +81,9 @@ def test_catalog_shows_latest_and_installed(client) -> None:
 
     state(client).sources = Stub()
     dev = state(client).config.devices[0]
-    pkg = state(client).config.apps["smarttube"].package
     with state(client).sessions() as s:
-        s.add(Snapshot(device=dev.name, abi="x86_64", app_versions={pkg: "1.0.1"}))
+        # the executor stores versions by app id (see test_executor)
+        s.add(Snapshot(device=dev.name, abi="x86_64", app_versions={"smarttube": "1.0.1"}))
         s.commit()
     r = client.get("/apps")
     assert "9.9.9" in r.text and "1.0.1" in r.text

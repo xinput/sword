@@ -93,7 +93,7 @@ def test_device_detail_shows_snapshot_and_runs(make_client) -> None:
                 firmware="9.9.9",
                 android="11",
                 abi="arm64-v8a",
-                app_versions={"org.smarttube.stable": "31.5"},
+                app_versions={"smarttube": "31.5"},
                 ime="ime/x",
                 home="home/y",
             )
@@ -106,8 +106,7 @@ def test_device_detail_shows_snapshot_and_runs(make_client) -> None:
         "SHIELD Android TV",
         "9.9.9",
         "arm64-v8a",
-        "org.smarttube.stable",
-        "31.5",
+        "smarttube 31.5",
         "ime/x",
         "home/y",
         "plan",
