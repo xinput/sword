@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}S.W.O.R.D.{% endblock %}</title>
+<link rel="stylesheet" href="/static/sword.css">
+<script src="/static/htmx.min.js" defer></script>
+</head>
+<body>
+<nav>
+  <span class="brand">S.W.O.R.D.</span>
+  {% for href, label in [("/devices","Devices"),("/apps","Apps"),("/debloat","Debloat"),("/settings","Settings"),("/runs","Runs"),("/backups","Backups"),("/logs","Logs"),("/config","Config")] %}
+  <a href="{{ href }}"{% if path == href or path.startswith(href ~ "/") %} class="active"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+<main>
+{% if config_error %}
+<div class="banner" role="alert"><strong>config.yaml is invalid. Fix it and restart; runs and edits are disabled.</strong>
+<ul>{% for e in config_error %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
+{% if flash %}<div class="flash" role="status">{{ flash }}</div>{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

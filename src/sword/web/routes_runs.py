@@ -1,0 +1,87 @@
+import json
+from collections.abc import AsyncIterator
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
+from sqlalchemy import select
+from sse_starlette.sse import EventSourceResponse
+
+from sword.config import Config
+from sword.db import Run
+from sword.executor import Event
+from sword.web.deps import get_state, redirect, render, require_config
+
+router = APIRouter()
+STATUSES = ("running", "ok", "changed", "partial", "failed", "unreachable", "aborted")
+TRIGGERS = ("manual", "schedule")
+
+
+@router.get("/runs")
+def runs(request: Request, device: str = "", status: str = "", trigger: str = "") -> Response:
+    st = get_state(request)
+    q = select(Run).order_by(Run.id.desc()).limit(200)
+    for column, value in ((Run.device, device), (Run.status, status), (Run.trigger, trigger)):
+        if value:
+            q = q.where(column == value)
+    with st.sessions() as s:
+        rows = list(s.scalars(q))
+        names = sorted(set(s.scalars(select(Run.device))) | {d.name for d in (st.config.devices if st.config else [])})
+    return render(
+        request,
+        "runs.html",
+        runs=rows,
+        devices=names,
+        statuses=STATUSES,
+        triggers=TRIGGERS,
+        f={"device": device, "status": status, "trigger": trigger},
+    )
+
+
+@router.post("/runs/all")
+def run_all(request: Request, kind: Annotated[str, Query()], _: Annotated[Config, Depends(require_config)]) -> Response:
+    if kind not in ("plan", "apply"):
+        raise HTTPException(400, "kind must be plan or apply")
+    ids = get_state(request).manager.start_all(kind, "manual")
+    return redirect("/runs", f"started {len(ids)} {kind} run{'s' if len(ids) != 1 else ''}")
+
+
+@router.get("/runs/{run_id}")
+def run_detail(request: Request, run_id: int) -> Response:
+    with get_state(request).sessions() as s:
+        run = s.get(Run, run_id)
+        if run is None:
+            raise HTTPException(404, "unknown run")
+        steps = list(run.steps)
+    return render(request, "run.html", run=run, steps=steps)
+
+
+def _payload(ev: Event) -> str:
+    return json.dumps(
+        {
+            "ts": ev.ts.isoformat(),
+            "device": ev.device,
+            "level": ev.level,
+            "message": ev.message,
+            "step_id": ev.step_id,
+            "status": ev.status,
+        }
+    )
+
+
+@router.get("/runs/{run_id}/events")
+async def run_events(request: Request, run_id: int) -> EventSourceResponse:
+    st = get_state(request)
+    with st.sessions() as s:
+        if s.get(Run, run_id) is None:
+            raise HTTPException(404, "unknown run")
+
+    async def stream() -> AsyncIterator[dict[str, str]]:
+        async for ev in st.manager.subscribe(run_id):
+            yield {"data": _payload(ev)}
+        with st.sessions() as s:
+            run = s.get(Run, run_id)
+            status = run.status if run else "unknown"
+        yield {"event": "end", "data": status}
+
+    return EventSourceResponse(stream())

@@ -1,0 +1,211 @@
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+
+from sword.config import Config
+from sword.db import Run, Snapshot, StepRow
+
+
+def state(client):
+    return client.app.state.sword
+
+
+def test_root_redirects(make_client) -> None:
+    r = make_client().get("/")
+    assert r.status_code == 307 or r.status_code == 303
+    assert r.headers["location"] == "/devices"
+
+
+def test_devices_list_shows_example_devices(make_client) -> None:
+    client = make_client()
+    names = [d.name for d in state(client).config.devices]
+    assert len(names) >= 2
+    r = client.get("/devices")
+    assert r.status_code == 200
+    for n in names:
+        assert n in r.text
+    assert "Devices" in r.text and "Config" in r.text  # nav
+
+
+def test_missing_config_is_created_empty(tmp_settings, make_client) -> None:
+    tmp_settings.config_path.unlink(missing_ok=True)
+    from fastapi.testclient import TestClient
+
+    from sword.web.app import create_app
+
+    with TestClient(create_app(tmp_settings)) as c:
+        assert c.get("/devices").status_code == 200
+    assert tmp_settings.config_path.exists()
+
+
+def test_add_device_duplicate_name_shows_error_and_not_saved(make_client) -> None:
+    client = make_client()
+    existing = state(client).config.devices[0]
+    before = client.app.state.sword.settings.config_path.read_text()
+    r = client.post(
+        "/devices", data={"name": existing.name, "host": "10.0.0.9", "port": "5555", "profile": existing.profile}
+    )
+    assert r.status_code == 400
+    assert "duplicate device name" in r.text
+    assert state(client).settings.config_path.read_text() == before
+    assert len(state(client).config.devices) == 2
+
+
+def test_add_device_ok(make_client) -> None:
+    client = make_client()
+    profile = state(client).config.devices[0].profile
+    r = client.post("/devices", data={"name": "Newbie", "host": "newbie.lan", "port": "5555", "profile": profile})
+    assert r.status_code == 303
+    assert "Newbie" in client.get("/devices").text
+    assert "Newbie" in state(client).settings.config_path.read_text()
+
+
+def test_edit_and_delete_device(make_client) -> None:
+    client = make_client()
+    d = state(client).config.devices[0]
+    r = client.post(
+        f"/devices/{d.name}/edit", data={"name": d.name, "host": "changed.lan", "port": "5556", "profile": d.profile}
+    )
+    assert r.status_code == 303
+    assert state(client).config.device(d.name).host == "changed.lan"
+    assert state(client).config.device(d.name).port == 5556
+    r = client.post(f"/devices/{d.name}/delete")
+    assert r.status_code == 303
+    assert d.name not in [x.name for x in state(client).config.devices]
+
+
+def test_edit_invalid_profile_400(make_client) -> None:
+    client = make_client()
+    d = state(client).config.devices[0]
+    r = client.post(f"/devices/{d.name}/edit", data={"name": d.name, "host": d.host, "port": "5555", "profile": "nope"})
+    assert r.status_code == 400
+    assert "unknown profile" in r.text
+
+
+def test_device_detail_shows_snapshot_and_runs(make_client) -> None:
+    client = make_client()
+    name = state(client).config.devices[0].name
+    with state(client).sessions() as s:
+        s.add(
+            Snapshot(
+                device=name,
+                model="SHIELD Android TV",
+                firmware="9.9.9",
+                android="11",
+                abi="arm64-v8a",
+                app_versions={"org.smarttube.stable": "31.5"},
+                ime="ime/x",
+                home="home/y",
+            )
+        )
+        s.add(Run(trigger="manual", kind="plan", device=name, status="changed", finished_at=datetime.now(UTC)))
+        s.commit()
+    r = client.get(f"/devices/{name}")
+    assert r.status_code == 200
+    for needle in (
+        "SHIELD Android TV",
+        "9.9.9",
+        "arm64-v8a",
+        "org.smarttube.stable",
+        "31.5",
+        "ime/x",
+        "home/y",
+        "plan",
+    ):
+        assert needle in r.text
+    assert client.get("/devices/nope").status_code == 404
+
+
+def test_pending_changes_from_latest_plan(make_client) -> None:
+    client = make_client()
+    name = state(client).config.devices[0].name
+    with state(client).sessions() as s:
+        old = Run(trigger="manual", kind="plan", device=name, status="changed")
+        s.add(old)
+        s.flush()
+        s.add(StepRow(run_id=old.id, seq=1, action="disable", status="planned"))
+        new = Run(trigger="manual", kind="plan", device=name, status="changed")
+        s.add(new)
+        s.flush()
+        for i in range(3):
+            s.add(StepRow(run_id=new.id, seq=i, action="disable", status="planned"))
+        s.add(StepRow(run_id=new.id, seq=9, action="disable", status="ok"))
+        s.commit()
+    assert 'data-pending="3"' in client.get("/devices").text
+
+
+def test_plan_button_creates_run_and_redirects(make_client) -> None:
+    client = make_client()
+    name = state(client).config.devices[0].name
+    r = client.post(f"/devices/{name}/run?kind=plan")
+    assert r.status_code == 303
+    loc = r.headers["location"]
+    assert loc.startswith("/runs/")
+    with state(client).sessions() as s:
+        run = s.scalars(select(Run)).one()
+    assert (run.kind, run.device, run.trigger) == ("plan", name, "manual")
+    assert loc == f"/runs/{run.id}"
+
+
+def test_run_kind_validated(make_client) -> None:
+    client = make_client()
+    name = state(client).config.devices[0].name
+    assert client.post(f"/devices/{name}/run?kind=restore").status_code == 400
+    assert client.post("/devices/nope/run?kind=plan").status_code == 404
+
+
+def test_busy_device_flashes(make_client) -> None:
+    client = make_client()
+    name = state(client).config.devices[0].name
+    lock = state(client).manager._lock(name)
+    lock.acquire()
+    try:
+        r = client.post(f"/devices/{name}/run?kind=plan")
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/devices/{name}"
+        page = client.get(r.headers["location"])
+        assert f"a run is already active on {name}" in page.text
+        assert f"a run is already active on {name}" not in client.get(r.headers["location"]).text  # cleared
+    finally:
+        lock.release()
+
+
+def test_invalid_config_banner_and_409(make_client) -> None:
+    client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
+    assert state(client).config is None
+    for path in ("/devices", "/runs"):
+        r = client.get(path)
+        assert r.status_code == 200
+        assert "unknown profile" in r.text
+    assert client.post("/devices/A/run?kind=plan").status_code == 409
+    assert client.post("/runs/all?kind=plan").status_code == 409
+    assert client.post("/devices", data={"name": "x", "host": "h", "port": "1", "profile": "p"}).status_code == 409
+    assert (
+        client.post("/devices/A/edit", data={"name": "A", "host": "h", "port": "1", "profile": "p"}).status_code == 409
+    )
+    assert client.post("/devices/A/delete").status_code == 409
+
+
+def test_update_config_validates_and_reloads(make_client) -> None:
+    import pytest
+
+    from sword.config import ConfigError
+
+    client = make_client()
+    st = state(client)
+
+    def bad(c: Config) -> Config:
+        c.devices.append(c.devices[0])
+        return c
+
+    with pytest.raises(ConfigError):
+        st.update_config(bad)
+    assert len(st.config.devices) == 2
+
+    def sched(c: Config) -> Config:
+        c.schedule = "0 5 * * *"
+        return c
+
+    st.update_config(sched)
+    assert st.config.schedule == "0 5 * * *"
+    assert st.scheduler.next_run().hour == 5

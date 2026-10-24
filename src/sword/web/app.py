@@ -1,15 +1,88 @@
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
+from sword import config as cfg
+from sword.adb import Adb, ensure_pubkey
+from sword.config import Config, ConfigError
+from sword.db import init_db
+from sword.notify import notifier_from_config
+from sword.runs import RunManager
+from sword.scheduler import Scheduler
 from sword.settings import Settings
+from sword.sources import Sources
+from sword.web import routes_devices, routes_runs
+from sword.web.deps import WEB_DIR, AppState
+
+log = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    adb: Any = None,
+    sources: Any = None,
+    notifier_factory: Any = None,
+) -> FastAPI:
     settings = settings or Settings()
     settings.backups_dir.mkdir(parents=True, exist_ok=True)
     settings.cache_dir.mkdir(parents=True, exist_ok=True)
 
-    app = FastAPI(title="S.W.O.R.D.")
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        real_adb = adb
+        if real_adb is None:
+            real_adb = Adb(settings.adb_key_file)
+            try:
+                ensure_pubkey(settings.adb_key_file, settings.cache_dir)
+            except Exception as e:  # noqa: BLE001 - a missing adb binary must not stop the app
+                log.warning("cannot prepare the adb public key: %s", e)
+        real_sources = sources or Sources(settings.cache_dir, settings.github_token)
+
+        if not settings.config_path.exists():
+            cfg.save(settings.config_path, Config())
+        config: Config | None = None
+        config_error: list[str] = []
+        try:
+            config = cfg.load(settings.config_path)
+        except ConfigError as e:
+            config_error = e.errors
+            log.error("config.yaml is invalid: %s", e)
+
+        sessions = init_db(settings.db_path)
+        holder: dict[str, AppState] = {}
+        manager = RunManager(
+            lambda: holder["state"].config,  # type: ignore[arg-type,return-value]
+            real_adb,
+            real_sources,
+            sessions,
+            settings,
+            notifier_factory or notifier_from_config,
+        )
+        scheduler = Scheduler(manager, lambda: holder["state"].config)  # type: ignore[arg-type,return-value]
+        state = AppState(settings, config, config_error, manager, scheduler, sessions, real_sources)
+        holder["state"] = state
+        app.state.sword = state
+
+        manager.startup()
+        if config is not None:
+            scheduler.start()
+        try:
+            yield
+        finally:
+            scheduler.shutdown()
+            manager.shutdown()
+            sessions.kw["bind"].dispose()
+
+    app = FastAPI(title="S.W.O.R.D.", lifespan=lifespan)
     app.state.settings = settings
+    app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+    app.include_router(routes_devices.router)
+    app.include_router(routes_runs.router)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

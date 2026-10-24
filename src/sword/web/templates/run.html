@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Run #{{ run.id }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>Run #{{ run.id }}: {{ run.kind }} on <a href="/devices/{{ run.device }}">{{ run.device }}</a></h1>
+<dl class="facts">
+  <dt>Status</dt><dd id="run-status">{% with status=run.status %}{% include "partials/status.html" %}{% endwith %}</dd>
+  <dt>Trigger</dt><dd>{{ run.trigger }}</dd>
+  <dt>Started</dt><dd>{{ run.started_at|ts }}</dd>
+  <dt>Finished</dt><dd>{{ run.finished_at|ts }}</dd>
+  <dt>Summary</dt><dd>{{ run.summary or "–" }}</dd>
+</dl>
+
+{% if run.status == "running" %}
+<h2>Live output</h2>
+<pre class="log" id="live" aria-live="polite"></pre>
+<script>
+(function () {
+  var live = document.getElementById("live");
+  var es = new EventSource("/runs/{{ run.id }}/events");
+  es.onmessage = function (e) {
+    var ev = JSON.parse(e.data), line = document.createElement("div");
+    line.className = "lvl-" + ev.level;
+    line.textContent = ev.ts.slice(11, 19) + " " + ev.message;
+    live.appendChild(line);
+    live.scrollTop = live.scrollHeight;
+  };
+  es.addEventListener("end", function () { es.close(); location.reload(); });
+  es.onerror = function () { es.close(); };
+})();
+</script>
+{% endif %}
+
+<h2>Steps</h2>
+<table class="cards">
+<thead><tr><th>#</th><th>Action</th><th>Target</th><th>Before</th><th>After</th><th>Status</th><th>ms</th></tr></thead>
+<tbody>
+{% for s in steps %}
+<tr>
+  <td data-label="#">{{ s.seq }}</td>
+  <td data-label="Action">{{ s.action }}</td>
+  <td data-label="Target">{{ s.target }}</td>
+  <td data-label="Before">{{ s.before or "–" }}</td>
+  <td data-label="After">{{ s.after or "–" }}</td>
+  <td data-label="Status">{% with status=s.status %}{% include "partials/status.html" %}{% endwith %}</td>
+  <td data-label="ms">{{ s.duration_ms }}</td>
+</tr>
+{% if s.output %}<tr><td colspan="7"><pre class="log">{{ s.output }}</pre></td></tr>{% endif %}
+{% else %}<tr><td>No steps recorded.</td></tr>{% endfor %}
+</tbody>
+</table>
+{% endblock %}

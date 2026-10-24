@@ -1,0 +1,92 @@
+"""Shared web state, config updates, flash messages and template rendering."""
+
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, unquote
+
+import yaml
+from fastapi import HTTPException, Request
+from fastapi.responses import RedirectResponse, Response
+from fastapi.templating import Jinja2Templates
+from sqlalchemy.orm import Session, sessionmaker
+
+from sword import config as cfg
+from sword.config import Config, ConfigError
+from sword.runs import RunManager
+from sword.scheduler import Scheduler
+from sword.settings import Settings
+
+WEB_DIR = Path(__file__).parent
+templates = Jinja2Templates(directory=WEB_DIR / "templates")
+FLASH = "flash"
+
+
+def _ts(value: Any) -> str:
+    return value.strftime("%Y-%m-%d %H:%M:%S") if value else "–"
+
+
+templates.env.filters["ts"] = _ts
+
+
+@dataclass
+class AppState:
+    settings: Settings
+    config: Config | None
+    config_error: list[str]
+    manager: RunManager
+    scheduler: Scheduler
+    sessions: sessionmaker[Session]
+    sources: Any
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def update_config(self, fn: Callable[[Config], Config]) -> None:
+        """Apply `fn` to a copy of the config, validate, save, swap and reload the scheduler.
+
+        Raises ConfigError when the result is invalid; nothing is saved then.
+        """
+        if self.config is None:
+            raise ConfigError(self.config_error)
+        with self._lock:
+            new = fn(self.config.model_copy(deep=True))
+            validated = cfg.parse(yaml.safe_dump(cfg.to_data(new), sort_keys=False))
+            cfg.save(self.settings.config_path, validated)
+            self.config = validated
+            self.scheduler.reload()
+
+
+def get_state(request: Request) -> AppState:
+    return request.app.state.sword
+
+
+def require_config(request: Request) -> Config:
+    """Dependency for mutating routes: 409 while config.yaml is invalid."""
+    st = get_state(request)
+    if st.config is None:
+        raise HTTPException(409, "config.yaml is invalid: " + "; ".join(st.config_error))
+    return st.config
+
+
+def redirect(url: str, flash: str | None = None) -> RedirectResponse:
+    resp = RedirectResponse(url, status_code=303)
+    if flash:
+        resp.set_cookie(FLASH, quote(flash), httponly=True, samesite="lax", max_age=60)
+    return resp
+
+
+def render(request: Request, name: str, status_code: int = 200, **ctx: Any) -> Response:
+    st = get_state(request)
+    raw = request.cookies.get(FLASH)
+    ctx.update(
+        state=st,
+        config=st.config,
+        config_error=st.config_error,
+        flash=unquote(raw) if raw else None,
+        path=request.url.path,
+    )
+    resp = templates.TemplateResponse(request, name, ctx, status_code=status_code)
+    if raw:
+        resp.delete_cookie(FLASH)
+    return resp

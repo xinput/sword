@@ -1,0 +1,4 @@
+{% if errors %}
+<div class="banner" role="alert"><strong>Not saved:</strong>
+<ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
