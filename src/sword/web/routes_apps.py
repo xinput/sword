@@ -21,6 +21,7 @@ from sword.config import (
     set_member,
 )
 from sword.db import Snapshot
+from sword.executor import RollbackSpec, RunRequest
 from sword.sources import SourceError, list_release_assets, suggest_patterns
 from sword.web.deps import AppState, get_state, redirect, render, require_config
 
@@ -28,6 +29,7 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 DEFAULT_ABI = "arm64-v8a"
+UNIVERSAL = "universal"
 GITHUB_RE = re.compile(
     r"https://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)(?:/releases(?:/latest)?)?/?"
 )
@@ -160,6 +162,7 @@ def _catalog(st: AppState) -> list[dict]:
                 "error": error,
                 "installed": [(d.name, installed[d.name].get(app_id) or "–") for d in st.config.devices],
                 "profiles": [(name, app_id in p.apps) for name, p in resolved.items()],
+                "rollback": not isinstance(app.source, PlaystoreSource),
             }
         )
     return rows
@@ -398,3 +401,129 @@ def assign_app(
         return _list_page(request, 400, e.errors)
     verb = "added to" if action == "add" else "removed from"
     return redirect("/apps", f"{app} {verb} profile {profile}")
+
+
+# -- rollback and blocked versions --------------------------------------------------------------
+
+
+def _rollback_app(request: Request, app_id: str) -> App:
+    app = _existing(request, app_id)
+    if isinstance(app.source, PlaystoreSource):
+        raise HTTPException(400, "Play Store apps cannot be rolled back")
+    return app
+
+
+def _rollback_context(st: AppState, app_id: str, app: App) -> dict[str, Any]:
+    """Offered targets and devices of the rollback form; the POST validates against the same targets.
+
+    Targets: cached versions first, then history releases that are not cached; blocked versions are left out.
+    History is listed for the ABI of the first preselected device (else of the first device with a snapshot).
+    """
+    assert st.config is not None
+    cfg_ = st.config
+    snaps = {d.name: _latest_snapshot(st, d.name) for d in cfg_.devices}
+    installed = {n: ((s.app_versions or {}).get(app_id) if s is not None else None) for n, s in snaps.items()}
+    in_profile = {d.name: app_id in resolve_profile(cfg_, d.profile).apps for d in cfg_.devices}
+    pre = [d.name for d in cfg_.devices if in_profile[d.name]]
+    abi = next((snaps[n].abi for n in [*pre, *snaps] if snaps[n] is not None and snaps[n].abi), None)
+    options: list[dict[str, Any]] = []
+    for e in st.sources.cache.entries(app_id):
+        if e.abi in (abi, UNIVERSAL) and e.version not in app.skip:
+            options.append({"value": e.version, "version": e.version, "label": e.version, "cached": True})
+    error = note = None
+    if abi is None:
+        note = "No device snapshot yet, so only universal cached versions are listed. Run a check first."
+    else:
+        try:
+            for h in st.sources.history(app_id, app, abi):
+                if h.cached_version is not None or h.tag in app.skip:
+                    continue
+                label = h.tag + (" (pre-release)" if h.prerelease else "")
+                options.append({"value": h.url, "version": h.tag, "label": label, "cached": False})
+        except SourceError as e:
+            log.info("no history for %s: %s", app_id, e)
+            error = "GitHub not reachable, showing cached versions only"
+    newest = options[0]["version"] if options else None
+    return {
+        "options": options,
+        "history_error": error,
+        "note": note,
+        "installed": installed,
+        "devices": [
+            {
+                "name": d.name,
+                "installed": installed[d.name] or "–",
+                "checked": in_profile[d.name] and installed[d.name] != newest,
+            }
+            for d in cfg_.devices
+        ],
+        "preselected": {n for n in pre if installed[n] is not None},
+    }
+
+
+@router.get("/apps/{app_id}/rollback")
+def rollback_form(request: Request, app_id: str) -> Response:
+    app = _rollback_app(request, app_id)
+    ctx = _rollback_context(get_state(request), app_id, app)
+    hidden = {ctx["installed"][n] for n in ctx["preselected"]}
+    ctx["options"] = [o for o in ctx["options"] if o["version"] not in hidden]
+    return render(request, "app_rollback.html", 200, app_id=app_id, app=app, **ctx)
+
+
+@router.post("/apps/{app_id}/rollback")
+def rollback_submit(
+    request: Request,
+    app_id: str,
+    cfgd: Annotated[Config, Depends(require_config)],
+    target: Annotated[str, Form()],
+    device: Annotated[list[str] | None, Form()] = None,
+    block: Annotated[str, Form()] = "",
+    allow_data_loss: Annotated[str, Form()] = "",
+) -> Response:
+    app = _rollback_app(request, app_id)
+    st = get_state(request)
+    ctx = _rollback_context(st, app_id, app)
+    chosen = next((o for o in ctx["options"] if o["value"] == target), None)
+    if chosen is None:
+        raise HTTPException(400, "unknown rollback target")
+    names = list(dict.fromkeys(device or []))
+    if not names or any(n not in ctx["installed"] for n in names):
+        raise HTTPException(400, "select at least one configured device")
+    if block:
+        new = [
+            v
+            for n in names
+            if (v := ctx["installed"][n]) and v not in app.skip and v not in (target, chosen["version"])
+        ]
+        new = list(dict.fromkeys(new))
+        if new:
+            try:
+                st.update_config(lambda c: _add_skip(c, app_id, new))
+            except ConfigError as e:
+                return _list_page(request, 400, e.errors)
+    spec = RollbackSpec(app_id, target, bool(allow_data_loss))
+    reqs = [RunRequest(kind="rollback", device=n, trigger="manual", rollback=spec) for n in names]
+    ids, busy = st.manager.start_many(reqs)
+    msg = f"rolling {app_id} back to {chosen['version']} on {len(ids)} device(s)"
+    if busy:
+        msg += f"; busy, skipped: {', '.join(busy)}"
+    return redirect("/runs", msg)
+
+
+def _add_skip(c: Config, app_id: str, versions: list[str]) -> Config:
+    c.apps[app_id].skip += [v for v in versions if v not in c.apps[app_id].skip]
+    return c
+
+
+@router.post("/apps/{app_id}/skip/remove")
+def remove_skip(
+    request: Request, app_id: str, cfgd: Annotated[Config, Depends(require_config)], version: Annotated[str, Form()]
+) -> Response:
+    _existing(request, app_id)
+
+    def change(c: Config) -> Config:
+        c.apps[app_id].skip = [v for v in c.apps[app_id].skip if v != version]
+        return c
+
+    get_state(request).update_config(change)
+    return redirect("/apps", f"{version} is no longer blocked for {app_id}")

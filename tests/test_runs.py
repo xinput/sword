@@ -219,6 +219,37 @@ def test_start_all_parallel_and_notifies_once(mk):
     assert [row(sm, i).trigger for i in ids] == ["schedule", "schedule"]
 
 
+def test_start_many_notifies_once_and_reports_busy(mk):
+    make, fake, spy, _, _ = mk
+    m = make()
+    fake.gate("a")
+    fake.gate("b")
+    fake.status = {"a": "changed", "b": "changed"}
+    held = m.start(RunRequest(kind="plan", device="b", trigger="manual"))
+    assert fake.started["b"].wait(5) and held
+    reqs = [RunRequest(kind="rollback", device=d, trigger="manual") for d in ("a", "b")]
+    ids, busy = m.start_many(reqs)
+    assert len(ids) == 1 and busy == ["b"]
+    assert fake.started["a"].wait(5)
+    fake.gates["a"].set()
+    fake.gates["b"].set()
+    assert spy.done.wait(5)
+    assert len(spy.sent) == 1 and "a: changed" in spy.sent[0][1]
+
+
+def test_start_many_two_devices_one_summary(mk):
+    make, fake, spy, _, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    fake.status = {"a": "changed", "b": "changed"}
+    ids, busy = m.start_many([RunRequest(kind="rollback", device=d, trigger="manual") for d in ("a", "b")])
+    assert len(ids) == 2 and busy == []
+    assert spy.done.wait(5)
+    assert len(spy.sent) == 1
+    assert "a: changed" in spy.sent[0][1] and "b: changed" in spy.sent[0][1]
+
+
 def test_start_all_plan_does_not_notify(mk):
     make, fake, spy, sm, _ = mk
     m = make()

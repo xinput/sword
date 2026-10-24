@@ -8,7 +8,11 @@
 <tbody>
 {% for r in rows %}
 <tr>
-  <td data-label="App"><a href="/apps/{{ r.id|urlencode }}/edit">{{ r.app.name }}</a> <small>({{ r.id }})</small></td>
+  <td data-label="App"><a href="/apps/{{ r.id|urlencode }}/edit">{{ r.app.name }}</a> <small>({{ r.id }})</small>
+    {% for v in r.app.skip %}<form class="inline" method="post" action="/apps/{{ r.id|urlencode }}/skip/remove">
+      <input type="hidden" name="version" value="{{ v }}">
+      <button title="Unblock {{ v }}">blocked {{ v }} ×</button>
+    </form>{% endfor %}</td>
   <td data-label="Package">{{ r.app.package }}</td>
   <td data-label="Latest">{% if r.error %}<span title="{{ r.error }}">–</span>{% else %}{{ r.latest }}{% endif %}</td>
   <td data-label="Installed">{% for dev, ver in r.installed %}{{ dev }}: {{ ver }}<br>{% else %}–{% endfor %}</td>
@@ -19,6 +23,7 @@
       <button title="{{ 'Remove from' if on else 'Add to' }} profile {{ p }}">{{ '✓ ' if on else '' }}{{ p }}</button>
     </form>{% else %}–{% endfor %}</td>
   <td data-label="Actions">
+    {% if r.rollback %}<a href="/apps/{{ r.id|urlencode }}/rollback">Roll back</a>{% endif %}
     <form method="post" action="/apps/{{ r.id|urlencode }}/delete" data-confirm="Delete app {{ r.app.name }}?"><button class="danger">Delete</button></form>
   </td>
 </tr>

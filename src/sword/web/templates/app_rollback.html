@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Roll back {{ app.name }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>Roll back {{ app.name }}</h1>
+{% if history_error %}<p class="flash">{{ history_error }}</p>{% endif %}
+{% if note %}<p>{{ note }}</p>{% endif %}
+{% if options %}
+<form class="stack" method="post" action="/apps/{{ app_id|urlencode }}/rollback">
+  <fieldset>
+    <legend>Target version</legend>
+    {% for o in options %}
+    <label><input type="radio" name="target" value="{{ o.value }}"{% if loop.first %} checked{% endif %} required>
+      {{ o.label }}{% if o.cached %} <small>cached</small>{% endif %}</label>
+    {% endfor %}
+  </fieldset>
+  <fieldset>
+    <legend>Devices</legend>
+    {% for d in devices %}
+    <label><input type="checkbox" name="device" value="{{ d.name }}"{% if d.checked %} checked{% endif %}>
+      {{ d.name }} <small>installed: {{ d.installed }}</small></label>
+    {% endfor %}
+  </fieldset>
+  <label><input type="checkbox" name="block" value="1" checked> Block the currently installed version(s)</label>
+  <label><input type="checkbox" name="allow_data_loss" value="1"> Allow data loss if Android refuses the downgrade
+    (the app's settings and logins are deleted)</label>
+  <div class="toolbar"><button class="primary">Roll back</button></div>
+</form>
+{% else %}
+<p>No other version is available to roll back to.</p>
+{% endif %}
+{% endblock %}

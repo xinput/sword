@@ -111,6 +111,27 @@ class RunManager:
             self._spawn(self._notify_drift, [future])
         return run_id
 
+    def start_many(self, reqs: list[RunRequest]) -> tuple[list[int], list[str]]:
+        """Start several runs with one notification for the batch.
+
+        Returns (started run ids, names of devices skipped because a run is active on them).
+        """
+        ids: list[int] = []
+        busy: list[str] = []
+        futures: list[Future[tuple[str, str]]] = []
+        for req in reqs:
+            try:
+                run_id, future = self._submit(req)
+            except RunBusy:
+                busy.append(req.device)
+                continue
+            ids.append(run_id)
+            futures.append(future)
+        kinds = {r.kind for r in reqs}
+        if futures and len(kinds) == 1 and (kind := kinds.pop()) in NOTIFY_KINDS:
+            self._spawn(self._notify, futures, kind)
+        return ids, busy
+
     def start_all(self, kind: str, trigger: str) -> list[int]:
         """Start one run per configured device, in parallel; one notification when all are done.
 
