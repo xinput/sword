@@ -7,7 +7,7 @@ import shlex
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
@@ -318,20 +318,37 @@ def _stat(st: AppState, device: Device, path: str) -> tuple[str, fs.FileStat]:
     return ser, info
 
 
-def _pull(st: AppState, ser: str, path: str) -> Path:
+def _pull(st: AppState, ser: str, remote: str, size: int) -> Path:
     """`adb pull` to a random name under <data>/tmp; the temp file is gone again when this raises."""
     tmp = st.settings.tmp_dir
     tmp.mkdir(parents=True, exist_ok=True)
     # never derived from the remote name
-    local = tmp / f"pull-{secrets.token_hex(16)}"
+    local = tmp / f"{fs.PULL_PREFIX}{secrets.token_hex(16)}"
     try:
-        r = st.manager.adb.pull(ser, path, local)
+        r = st.manager.adb.pull(ser, remote, local, timeout=fs.transfer_timeout(size))
         if not r.ok:
             raise HTTPException(502, f"adb pull failed: {_failure(r)}")
     except BaseException:
         local.unlink(missing_ok=True)
         raise
     return local
+
+
+class TempFileResponse(StreamingResponse):
+    """Streams a TempStream and closes it however the response ends: done, failed, cancelled or client gone.
+
+    `finally` here runs even when the body iterator never started, which no generator `finally` can promise.
+    """
+
+    def __init__(self, stream: fs.TempStream, **kwargs: Any):
+        super().__init__(stream, **kwargs)
+        self.temp = stream
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.temp.close()
 
 
 @router.get("/devices/{name}/files")
@@ -355,8 +372,10 @@ def device_files_live(request: Request, name: str, path: str = "") -> Response:
         return render(request, "partials/files_live.html", **{**ctx, "offline": e.reason})
     except fs.PathError as e:
         raise HTTPException(400, str(e)) from None
-    except FileNotFoundError:
-        raise HTTPException(404, f"{p} not found on {device.name}") from None
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(404, f"no such folder: {p}") from None
+    except PermissionError as e:
+        raise HTTPException(403, f"cannot list {p}: {e}") from None
     q = {e.name: urlencode({"path": posixpath.join(p, e.name)}) for e in listing.entries}
     return render(request, "partials/files_live.html", **{**ctx, "entries": listing.entries, "q": q})
 
@@ -376,7 +395,7 @@ def device_file_view(request: Request, name: str, path: str = "") -> Response:
     text, error = None, None
     if info.size <= fs.VIEW_LIMIT:
         try:
-            local = _pull(st, ser, p)
+            local = _pull(st, ser, info.path, info.size)
         except HTTPException as e:
             error = e.detail
         else:
@@ -410,7 +429,7 @@ def device_file_download(request: Request, name: str, path: str = "") -> Respons
         raise HTTPException(503, f"{device.name} is offline: {e.reason}") from None
     if info.size > fs.DOWNLOAD_LIMIT:
         raise HTTPException(413, f"{p} is larger than 2 GiB")
-    local = _pull(st, ser, p)
+    local = _pull(st, ser, info.path, info.size)
     try:
         size = local.stat().st_size
     except BaseException:
@@ -418,7 +437,7 @@ def device_file_download(request: Request, name: str, path: str = "") -> Respons
         raise
     # RFC 5987: any name, any bytes, without breaking the header
     disposition = f"attachment; filename*=UTF-8''{quote(posixpath.basename(p), safe='')}"
-    return StreamingResponse(
+    return TempFileResponse(
         fs.TempStream(local),
         media_type="application/octet-stream",
         headers={"Content-Disposition": disposition, "Content-Length": str(size)},

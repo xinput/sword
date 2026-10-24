@@ -159,3 +159,20 @@ def test_fake_adb_push_recorded(tmp_path):
 def test_adb_push_args(adb, tmp_path):
     adb.push("h:5555", tmp_path / "y", "/sdcard/y")
     assert (tmp_path / "log.txt").read_text().splitlines() == [f"-s h:5555 push {tmp_path / 'y'} /sdcard/y"]
+
+
+@pytest.mark.parametrize("action", ["pull", "push"])
+def test_adb_transfer_timeout(adb, monkeypatch, tmp_path, action):
+    monkeypatch.setenv("FAKE_ADB_MODE", "sleep")
+    if action == "pull":
+        r = adb.pull("h:5555", "/sdcard/x", tmp_path / "x", timeout=0.5)
+    else:
+        r = adb.push("h:5555", tmp_path / "x", "/sdcard/x", timeout=0.5)
+    assert r.ok is False and r.stderr == "timeout after 0.5s"
+
+
+def test_fake_adb_records_transfer_timeouts(tmp_path):
+    f = FakeAdb()
+    f.pull("s", "/r", tmp_path / "l", timeout=120)
+    f.push("s", tmp_path / "l", "/r")
+    assert f.transfer_timeouts == [("pull", 120), ("push", None)]

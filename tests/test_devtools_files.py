@@ -1,3 +1,4 @@
+import asyncio
 import re
 import shlex
 from datetime import datetime, timedelta, timezone
@@ -6,10 +7,12 @@ from urllib.parse import quote
 
 import pytest
 from sqlalchemy import select
+from starlette.requests import ClientDisconnect
 
 from sword.adb import FakeAdb
 from sword.db import LogRow
 from sword.devtools import files as f
+from sword.web.routes_devtools import TempFileResponse
 
 FIX = Path(__file__).parent / "fixtures" / "devtools"
 REAL = "/storage/emulated/0"
@@ -21,8 +24,27 @@ def real(path: str, target: str | None = None) -> dict[str, str]:
     return {f"readlink -f {shlex.quote(path)}": (target or REAL + path[len(f.ROOT) :]) + "\n"}
 
 
+def rp(path: str) -> str:
+    """Where `path` really is: /sdcard is a link to the real root on Android."""
+    return REAL + path[len(f.ROOT) :]
+
+
 def stat(path: str, size: int, kind: str = "regular file") -> dict[str, str]:
-    return {f"stat -L -c '%s %F' {shlex.quote(path)}": f"{size} {kind}\n"}
+    """The stat reply, keyed on the real path: it is stat'ed (and pulled) after the root check."""
+    return {f"stat -c '%s %F' {shlex.quote(rp(path))}": f"{size} {kind}\n"}
+
+
+DOT = "drwxrwx--x 2 root sdcard_rw 4096 2026-10-20 12:34:56.000000000 +0200 .\n"
+
+
+def folder(path: str, ls: str = DOT) -> dict[str, str]:
+    """Replies for listing `path`: resolved under the root, a folder, `ls` output."""
+    q = shlex.quote(rp(path))
+    return {
+        **real(path),
+        f"test -d {q} && echo dir": "dir\n",
+        f"ls -la --full-time {shlex.quote(rp(path) + '/')} 2>&1": ls,
+    }
 
 
 class FilesAdb(FakeAdb):
@@ -43,8 +65,9 @@ class FilesAdb(FakeAdb):
         found = re.findall(mark + r"(\w+)@@; (.*?)(?=; echo " + mark + r"|\Z)", script, re.DOTALL)
         return self._ok("".join(f"{m.group(1)}{name}@@\n{self.cmds.get(cmd, '')}" for name, cmd in found))
 
-    def pull(self, serial, remote, local):
+    def pull(self, serial, remote, local, timeout=None):
         self.calls.append(("pull", serial, remote, str(local)))
+        self.transfer_timeouts.append(("pull", timeout))
         if remote not in self.files:
             # a real pull may leave a partial file behind before it fails
             Path(local).write_bytes(b"partial")
@@ -69,7 +92,8 @@ def pulls(adb) -> list[tuple]:
 def setup(make_client, cmds=None, files=None):
     client = make_client()
     sw = client.app.state.sword
-    sw.manager.adb = adb = FilesAdb(cmds, files)
+    # the device holds files under their real paths
+    sw.manager.adb = adb = FilesAdb(cmds, {rp(k): v for k, v in (files or {}).items()})
     return client, adb, sw.config.devices[0].name
 
 
@@ -157,8 +181,14 @@ def test_parse_ls_fixture():
     assert by[" leading space"].size == 0
 
 
-def test_parse_ls_skips_noise():
-    assert f.parse_ls("total 0\nls: /sdcard/x: Permission denied\ngarbage\n") == []
+def test_parse_ls_skips_noise(caplog):
+    with caplog.at_level("DEBUG", logger="sword.devtools.files"):
+        assert f.parse_ls("total 0\nls: /sdcard/x: Permission denied\ngarbage\n") == []
+    assert [r.levelname for r in caplog.records if "cannot parse any" in r.message] == ["WARNING"]
+    caplog.clear()
+    with caplog.at_level("DEBUG", logger="sword.devtools.files"):
+        assert len(f.parse_ls((FIX / "ls_la.txt").read_text() + "garbage\n")) == 9
+    assert not [r for r in caplog.records if r.levelno >= 30]
 
 
 # -- listing ---------------------------------------------------------------------
@@ -187,10 +217,9 @@ def test_listing_unknown_device_404(make_client):
 
 def test_listing_renders_fixture(make_client):
     cmds = {
-        **real("/sdcard"),
-        "ls -la --full-time /sdcard/": (FIX / "ls_la.txt").read_text(),
-        "readlink -f /sdcard/media; test -d /sdcard/media && echo dir": "/storage/emulated/0/Movies\ndir\n",
-        "readlink -f /sdcard/evil; test -d /sdcard/evil && echo dir": "/data\ndir\n",
+        **folder("/sdcard", (FIX / "ls_la.txt").read_text()),
+        f"readlink -f {REAL}/media; test -d {REAL}/media && echo dir": f"{REAL}/Movies\ndir\n",
+        f"readlink -f {REAL}/evil; test -d {REAL}/evil && echo dir": "/data\ndir\n",
     }
     client, adb, dev = setup(make_client, cmds)
     r = client.get(f"/devices/{dev}/files/live", params={"path": ""})
@@ -199,42 +228,44 @@ def test_listing_renders_fixture(make_client):
     assert f'href="/devices/{dev}/files/view?path=%2Fsdcard%2Fa+b.mkv"' in r.text
     assert f'href="/devices/{dev}/files/download?path=%2Fsdcard%2Fa+b.mkv"' in r.text
     assert "notes -&gt; not a link.txt" in r.text
-    # one call for the listing, one for the two links
-    assert len(shells(adb)) == 2
+    # resolve, list, then one call for the two links
+    assert len(shells(adb)) == 3
     assert all(c[0] != "pull" for c in adb.calls)
 
 
 def test_listing_quotes_path(make_client):
     path = HOSTILE
     name = "y$(id); `x` 'z'"
-    link = f"{path}/{name}"
-    ls = f"lrwxrwxrwx 1 root sdcard_rw 5 2026-10-17 07:00:00.000000000 +0200 {name} -> /data\n"
+    link = f"{rp(path)}/{name}"
+    ls = DOT + f"lrwxrwxrwx 1 root sdcard_rw 5 2026-10-17 07:00:00.000000000 +0200 {name} -> /data\n"
     link_cmd = f"readlink -f {shlex.quote(link)}; test -d {shlex.quote(link)} && echo dir"
-    cmds = {**real(path), f"ls -la --full-time {shlex.quote(path + '/')}": ls}
-    client, adb, dev = setup(make_client, cmds)
+    client, adb, dev = setup(make_client, folder(path, ls))
     r = client.get(f"/devices/{dev}/files/live", params={"path": path})
     assert r.status_code == 200
-    first, second = shells(adb)
-    mark = re.search(r"echo (@@SWORD\w+?@@)", first).group(1)
-    assert first == (
-        f"echo {mark}root@@; readlink -f /sdcard; "
-        f"echo {mark}real@@; readlink -f {shlex.quote(path)}; "
-        f"echo {mark}ls@@; ls -la --full-time {shlex.quote(path + '/')}"
+    first, second, third = shells(adb)
+    marks = [re.search(r"echo (@@SWORD\w+?@@)", c).group(1) for c in (first, second, third)]
+    assert (
+        first == f"echo {marks[0]}root@@; readlink -f /sdcard; echo {marks[0]}real@@; readlink -f {shlex.quote(path)}"
     )
-    mark2 = re.search(r"echo (@@SWORD\w+?@@)", second).group(1)
-    assert second == f"echo {mark2}l0@@; {link_cmd}"
+    # the listing works on the real path the root check accepted
+    q = shlex.quote(rp(path))
+    assert second == (
+        f"echo {marks[1]}isdir@@; test -d {q} && echo dir; "
+        f"echo {marks[1]}ls@@; ls -la --full-time {shlex.quote(rp(path) + '/')} 2>&1"
+    )
+    assert third == f"echo {marks[2]}l0@@; {link_cmd}"
     # a shell splits each hostile name back into exactly one word
-    assert path in words(first) and path + "/" in words(first)
-    assert words(second).count(link) == 2
+    assert path in words(first)
+    assert rp(path) in words(second) and rp(path) + "/" in words(second)
+    assert words(third).count(link) == 2
     assert "y$(id); `x` &#39;z&#39;" in r.text
 
 
 def test_link_outside_root_not_navigable(make_client):
     cmds = {
-        **real("/sdcard"),
-        "ls -la --full-time /sdcard/": (FIX / "ls_la.txt").read_text(),
-        "readlink -f /sdcard/media; test -d /sdcard/media && echo dir": "/storage/emulated/0/Movies\ndir\n",
-        "readlink -f /sdcard/evil; test -d /sdcard/evil && echo dir": "/data\ndir\n",
+        **folder("/sdcard", (FIX / "ls_la.txt").read_text()),
+        f"readlink -f {REAL}/media; test -d {REAL}/media && echo dir": f"{REAL}/Movies\ndir\n",
+        f"readlink -f {REAL}/evil; test -d {REAL}/evil && echo dir": "/data\ndir\n",
     }
     client, _, dev = setup(make_client, cmds)
     r = client.get(f"/devices/{dev}/files/live")
@@ -253,7 +284,7 @@ def test_typed_path_through_link_outside_root_refused(make_client):
 
 def test_listing_breadcrumb(make_client):
     path = "/sdcard/Movies/a&b"
-    client, _, dev = setup(make_client, {**real(path), f"ls -la --full-time {shlex.quote(path + '/')}": ""})
+    client, _, dev = setup(make_client, folder(path))
     r = client.get(f"/devices/{dev}/files/live", params={"path": path})
     assert f'href="/devices/{dev}/files?path=%2Fsdcard"' in r.text
     assert f'href="/devices/{dev}/files?path=%2Fsdcard%2FMovies"' in r.text
@@ -264,6 +295,44 @@ def test_listing_missing_path(make_client):
     client, _, dev = setup(make_client)
     r = client.get(f"/devices/{dev}/files/live", params={"path": "/sdcard/gone"})
     assert r.status_code == 404
+
+
+def test_listing_missing_last_component_is_not_empty_folder(make_client):
+    # toybox `readlink -f` prints the path when only its last component is missing; `test -d` prints nothing
+    path = "/sdcard/gone"
+    client, _, dev = setup(make_client, real(path))
+    r = client.get(f"/devices/{dev}/files/live", params={"path": path})
+    assert r.status_code == 404 and "no such folder" in r.text
+    assert "Empty folder" not in r.text
+
+
+def test_listing_file_is_not_a_folder(make_client):
+    path = "/sdcard/a.txt"
+    ls = f"ls -la --full-time {rp(path)}/ 2>&1"
+    client, _, dev = setup(make_client, {**real(path), ls: f"ls: {rp(path)}/: Not a directory\n"})
+    r = client.get(f"/devices/{dev}/files/live", params={"path": path})
+    assert r.status_code == 404 and "no such folder" in r.text
+
+
+def test_listing_permission_denied(make_client):
+    path = "/sdcard/Android/data"
+    client, _, dev = setup(make_client, folder(path, f"ls: {rp(path)}/: Permission denied\n"))
+    r = client.get(f"/devices/{dev}/files/live", params={"path": path})
+    assert r.status_code == 403 and "Permission denied" in r.text
+    assert "Empty folder" not in r.text
+
+
+def test_listing_empty_folder(make_client):
+    client, _, dev = setup(make_client, folder("/sdcard/empty"))
+    r = client.get(f"/devices/{dev}/files/live", params={"path": "/sdcard/empty"})
+    assert r.status_code == 200 and "Empty folder." in r.text
+
+
+def test_real_root_must_be_storage(make_client):
+    # a device answer like "/" for the real root must not let every path pass
+    client, adb, dev = setup(make_client, real("/sdcard/evil", "/data"))
+    adb.cmds["readlink -f /sdcard"] = "/\n"
+    assert client.get(f"/devices/{dev}/files/live", params={"path": "/sdcard/evil"}).status_code == 400
 
 
 def test_listing_offline_banner(make_client):
@@ -287,7 +356,7 @@ def test_view_text_and_binary(make_client):
     r = client.get(f"/devices/{dev}/files/view", params={"path": binary})
     assert r.status_code == 200 and "<pre" not in r.text
     assert f'href="/devices/{dev}/files/download?path=%2Fsdcard%2Fblob.bin"' in r.text
-    assert [c[2] for c in pulls(adb)] == [text, binary]
+    assert [c[2] for c in pulls(adb)] == [rp(text), rp(binary)]
     assert tmp_files(client) == []
 
 
@@ -330,12 +399,25 @@ def test_download_streams_and_removes_temp(make_client):
     assert r.headers["content-type"] == "application/octet-stream"
     assert r.headers["content-length"] == str(len(data))
     (pull,) = pulls(adb)
-    assert pull[2] == path
+    assert pull[2] == rp(path)
     local = Path(pull[3])
     # a random name under <data>/tmp, never derived from the remote one
     assert local.parent == client.app.state.sword.settings.data_dir / "tmp"
     assert "mkv" not in local.name and "a b" not in local.name
     assert tmp_files(client) == []
+
+
+@pytest.mark.parametrize(("size", "timeout"), [(10, 60), (300_000_000, 300), (f.DOWNLOAD_LIMIT, 2147.483648)])
+def test_download_pull_timeout_scales_with_size(make_client, size, timeout):
+    path = "/sdcard/big.mkv"
+    client, adb, dev = setup(make_client, {**real(path), **stat(path, size)}, {path: b"x"})
+    assert client.get(f"/devices/{dev}/files/download", params={"path": path}).status_code == 200
+    assert adb.transfer_timeouts == [("pull", timeout)]
+
+
+def test_transfer_timeout_bounds():
+    assert f.transfer_timeout(0) == 60
+    assert f.transfer_timeout(5_000_000_000) == 3600
 
 
 def test_download_413_above_2gib(make_client):
@@ -415,3 +497,39 @@ def test_view_offline_banner(make_client):
     adb.states = ["offline"]
     r = client.get(f"/devices/{dev}/files/view", params={"path": "/sdcard/a.txt"})
     assert r.status_code == 200 and "banner" in r.text and "offline" in r.text
+
+
+def test_temp_file_response_closes_on_client_disconnect(tmp_path):
+    local = tmp_path / "pull-x"
+    local.write_bytes(b"a" * (f.CHUNK * 3))
+    stream = f.TempStream(local)
+    closed = []
+    real_close = stream.close
+    stream.close = lambda: (closed.append(True), real_close())
+    resp = TempFileResponse(stream, media_type="application/octet-stream")
+    sent = []
+
+    async def receive():
+        await asyncio.sleep(3600)
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message["type"])
+        if message.get("body"):
+            raise OSError("client gone")
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}, "method": "GET", "headers": []}
+    # Starlette turns the failed send into ClientDisconnect
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(resp(scope, receive, send))
+    assert closed and not local.exists()
+    assert sent[:2] == ["http.response.start", "http.response.body"]
+
+
+def test_startup_sweeps_temp_files(tmp_settings, make_client):
+    tmp = tmp_settings.tmp_dir
+    tmp.mkdir(parents=True)
+    for n in ("pull-abc", "push-def", "keep.txt"):
+        (tmp / n).write_bytes(b"x")
+    make_client()
+    assert sorted(p.name for p in tmp.iterdir()) == ["keep.txt"]

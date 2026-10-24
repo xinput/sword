@@ -11,6 +11,7 @@ from sword import config as cfg
 from sword.adb import Adb, ensure_pubkey
 from sword.config import Config, ConfigError, PlaystoreSource
 from sword.db import init_db
+from sword.devtools import files
 from sword.notify import notifier_from_config
 from sword.runs import RunManager
 from sword.scheduler import Scheduler
@@ -48,6 +49,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # file browser temp files a crash left behind
+        files.sweep_tmp(settings.tmp_dir)
         real_adb = adb
         if real_adb is None:
             real_adb = Adb(settings.adb_key_file)

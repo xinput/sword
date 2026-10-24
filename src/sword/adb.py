@@ -65,11 +65,11 @@ class Adb:
         # -d lets Android accept an older versionCode (only rollback runs ask for it)
         return self._run(["-s", serial, "install", "-r", *(["-d"] if downgrade else []), str(apk)])
 
-    def pull(self, serial: str, remote: str, local: Path) -> Result:
-        return self._run(["-s", serial, "pull", remote, str(local)])
+    def pull(self, serial: str, remote: str, local: Path, timeout: float | None = None) -> Result:
+        return self._run(["-s", serial, "pull", remote, str(local)], timeout)
 
-    def push(self, serial: str, local: Path, remote: str) -> Result:
-        return self._run(["-s", serial, "push", str(local), remote])
+    def push(self, serial: str, local: Path, remote: str, timeout: float | None = None) -> Result:
+        return self._run(["-s", serial, "push", str(local), remote], timeout)
 
 
 def ensure_pubkey(key_file: Path, cache_dir: Path, binary: str = "adb") -> Path:
@@ -96,6 +96,8 @@ class FakeAdb:
         self.calls: list[tuple] = []
         self.states: list[str] = ["device"]
         self.fail_on: set[str] = set()
+        # (action, timeout) per pull and push, kept apart from `calls` so their tuples stay as they are
+        self.transfer_timeouts: list[tuple[str, float | None]] = []
 
     @staticmethod
     def _ok(stdout: str = "") -> Result:
@@ -158,10 +160,12 @@ class FakeAdb:
         # like a real install: a "Failure [...]" line in the output fails it
         return Result(not _looks_failed(reply), reply, "", 0)
 
-    def pull(self, serial: str, remote: str, local: Path) -> Result:
+    def pull(self, serial: str, remote: str, local: Path, timeout: float | None = None) -> Result:
         self.calls.append(("pull", serial, remote, str(local)))
+        self.transfer_timeouts.append(("pull", timeout))
         return self._simple(f"pull {serial} {remote} {local}")
 
-    def push(self, serial: str, local: Path, remote: str) -> Result:
+    def push(self, serial: str, local: Path, remote: str, timeout: float | None = None) -> Result:
         self.calls.append(("push", serial, local, remote))
+        self.transfer_timeouts.append(("push", timeout))
         return self._simple(f"push {serial} {local} {remote}")
