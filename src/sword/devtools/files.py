@@ -1,15 +1,21 @@
-"""File browser: path guard for /sdcard, toybox `ls` parser, sectioned reads that resolve symlinks, temp streaming."""
+"""File browser: path guard for /sdcard, toybox `ls` parser, sectioned reads that resolve symlinks, temp streaming,
+writes (delete, rename, move, mkdir, upload) on resolved paths."""
 
 import logging
 import posixpath
 import re
 import shlex
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
+import python_multipart
+from python_multipart.multipart import parse_options_header
+from starlette.concurrency import run_in_threadpool
+
+from sword.adb import Result
 from sword.devtools.live import run_sections
 
 log = logging.getLogger(__name__)
@@ -17,6 +23,9 @@ log = logging.getLogger(__name__)
 ROOT = "/sdcard"
 VIEW_LIMIT = 1024 * 1024
 DOWNLOAD_LIMIT = 2 * 1024**3
+UPLOAD_LIMIT = 2 * 1024**3
+# the text fields of an upload form (path, overwrite) together
+FIELDS_LIMIT = 64 * 1024
 CHUNK = 64 * 1024
 FORBIDDEN = ("\x00", "\n", "\r")
 # temp files under <data>/tmp; swept at startup
@@ -29,9 +38,23 @@ LS_RE = re.compile(
     r"(?P<mtime>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)(?:\.\d+)?\s+(?P<zone>[+-]\d{4}) (?P<name>.+)$"
 )
 KINDS = {"d": "dir", "-": "file", "l": "link"}
+# `/sdcard` itself is a link to one of these; anything wider (`/storage`, `/`) would let foreign paths pass
+REAL_ROOT_RE = re.compile(r"^/storage/(emulated/\d+|self/primary)$")
+# the mode column of `ls -ld`: its first character is the type
+MODE_RE = re.compile(r"^[-dlcbps][-rwxsStT]{9}")
+# rm of a big folder or mv across a FUSE mount can take a while
+WRITE_TIMEOUT = 120
 
 
 class PathError(ValueError):
+    pass
+
+
+class ListingFormatError(Exception):
+    pass
+
+
+class UploadTooLarge(Exception):
     pass
 
 
@@ -120,6 +143,23 @@ def _under_root(real: str, real_root: str) -> str | None:
     return None
 
 
+def _real_root(out: str) -> str:
+    """The `readlink -f /sdcard` answer when it is a user storage mount, else ROOT (so only /sdcard/... passes)."""
+    root = out.strip()
+    return root if REAL_ROOT_RE.fullmatch(root) else ROOT
+
+
+def _checked(path: str, out: str, real_root: str) -> str:
+    """A `readlink -f` answer for `path`, refused unless normalized and under the root. Raises PathError or
+    FileNotFoundError."""
+    real = out.strip()
+    if not real:
+        raise FileNotFoundError(path)
+    if real != posixpath.normpath(real) or _under_root(real, real_root) is None:
+        raise PathError(f"{path} leads outside {ROOT}")
+    return real
+
+
 def _resolve(adb: Any, serial: str, path: str) -> tuple[str, str]:
     """(real path, real root) of `path` from one shell call. Raises PathError or FileNotFoundError.
 
@@ -127,21 +167,16 @@ def _resolve(adb: Any, serial: str, path: str) -> tuple[str, str]:
     caller then works on the returned real path, not on `path`.
     """
     out = run_sections(adb, serial, {"root": f"readlink -f {ROOT}", "real": f"readlink -f {shlex.quote(path)}"})
-    real, root = out["real"].strip(), out["root"].strip()
-    # only a storage mount counts as the real root: an answer like "/" would let every path pass
-    real_root = root if root.startswith("/storage/") and root == posixpath.normpath(root) else ROOT
-    if not real:
-        raise FileNotFoundError(path)
-    if real != posixpath.normpath(real) or _under_root(real, real_root) is None:
-        raise PathError(f"{path} leads outside {ROOT}")
-    return real, real_root
+    real_root = _real_root(out["root"])
+    return _checked(path, out["real"], real_root), real_root
 
 
 def read_listing(adb: Any, serial: str, path: str) -> Listing:
     """The folder `path` (from safe_path); link entries are resolved in a third call, only when there are any.
 
     Raises NotADirectoryError for a missing folder or a file (toybox `readlink -f` still prints a path whose last
-    component is missing), PermissionError with ls's message when the folder cannot be listed.
+    component is missing), PermissionError with ls's message when the folder cannot be listed, ListingFormatError
+    when ls printed something else that the parser does not understand.
     """
     real, real_root = _resolve(adb, serial, path)
     q = shlex.quote(real)
@@ -151,10 +186,15 @@ def read_listing(adb: Any, serial: str, path: str) -> Listing:
     )
     if out["isdir"].strip() != "dir":
         raise NotADirectoryError(path)
-    # a readable folder lists at least `.`; anything else is ls's error (permission denied, say)
+    # a readable folder lists at least `.`; anything else is ls's error or a format the parser does not know
     if not any(LS_RE.match(line) for line in out["ls"].splitlines()):
         lines = out["ls"].strip().splitlines()
-        raise PermissionError(lines[0] if lines else "no output")
+        first = lines[0] if lines else "no output"
+        if "Permission denied" in out["ls"]:
+            log.warning("cannot list %s: %s", real, first)
+            raise PermissionError(first)
+        log.warning("cannot list %s: unrecognized listing format: %r", real, first)
+        raise ListingFormatError(f"unrecognized listing format: {first}")
     entries = parse_ls(out["ls"])
     links = [e for e in entries if e.kind == "link"]
     if links:
@@ -236,3 +276,247 @@ class TempStream:
 
     def __del__(self) -> None:
         self.close()
+
+
+# -- writes ----------------------------------------------------------------------
+# Each write resolves every path it touches in ONE sectioned call, together with its existence and type checks, and
+# then runs its command on the resolved real paths. A path being replaced by a link between the two calls is the
+# residual window, as for the reads; `mv -n` still never overwrites.
+
+
+def _kind(out: str) -> str | None:
+    """The type character from `ls -ld` output, None when the path does not exist (ls printed nothing)."""
+    line = out.strip().splitlines()[0] if out.strip() else ""
+    return line[0] if MODE_RE.match(line) else None
+
+
+def _lsd(path: str) -> str:
+    # lstat: a link (even a dangling one) is seen as itself, not as its target
+    return f"ls -ld {shlex.quote(path)} 2>/dev/null"
+
+
+def _isdir(path: str) -> str:
+    return f"test -d {shlex.quote(path)} && echo dir"
+
+
+def _resolve_write(
+    adb: Any, serial: str, links: dict[str, str], checks: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str], str]:
+    """(real paths of `links`, output of `checks`, real root) from one shell call.
+
+    `links` maps a section name to a path for `readlink -f`; every real path must lie under the root. Raises
+    PathError or FileNotFoundError.
+    """
+    out = run_sections(
+        adb,
+        serial,
+        {"root": f"readlink -f {ROOT}", **{k: f"readlink -f {shlex.quote(p)}" for k, p in links.items()}, **checks},
+    )
+    real_root = _real_root(out["root"])
+    reals = {k: _checked(p, out[k], real_root) for k, p in links.items()}
+    return reals, {k: out[k] for k in checks}, real_root
+
+
+def _entry(path: str) -> tuple[str, str]:
+    """(parent, name) of a path below the root: a write acts on the entry itself, so only its parent is resolved."""
+    if path == ROOT:
+        raise PathError(f"{ROOT} itself cannot be changed")
+    return posixpath.dirname(path), posixpath.basename(path)
+
+
+def delete(adb: Any, serial: str, path: str) -> Result:
+    """`rm -f` a file or link (never its target), `rm -rf` a folder. Raises PathError, FileNotFoundError."""
+    parent, name = _entry(path)
+    reals, out, real_root = _resolve_write(adb, serial, {"parent": parent}, {"kind": _lsd(path)})
+    real = posixpath.join(reals["parent"], name)
+    # by user path _entry refused the root already; this catches a parent that resolves to the root's parent
+    if _under_root(real, real_root) in (None, ROOT):
+        raise PathError(f"{ROOT} itself cannot be deleted")
+    kind = _kind(out["kind"])
+    if kind is None:
+        raise FileNotFoundError(path)
+    flags = "-rf" if kind == "d" else "-f"
+    return adb.shell(serial, f"rm {flags} -- {shlex.quote(real)}", timeout=WRITE_TIMEOUT)
+
+
+def rename(adb: Any, serial: str, path: str, new_name: str) -> Result:
+    """`mv -n` within the same folder. Raises PathError, FileNotFoundError, FileExistsError."""
+    parent, _ = _entry(path)
+    dest = posixpath.join(parent, safe_name(new_name))
+    reals, out, _ = _resolve_write(adb, serial, {"parent": parent}, {"kind": _lsd(path), "dest": _lsd(dest)})
+    if _kind(out["kind"]) is None:
+        raise FileNotFoundError(path)
+    if _kind(out["dest"]) is not None:
+        raise FileExistsError(dest)
+    src = posixpath.join(reals["parent"], posixpath.basename(path))
+    dst = posixpath.join(reals["parent"], new_name)
+    return adb.shell(serial, f"mv -n -- {shlex.quote(src)} {shlex.quote(dst)}", timeout=WRITE_TIMEOUT)
+
+
+def move_dest(path: str, target: str) -> str:
+    """Where `path` lands when moved into the folder `target` (both from safe_path)."""
+    return posixpath.join(target, posixpath.basename(path))
+
+
+def move(adb: Any, serial: str, path: str, target: str) -> Result:
+    """`mv -n` into the existing folder `target`; a folder never into itself or below itself.
+
+    Raises PathError, FileNotFoundError, NotADirectoryError (target), FileExistsError.
+    """
+    parent, name = _entry(path)
+    dest = move_dest(path, target)
+    reals, out, _ = _resolve_write(
+        adb,
+        serial,
+        {"parent": parent, "target": target},
+        {"kind": _lsd(path), "isdir": _isdir(target), "dest": _lsd(dest)},
+    )
+    kind = _kind(out["kind"])
+    if kind is None:
+        raise FileNotFoundError(path)
+    if out["isdir"].strip() != "dir":
+        raise NotADirectoryError(target)
+    src = posixpath.join(reals["parent"], name)
+    # resolved paths with a trailing slash: /a/b is inside /a, /ab is not; a link to a folder moves as a link
+    if kind == "d" and (reals["target"] + "/").startswith(src + "/"):
+        raise PathError(f"{path} cannot be moved into itself")
+    if _kind(out["dest"]) is not None:
+        raise FileExistsError(dest)
+    dst = posixpath.join(reals["target"], name)
+    return adb.shell(serial, f"mv -n -- {shlex.quote(src)} {shlex.quote(dst)}", timeout=WRITE_TIMEOUT)
+
+
+def _new_entry(adb: Any, serial: str, folder: str, name: str) -> tuple[str, str | None]:
+    """(real path of `folder`/`name`, its `ls -ld` type or None) after checking that `folder` is a folder under the
+    root. Raises PathError, FileNotFoundError, NotADirectoryError."""
+    dest = posixpath.join(folder, safe_name(name))
+    reals, out, _ = _resolve_write(adb, serial, {"folder": folder}, {"isdir": _isdir(folder), "dest": _lsd(dest)})
+    if out["isdir"].strip() != "dir":
+        raise NotADirectoryError(folder)
+    return posixpath.join(reals["folder"], name), _kind(out["dest"])
+
+
+def mkdir(adb: Any, serial: str, folder: str, name: str) -> Result:
+    """`mkdir` a new folder `name` in `folder`. Raises PathError, FileNotFoundError, NotADirectoryError,
+    FileExistsError."""
+    real, kind = _new_entry(adb, serial, folder, name)
+    if kind is not None:
+        raise FileExistsError(posixpath.join(folder, name))
+    return adb.shell(serial, f"mkdir -- {shlex.quote(real)}", timeout=10)
+
+
+def push(adb: Any, serial: str, local: Path, folder: str, name: str, overwrite: bool) -> Result:
+    """`adb push` the temp file `local` to `folder`/`name`; an existing file only with `overwrite`.
+
+    A folder or link is never overwritten: adb would push into the folder or write through the link, wherever it
+    points. Raises PathError, FileNotFoundError, NotADirectoryError, FileExistsError.
+    """
+    real, kind = _new_entry(adb, serial, folder, name)
+    dest = posixpath.join(folder, name)
+    if kind is not None and not (overwrite and kind == "-"):
+        raise FileExistsError(dest if kind == "-" else f"{dest} (not a file)")
+    return adb.push(serial, local, real, timeout=transfer_timeout(local.stat().st_size))
+
+
+# -- upload body -------------------------------------------------------------------
+
+
+@dataclass
+class Upload:
+    fields: dict[str, str] = field(default_factory=dict)
+    # the client's file name as sent (None without a `file` part)
+    filename: str | None = None
+    size: int = 0
+
+
+def client_basename(filename: str) -> str:
+    """The last component of a client file name: some browsers send a full (even Windows) path."""
+    return re.split(r"[/\\]", filename)[-1]
+
+
+async def receive_upload(chunks: AsyncIterator[bytes], content_type: str, out: BinaryIO, limit: int) -> Upload:
+    """Stream a multipart body: the one `file` part goes to `out`, counted, the other parts are small text fields.
+
+    Raises UploadTooLarge as soon as the file passes `limit` bytes, ValueError for a malformed body. Nothing is
+    buffered beyond one received chunk; the writes run in the threadpool.
+    """
+    _, params = parse_options_header(content_type)
+    boundary = params.get(b"boundary")
+    if not boundary:
+        raise ValueError("not a multipart form")
+    up = Upload()
+    part: dict[str, Any] = {}
+    headers: list[tuple[bytes, bytes]] = []
+    pending: list[bytes] = []
+    texts: dict[str, bytearray] = {}
+    fields_size = 0
+    header = [b"", b""]
+
+    def on_part_begin() -> None:
+        part.clear()
+        headers.clear()
+
+    def on_header_field(data: bytes, start: int, end: int) -> None:
+        header[0] += data[start:end]
+
+    def on_header_value(data: bytes, start: int, end: int) -> None:
+        header[1] += data[start:end]
+
+    def on_header_end() -> None:
+        headers.append((header[0].lower(), header[1]))
+        header[0], header[1] = b"", b""
+
+    def on_headers_finished() -> None:
+        disposition = next((v for k, v in headers if k == b"content-disposition"), b"")
+        _, opts = parse_options_header(disposition)
+        name = opts.get(b"name", b"").decode("utf-8", "replace")
+        if b"filename" in opts:
+            if name != "file" or up.filename is not None:
+                raise ValueError("only one file part named `file` is accepted")
+            up.filename = opts[b"filename"].decode("utf-8", "replace")
+            part["file"] = True
+        else:
+            part["file"] = False
+            texts.setdefault(name, bytearray())
+        part["name"] = name
+
+    def on_part_data(data: bytes, start: int, end: int) -> None:
+        nonlocal fields_size
+        if part.get("file"):
+            up.size += end - start
+            if up.size <= limit:
+                pending.append(data[start:end])
+        else:
+            fields_size += end - start
+            if fields_size > FIELDS_LIMIT:
+                raise ValueError("form fields too large")
+            texts[part["name"]] += data[start:end]
+
+    parser = python_multipart.MultipartParser(
+        boundary,
+        {
+            "on_part_begin": on_part_begin,
+            "on_header_field": on_header_field,
+            "on_header_value": on_header_value,
+            "on_header_end": on_header_end,
+            "on_headers_finished": on_headers_finished,
+            "on_part_data": on_part_data,
+        },
+    )
+    try:
+        async for chunk in chunks:
+            parser.write(chunk)
+            if up.size > limit:
+                raise UploadTooLarge(f"the file is larger than {limit} bytes")
+            if pending:
+                data = b"".join(pending)
+                pending.clear()
+                await run_in_threadpool(out.write, data)
+        parser.finalize()
+    except python_multipart.exceptions.MultipartParseError as e:
+        raise ValueError(f"malformed multipart body: {e}") from None
+    try:
+        up.fields = {k: v.decode("utf-8") for k, v in texts.items()}
+    except UnicodeDecodeError:
+        raise ValueError("form fields must be UTF-8") from None
+    return up

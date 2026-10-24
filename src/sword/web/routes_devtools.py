@@ -13,6 +13,7 @@ from urllib.parse import quote, urlencode
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 
 from sword.adb import Result
 from sword.config import PACKAGE_RE, Config, ConfigError, Device, Profile, resolve_profile, set_member
@@ -216,10 +217,19 @@ def package_profile(request: Request, name: str, package: str, choice: Annotated
     return redirect(f"/devices/{device.name}/packages/{pkg}", f"profile {profile}: {pkg} set to {choice}")
 
 
-def _device_write(st: AppState, device: Device, action: str, pkg: str, run: Callable[[str], str | None]) -> Response:
+def _device_write(
+    st: AppState,
+    device: Device,
+    action: str,
+    pkg: str,
+    run: Callable[[str], str | None],
+    back: str | None = None,
+) -> Response:
     """Run `run(serial) -> error | None` under the device lock (never waiting) and audit the result.
 
-    409 while a run holds the lock, 503 when the device is offline; a failed command flashes its error.
+    409 while a run holds the lock, 503 when the device is offline; a failed command flashes its error. `pkg` is
+    the audited target (a package or a path); `back` the page to return to, the package page by default. An
+    HTTPException raised by `run` (a refusal) passes through unaudited.
     """
     with st.manager.device_lock(device.name) as held:
         if not held:
@@ -230,7 +240,7 @@ def _device_write(st: AppState, device: Device, action: str, pkg: str, run: Call
             audit(st.sessions, device.name, action, pkg, e.reason)
             raise HTTPException(503, f"{device.name} is offline: {e.reason}") from None
     audit(st.sessions, device.name, action, pkg, error)
-    url = f"/devices/{device.name}/packages/{pkg}"
+    url = back or f"/devices/{device.name}/packages/{pkg}"
     return redirect(url, f"{action} {pkg}: ok" if error is None else f"{action} failed: {error}")
 
 
@@ -284,7 +294,7 @@ def package_force_stop(request: Request, name: str, package: str) -> Response:
 
 
 # -- file browser ----------------------------------------------------------------------
-# reads only: no device lock, no audit rows
+# reads take no device lock and write no audit rows; writes go through _device_write like the package actions
 
 
 def _path(raw: str) -> str:
@@ -376,9 +386,17 @@ def device_files_live(request: Request, name: str, path: str = "") -> Response:
         status, error = 404, f"no such folder: {p}"
     except PermissionError as e:
         status, error = 403, f"cannot list {p}: {e}"
+    except fs.ListingFormatError as e:
+        status, error = 502, f"cannot list {p}: {e}"
     else:
-        q = {e.name: urlencode({"path": posixpath.join(p, e.name)}) for e in listing.entries}
-        return render(request, "partials/files_live.html", **{**ctx, "entries": listing.entries, "q": q})
+        paths = {e.name: posixpath.join(p, e.name) for e in listing.entries}
+        q = {name: urlencode({"path": full}) for name, full in paths.items()}
+        folders = [paths[e.name] for e in listing.entries if e.kind == "dir"]
+        return render(
+            request,
+            "partials/files_live.html",
+            **{**ctx, "entries": listing.entries, "q": q, "paths": paths, "folders": folders, "here": p},
+        )
     if not request.headers.get("HX-Request"):
         raise HTTPException(status, error)
     # htmx swaps only 2xx answers: the page would stay on "Reading the device"
@@ -448,3 +466,129 @@ def device_file_download(request: Request, name: str, path: str = "") -> Respons
         media_type="application/octet-stream",
         headers={"Content-Disposition": disposition, "Content-Length": str(size)},
     )
+
+
+def _folder_url(device: Device, folder: str) -> str:
+    return f"/devices/{device.name}/files?{urlencode({'path': folder})}"
+
+
+def _file_write(
+    st: AppState, device: Device, action: str, target: str, folder: str, op: Callable[[Any, str], Result]
+) -> Response:
+    """`op(adb, serial) -> Result` as a device write; its refusals map to 400 / 404 / 409 and are not audited."""
+    adb = st.manager.adb
+
+    def run(ser: str) -> str | None:
+        try:
+            r = op(adb, ser)
+        except fs.PathError as e:
+            raise HTTPException(400, str(e)) from None
+        except NotADirectoryError as e:
+            raise HTTPException(404, f"no such folder: {e}") from None
+        except FileNotFoundError as e:
+            raise HTTPException(404, f"{e} not found on {device.name}") from None
+        except FileExistsError as e:
+            raise HTTPException(409, f"{e} already exists") from None
+        return None if r.ok else _failure(r)
+
+    return _device_write(st, device, action, target, run, _folder_url(device, folder))
+
+
+def _name(raw: str) -> str:
+    # before any shell call, like _path
+    try:
+        return fs.safe_name(raw)
+    except fs.PathError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+def _entry_path(raw: str) -> str:
+    p = _path(raw)
+    if p == fs.ROOT:
+        raise HTTPException(400, f"{fs.ROOT} itself cannot be changed")
+    return p
+
+
+@router.post("/devices/{name}/files/delete")
+def file_delete(request: Request, name: str, path: Annotated[str, Form()] = "") -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    p = _entry_path(path)
+    return _file_write(st, device, "delete", p, posixpath.dirname(p), lambda adb, ser: fs.delete(adb, ser, p))
+
+
+@router.post("/devices/{name}/files/rename")
+def file_rename(
+    request: Request, name: str, path: Annotated[str, Form()] = "", new_name: Annotated[str, Form()] = ""
+) -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    p, new = _entry_path(path), _name(new_name)
+    parent = posixpath.dirname(p)
+    target = f"{p} -> {posixpath.join(parent, new)}"
+    return _file_write(st, device, "rename", target, parent, lambda adb, ser: fs.rename(adb, ser, p, new))
+
+
+@router.post("/devices/{name}/files/move")
+def file_move(
+    request: Request, name: str, path: Annotated[str, Form()] = "", target: Annotated[str, Form()] = ""
+) -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    p, t = _entry_path(path), _path(target)
+    audit_target = f"{p} -> {fs.move_dest(p, t)}"
+    return _file_write(st, device, "move", audit_target, posixpath.dirname(p), lambda adb, ser: fs.move(adb, ser, p, t))
+
+
+@router.post("/devices/{name}/files/mkdir")
+def file_mkdir(
+    request: Request, name: str, path: Annotated[str, Form()] = "", new: Annotated[str, Form(alias="name")] = ""
+) -> Response:
+    # the form field `name` is the new folder; the path parameter `name` is the device
+    st = get_state(request)
+    device = _device(st, name)
+    folder, n = _path(path), _name(new)
+    target = posixpath.join(folder, n)
+    return _file_write(st, device, "mkdir", target, folder, lambda adb, ser: fs.mkdir(adb, ser, folder, n))
+
+
+@router.post("/devices/{name}/files/upload")
+async def file_upload(request: Request, name: str) -> Response:
+    """Multipart `file`, `path` (folder), `overwrite`: streamed to <data>/tmp, then pushed under the device lock.
+
+    The body is parsed here, not by FastAPI, so the 2 GiB limit holds while it arrives (413) instead of after the
+    whole body sat in a spooled temp file.
+    """
+    st = get_state(request)
+    device = _device(st, name)
+    tmp = st.settings.tmp_dir
+    tmp.mkdir(parents=True, exist_ok=True)
+    # never derived from the client's name
+    local = tmp / f"{fs.PUSH_PREFIX}{secrets.token_hex(16)}"
+    try:
+        with local.open("xb") as out:
+            try:
+                up = await fs.receive_upload(
+                    request.stream(), request.headers.get("content-type", ""), out, fs.UPLOAD_LIMIT
+                )
+            except fs.UploadTooLarge:
+                raise HTTPException(413, "the file is larger than 2 GiB") from None
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+        if up.filename is None:
+            raise HTTPException(400, "no file given")
+        folder, n = _path(up.fields.get("path", "")), _name(fs.client_basename(up.filename))
+        overwrite = up.fields.get("overwrite", "") not in ("", "0", "false", "off")
+        target = posixpath.join(folder, n)
+        # blocking adb calls: off the event loop
+        return await run_in_threadpool(
+            _file_write,
+            st,
+            device,
+            "upload",
+            target,
+            folder,
+            lambda adb, ser: fs.push(adb, ser, local, folder, n, overwrite),
+        )
+    finally:
+        local.unlink(missing_ok=True)

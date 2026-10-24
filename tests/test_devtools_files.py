@@ -543,7 +543,18 @@ HX = {"HX-Request": "true"}
     [
         ({}, "/sdcard/Movies/gone", 404, "no such folder: /sdcard/Movies/gone"),
         (real("/sdcard/a.txt"), "/sdcard/a.txt", 404, "no such folder: /sdcard/a.txt"),
-        (folder("/sdcard/locked", "ls: denied\n"), "/sdcard/locked", 403, "cannot list /sdcard/locked: ls: denied"),
+        (
+            folder("/sdcard/locked", "ls: /x: Permission denied\n"),
+            "/sdcard/locked",
+            403,
+            "cannot list /sdcard/locked: ls: /x: Permission denied",
+        ),
+        (
+            folder("/sdcard/odd", "ls: odd\n"),
+            "/sdcard/odd",
+            502,
+            "cannot list /sdcard/odd: unrecognized listing format",
+        ),
         (real("/sdcard/evil", "/data"), "/sdcard/evil", 400, "/sdcard/evil leads outside /sdcard"),
     ],
 )
@@ -559,7 +570,7 @@ def test_listing_error_htmx_200_with_message(make_client, cmds, path, status, me
 
 
 def test_listing_error_at_root_links_root(make_client):
-    client, _, dev = setup(make_client, folder("/sdcard", "ls: denied\n"))
+    client, _, dev = setup(make_client, folder("/sdcard", "ls: Permission denied\n"))
     r = client.get(f"/devices/{dev}/files/live", headers=HX)
     assert r.status_code == 200 and f'href="/devices/{dev}/files?path=%2Fsdcard"' in r.text
 
@@ -569,3 +580,509 @@ def test_listing_offline_htmx_200(make_client):
     adb.states = ["offline"]
     r = client.get(f"/devices/{dev}/files/live", headers=HX)
     assert r.status_code == 200 and "offline" in r.text
+
+
+# -- listing errors and real root (carried from the listing review) ----------------
+
+
+def test_listing_permission_denied_logs_warning(make_client, caplog):
+    path = "/sdcard/Android/data"
+    client, _, dev = setup(make_client, folder(path, f"ls: {rp(path)}/: Permission denied\n"))
+    with caplog.at_level("WARNING", logger="sword.devtools.files"):
+        r = client.get(f"/devices/{dev}/files/live", params={"path": path})
+    assert r.status_code == 403 and "Permission denied" in r.text
+    assert [r.levelname for r in caplog.records if "cannot list" in r.message] == ["WARNING"]
+
+
+def test_listing_unrecognized_format_is_not_permission(make_client, caplog):
+    path = "/sdcard/odd"
+    client, _, dev = setup(make_client, folder(path, "d????????? odd listing\n"))
+    with caplog.at_level("WARNING", logger="sword.devtools.files"):
+        r = client.get(f"/devices/{dev}/files/live", params={"path": path})
+    assert r.status_code == 502
+    assert "unrecognized listing format" in r.text and "ermission" not in r.text
+    assert [r.levelname for r in caplog.records if "unrecognized listing format" in r.message] == ["WARNING"]
+
+
+@pytest.mark.parametrize("root", ["/storage/emulated", "/storage", "/storage/emulated/0/x", "/storage/self"])
+def test_real_root_must_be_a_user_storage(make_client, root):
+    # a resolved path under a too-wide "root" must not pass
+    client, adb, dev = setup(make_client, real("/sdcard/evil", f"{root}/evil"))
+    adb.cmds["readlink -f /sdcard"] = root + "\n"
+    assert client.get(f"/devices/{dev}/files/live", params={"path": "/sdcard/evil"}).status_code == 400
+
+
+@pytest.mark.parametrize("root", ["/storage/emulated/0", "/storage/emulated/10", "/storage/self/primary"])
+def test_real_root_accepted(make_client, root):
+    path = "/sdcard/x"
+    q = shlex.quote(f"{root}/x")
+    cmds = {
+        **real(path, f"{root}/x"),
+        f"test -d {q} && echo dir": "dir\n",
+        f"ls -la --full-time {shlex.quote(root + '/x/')} 2>&1": DOT,
+    }
+    client, adb, dev = setup(make_client, cmds)
+    adb.cmds["readlink -f /sdcard"] = root + "\n"
+    assert client.get(f"/devices/{dev}/files/live", params={"path": path}).status_code == 200
+
+
+# -- writes ----------------------------------------------------------------------
+
+
+def lsd(path: str, kind: str = "-") -> dict[str, str]:
+    """The `ls -ld` reply for an existing `path` of the given type character."""
+    return {f"ls -ld {shlex.quote(path)} 2>/dev/null": f"{kind}rw-rw---- 1 root sdcard_rw 5 2026-10-20 12:34 {path}\n"}
+
+
+def isdir(path: str) -> dict[str, str]:
+    return {f"test -d {shlex.quote(path)} && echo dir": "dir\n"}
+
+
+def expect(script: str, sections: list[tuple[str, str]]) -> None:
+    """`script` is exactly these sections in one sectioned call."""
+    mark = re.search(r"echo (@@SWORD\w+?@@)", script).group(1)
+    assert script == "; ".join(f"echo {mark}{name}@@; {cmd}" for name, cmd in sections)
+
+
+def kinds(adb) -> list[str]:
+    return [c[0] for c in adb.calls]
+
+
+def location(r) -> str:
+    return r.headers["location"]
+
+
+def folder_url(dev: str, path: str) -> str:
+    return f"/devices/{dev}/files?path={quote(path, safe='')}"
+
+
+class WriteAdb(FilesAdb):
+    """Records what each push carried, read from the temp file while it still exists."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.pushed: list[bytes] = []
+        self.push_ok = True
+
+    def push(self, serial, local, remote, timeout=None):
+        self.calls.append(("push", serial, Path(local), remote))
+        self.transfer_timeouts.append(("push", timeout))
+        self.pushed.append(Path(local).read_bytes())
+        return self._ok() if self.push_ok else self._failed()
+
+
+def wsetup(make_client, cmds=None):
+    client = make_client()
+    sw = client.app.state.sword
+    sw.manager.adb = adb = WriteAdb(cmds)
+    return client, adb, sw.config.devices[0].name
+
+
+def audits(client) -> list[str]:
+    with client.app.state.sword.sessions() as s:
+        msgs = s.scalars(select(LogRow.message).order_by(LogRow.id)).all()
+    return [m for m in msgs if m.startswith("audit ")]
+
+
+def flash(r) -> str:
+    from urllib.parse import unquote
+
+    # the cookie jar keeps the quotes a cookie value with spaces gets; the app's cookie parser drops them
+    return unquote(r.cookies.get("flash", "").strip('"'))
+
+
+ROOTQ = ("root", "readlink -f /sdcard")
+
+
+def upload_sections(folder: str, name: str) -> list[tuple[str, str]]:
+    q = shlex.quote(folder)
+    return [
+        ROOTQ,
+        ("folder", f"readlink -f {q}"),
+        ("isdir", f"test -d {q} && echo dir"),
+        ("dest", f"ls -ld {shlex.quote(folder + '/' + name)} 2>/dev/null"),
+    ]
+
+
+def test_upload_push_and_temp_removed(make_client):
+    folder_, name = "/sdcard/Movies", "a b; $(id) `x` ä.mkv"
+    data = bytes(range(256)) * 1000
+    client, adb, dev = wsetup(make_client, {**real(folder_), **isdir(folder_)})
+    r = client.post(f"/devices/{dev}/files/upload", data={"path": folder_}, files={"file": (name, data)})
+    assert r.status_code == 303, r.text
+    assert location(r) == folder_url(dev, folder_)
+    assert flash(r) == f"upload {folder_}/{name}: ok"
+    assert kinds(adb) == ["connect", "get_state", "shell", "push"]
+    (script,) = shells(adb)
+    expect(script, upload_sections(folder_, name))
+    assert f"{folder_}/{name}" in words(script)
+    push = adb.calls[-1]
+    local = push[2]
+    # pushed to the real path the root check accepted, from a random temp name
+    assert push[3] == f"{rp(folder_)}/{name}"
+    assert local.parent == client.app.state.sword.settings.tmp_dir and local.name.startswith("push-")
+    assert "mkv" not in local.name
+    assert adb.pushed == [data]
+    assert adb.transfer_timeouts == [("push", f.transfer_timeout(len(data)))]
+    assert tmp_files(client) == []
+
+
+def test_upload_uses_client_basename_only(make_client):
+    folder_ = "/sdcard"
+    client, adb, dev = wsetup(make_client, {**real(folder_), **isdir(folder_)})
+    for sent in ("C:\\Users\\me\\b.txt", "../../x/b.txt"):
+        r = client.post(f"/devices/{dev}/files/upload", data={"path": folder_}, files={"file": (sent, b"z")})
+        assert r.status_code == 303
+    assert [c[3] for c in adb.calls if c[0] == "push"] == [f"{REAL}/b.txt"] * 2
+
+
+def test_upload_409_existing_without_overwrite(make_client):
+    folder_, name = "/sdcard", "a.txt"
+    dest = f"{folder_}/{name}"
+    client, adb, dev = wsetup(make_client, {**real(folder_), **isdir(folder_), **lsd(dest)})
+    r = client.post(f"/devices/{dev}/files/upload", data={"path": folder_}, files={"file": (name, b"x")})
+    assert r.status_code == 409 and dest in r.json()["detail"]
+    assert "push" not in kinds(adb)
+    assert tmp_files(client) == [] and audits(client) == []
+    # overwrite replaces a regular file
+    r = client.post(
+        f"/devices/{dev}/files/upload", data={"path": folder_, "overwrite": "on"}, files={"file": (name, b"x")}
+    )
+    assert r.status_code == 303 and adb.calls[-1][3] == f"{REAL}/{name}"
+    assert tmp_files(client) == []
+
+
+@pytest.mark.parametrize("kind", ["d", "l"])
+def test_upload_never_overwrites_folder_or_link(make_client, kind):
+    # a push onto a link would write through it, wherever it points
+    folder_, name = "/sdcard", "a"
+    client, adb, dev = wsetup(make_client, {**real(folder_), **isdir(folder_), **lsd(f"{folder_}/{name}", kind)})
+    r = client.post(
+        f"/devices/{dev}/files/upload", data={"path": folder_, "overwrite": "on"}, files={"file": (name, b"x")}
+    )
+    assert r.status_code == 409
+    assert "push" not in kinds(adb) and tmp_files(client) == []
+
+
+def test_upload_413_streaming_limit(make_client, monkeypatch):
+    monkeypatch.setattr(f, "UPLOAD_LIMIT", 10)
+    folder_ = "/sdcard"
+    client, adb, dev = wsetup(make_client, {**real(folder_), **isdir(folder_)})
+    r = client.post(f"/devices/{dev}/files/upload", data={"path": folder_}, files={"file": ("a", b"x" * 11)})
+    assert r.status_code == 413
+    assert adb.calls == [] and tmp_files(client) == [] and audits(client) == []
+    r = client.post(f"/devices/{dev}/files/upload", data={"path": folder_}, files={"file": ("a", b"x" * 10)})
+    assert r.status_code == 303 and adb.pushed == [b"x" * 10]
+    assert tmp_files(client) == []
+
+
+def test_upload_hostile_name_refused(make_client):
+    client, adb, dev = wsetup(make_client)
+    # (a line break in a file name arrives percent-encoded from browsers and httpx alike)
+    for name in ("..", ".", "", "x" * 256, "dir/"):
+        r = client.post(f"/devices/{dev}/files/upload", data={"path": "/sdcard"}, files={"file": (name, b"x")})
+        assert r.status_code == 400, name
+    for path in ("/data", "/sdcard/../data", "a\x00b"):
+        r = client.post(f"/devices/{dev}/files/upload", data={"path": path}, files={"file": ("ok", b"x")})
+        assert r.status_code == 400, path
+    r = client.post(f"/devices/{dev}/files/upload", data={"path": "/sdcard"})
+    assert r.status_code == 400
+    assert adb.calls == [] and tmp_files(client) == []
+
+
+def test_upload_folder_outside_root_or_missing(make_client):
+    cmds = {**real("/sdcard/evil", "/data"), **isdir("/sdcard/evil"), **real("/sdcard/a.txt")}
+    client, adb, dev = wsetup(make_client, cmds)
+    r = client.post(f"/devices/{dev}/files/upload", data={"path": "/sdcard/evil"}, files={"file": ("a", b"x")})
+    assert r.status_code == 400
+    r = client.post(f"/devices/{dev}/files/upload", data={"path": "/sdcard/a.txt"}, files={"file": ("a", b"x")})
+    assert r.status_code == 404
+    assert "push" not in kinds(adb) and tmp_files(client) == []
+
+
+def test_upload_push_failure_flashes_and_removes_temp(make_client):
+    client, adb, dev = wsetup(make_client, {**real("/sdcard"), **isdir("/sdcard")})
+    adb.push_ok = False
+    r = client.post(f"/devices/{dev}/files/upload", data={"path": "/sdcard"}, files={"file": ("a", b"x")})
+    assert r.status_code == 303 and flash(r) == "upload failed: failed"
+    assert audits(client) == ["audit upload /sdcard/a: failed"]
+    assert tmp_files(client) == []
+
+
+def delete_sections(path: str) -> list[tuple[str, str]]:
+    return [
+        ROOTQ,
+        ("parent", f"readlink -f {shlex.quote(path.rsplit('/', 1)[0])}"),
+        ("kind", f"ls -ld {shlex.quote(path)} 2>/dev/null"),
+    ]
+
+
+@pytest.mark.parametrize(("kind", "flags"), [("-", "-f"), ("l", "-f"), ("d", "-rf")])
+def test_delete_file_and_folder_commands(make_client, kind, flags):
+    path = HOSTILE
+    parent = path.rsplit("/", 1)[0]
+    # a link resolves elsewhere: the link itself goes, never its target
+    cmds = {**real(parent), **real(path, f"{REAL}/elsewhere"), **lsd(path, kind)}
+    client, adb, dev = wsetup(make_client, cmds)
+    r = client.post(f"/devices/{dev}/files/delete", data={"path": path})
+    assert r.status_code == 303
+    assert location(r) == folder_url(dev, parent)
+    assert kinds(adb) == ["connect", "get_state", "shell", "shell"]
+    first, second = shells(adb)
+    expect(first, delete_sections(path))
+    assert path in words(first)
+    assert second == f"rm {flags} -- {shlex.quote(rp(path))}"
+    assert words(second) == ["rm", flags, "--", rp(path)]
+    assert audits(client) == [f"audit delete {path}: ok"]
+
+
+def test_delete_missing_404(make_client):
+    client, adb, dev = wsetup(make_client, real("/sdcard"))
+    assert client.post(f"/devices/{dev}/files/delete", data={"path": "/sdcard/gone"}).status_code == 404
+    assert len(shells(adb)) == 1 and audits(client) == []
+
+
+def test_delete_root_refused(make_client):
+    client, adb, dev = wsetup(make_client)
+    for path in ("/sdcard", "", "/sdcard/", "/sdcard/x/..", "/sdcard/."):
+        assert client.post(f"/devices/{dev}/files/delete", data={"path": path}).status_code == 400, path
+    assert adb.calls == []
+
+
+def test_delete_resolved_root_refused(make_client):
+    # /sdcard/up -> /storage/emulated: /sdcard/up/0 is the real root itself
+    path = "/sdcard/up/0"
+    client, adb, dev = wsetup(make_client, {**real("/sdcard/up", "/storage/emulated"), **lsd(path, "d")})
+    assert client.post(f"/devices/{dev}/files/delete", data={"path": path}).status_code == 400
+    assert len(shells(adb)) == 1 and audits(client) == []
+
+
+def test_delete_outside_root_refused(make_client):
+    client, adb, dev = wsetup(make_client, {**real("/sdcard/evil", "/data"), **lsd("/sdcard/evil/x")})
+    for path in ("/data/x", "../data", "/sdcard/../data", "a\nb"):
+        assert client.post(f"/devices/{dev}/files/delete", data={"path": path}).status_code == 400
+    assert adb.calls == []
+    assert client.post(f"/devices/{dev}/files/delete", data={"path": "/sdcard/evil/x"}).status_code == 400
+    assert not [c for c in shells(adb) if c.startswith("rm")]
+    assert audits(client) == []
+
+
+def test_rename_and_move_quote_args(make_client):
+    src, new = HOSTILE, "n$(id) 'x' ä"
+    parent = src.rsplit("/", 1)[0]
+    dst = f"{parent}/{new}"
+    client, adb, dev = wsetup(make_client, {**real(parent), **lsd(src)})
+    r = client.post(f"/devices/{dev}/files/rename", data={"path": src, "new_name": new})
+    assert r.status_code == 303 and location(r) == folder_url(dev, parent)
+    first, second = shells(adb)
+    expect(
+        first,
+        [
+            ROOTQ,
+            ("parent", f"readlink -f {shlex.quote(parent)}"),
+            ("kind", f"ls -ld {shlex.quote(src)} 2>/dev/null"),
+            ("dest", f"ls -ld {shlex.quote(dst)} 2>/dev/null"),
+        ],
+    )
+    assert words(second) == ["mv", "-n", "--", rp(src), rp(dst)]
+    assert second == f"mv -n -- {shlex.quote(rp(src))} {shlex.quote(rp(dst))}"
+
+    target = "/sdcard/to `x`"
+    cmds = {**real(parent), **real(target), **isdir(target), **lsd(src, "d")}
+    client, adb, dev = wsetup(make_client, cmds)
+    r = client.post(f"/devices/{dev}/files/move", data={"path": src, "target": target})
+    assert r.status_code == 303 and location(r) == folder_url(dev, parent)
+    name = src.rsplit("/", 1)[1]
+    first, second = shells(adb)
+    expect(
+        first,
+        [
+            ROOTQ,
+            ("parent", f"readlink -f {shlex.quote(parent)}"),
+            ("target", f"readlink -f {shlex.quote(target)}"),
+            ("kind", f"ls -ld {shlex.quote(src)} 2>/dev/null"),
+            ("isdir", f"test -d {shlex.quote(target)} && echo dir"),
+            ("dest", f"ls -ld {shlex.quote(target + '/' + name)} 2>/dev/null"),
+        ],
+    )
+    assert words(second) == ["mv", "-n", "--", rp(src), f"{rp(target)}/{name}"]
+    assert audits(client)[-1] == f"audit move {src} -> {target}/{name}: ok"
+
+
+def test_rename_refuses_bad_names_and_missing_source(make_client):
+    client, adb, dev = wsetup(make_client, real("/sdcard"))
+    for new in ("", ".", "..", "a/b", "a\x00", "x" * 256):
+        r = client.post(f"/devices/{dev}/files/rename", data={"path": "/sdcard/a", "new_name": new})
+        assert r.status_code == 400, new
+    assert client.post(f"/devices/{dev}/files/rename", data={"path": "/sdcard", "new_name": "b"}).status_code == 400
+    assert adb.calls == []
+    r = client.post(f"/devices/{dev}/files/rename", data={"path": "/sdcard/gone", "new_name": "b"})
+    assert r.status_code == 404
+    assert not [c for c in shells(adb) if c.startswith("mv")]
+
+
+def test_rename_target_exists_409(make_client):
+    client, adb, dev = wsetup(make_client, {**real("/sdcard"), **lsd("/sdcard/a"), **lsd("/sdcard/b")})
+    r = client.post(f"/devices/{dev}/files/rename", data={"path": "/sdcard/a", "new_name": "b"})
+    assert r.status_code == 409 and "/sdcard/b" in r.json()["detail"]
+    assert len(shells(adb)) == 1 and audits(client) == []
+
+
+@pytest.mark.parametrize("target", ["/sdcard/a", "/sdcard/a/b", "/sdcard/a/b/c"])
+def test_move_into_itself_refused(make_client, target):
+    cmds = {**real("/sdcard"), **real(target), **isdir(target), **lsd("/sdcard/a", "d")}
+    client, adb, dev = wsetup(make_client, cmds)
+    r = client.post(f"/devices/{dev}/files/move", data={"path": "/sdcard/a", "target": target})
+    assert r.status_code == 400
+    assert len(shells(adb)) == 1 and audits(client) == []
+
+
+def test_move_into_itself_compares_resolved_paths(make_client):
+    # /sdcard/link -> /sdcard/a/b: moving a into the link is moving it into itself
+    target = "/sdcard/link"
+    cmds = {**real("/sdcard"), **real(target, f"{REAL}/a/b"), **isdir(target), **lsd("/sdcard/a", "d")}
+    client, adb, dev = wsetup(make_client, cmds)
+    assert client.post(f"/devices/{dev}/files/move", data={"path": "/sdcard/a", "target": target}).status_code == 400
+    # a sibling sharing the prefix is not inside it
+    cmds = {**real("/sdcard"), **real("/sdcard/ab"), **isdir("/sdcard/ab"), **lsd("/sdcard/a", "d")}
+    client, adb, dev = wsetup(make_client, cmds)
+    r = client.post(f"/devices/{dev}/files/move", data={"path": "/sdcard/a", "target": "/sdcard/ab"})
+    assert r.status_code == 303
+    assert words(shells(adb)[1]) == ["mv", "-n", "--", f"{REAL}/a", f"{REAL}/ab/a"]
+
+
+def test_move_target_exists_409(make_client):
+    cmds = {**real("/sdcard"), **real("/sdcard/t"), **isdir("/sdcard/t"), **lsd("/sdcard/a"), **lsd("/sdcard/t/a")}
+    client, adb, dev = wsetup(make_client, cmds)
+    r = client.post(f"/devices/{dev}/files/move", data={"path": "/sdcard/a", "target": "/sdcard/t"})
+    assert r.status_code == 409 and "/sdcard/t/a" in r.json()["detail"]
+    assert len(shells(adb)) == 1 and audits(client) == []
+
+
+def test_move_target_must_be_folder_under_root(make_client):
+    cmds = {
+        **real("/sdcard"),
+        **lsd("/sdcard/a"),
+        **real("/sdcard/evil", "/data"),
+        **isdir("/sdcard/evil"),
+        **real("/sdcard/f.txt"),
+    }
+    client, adb, dev = wsetup(make_client, cmds)
+    for target in ("/data", "../x", "a\rb"):
+        r = client.post(f"/devices/{dev}/files/move", data={"path": "/sdcard/a", "target": target})
+        assert r.status_code == 400
+    assert adb.calls == []
+    assert (
+        client.post(f"/devices/{dev}/files/move", data={"path": "/sdcard/a", "target": "/sdcard/evil"}).status_code
+        == 400
+    )
+    r = client.post(f"/devices/{dev}/files/move", data={"path": "/sdcard/a", "target": "/sdcard/f.txt"})
+    assert r.status_code == 404
+    assert not [c for c in shells(adb) if c.startswith("mv")]
+
+
+def test_mkdir_name_rules(make_client):
+    folder_ = "/sdcard/Movies"
+    client, adb, dev = wsetup(make_client, {**real(folder_), **isdir(folder_), **lsd(f"{folder_}/old", "d")})
+    for name in ("", ".", "..", "a/b", "a\x00b", "a\nb", "x" * 256, "ä" * 128):
+        assert client.post(f"/devices/{dev}/files/mkdir", data={"path": folder_, "name": name}).status_code == 400
+    assert adb.calls == []
+    name = "new $(id) 'q'"
+    r = client.post(f"/devices/{dev}/files/mkdir", data={"path": folder_, "name": name})
+    assert r.status_code == 303 and location(r) == folder_url(dev, folder_)
+    first, second = shells(adb)
+    expect(first, upload_sections(folder_, name))
+    assert words(second) == ["mkdir", "--", f"{rp(folder_)}/{name}"]
+    assert second == f"mkdir -- {shlex.quote(rp(folder_) + '/' + name)}"
+    r = client.post(f"/devices/{dev}/files/mkdir", data={"path": folder_, "name": "old"})
+    assert r.status_code == 409
+    assert len([c for c in shells(adb) if c.startswith("mkdir")]) == 1
+    assert audits(client) == [f"audit mkdir {folder_}/{name}: ok"]
+
+
+WRITE_CMDS = {
+    **real("/sdcard"),
+    **isdir("/sdcard"),
+    **lsd("/sdcard/a"),
+    **real("/sdcard/t"),
+    **isdir("/sdcard/t"),
+}
+
+
+def do_writes(client, dev) -> list:
+    return [
+        client.post(f"/devices/{dev}/files/upload", data={"path": "/sdcard"}, files={"file": ("u", b"x")}),
+        client.post(f"/devices/{dev}/files/delete", data={"path": "/sdcard/a"}),
+        client.post(f"/devices/{dev}/files/rename", data={"path": "/sdcard/a", "new_name": "b"}),
+        client.post(f"/devices/{dev}/files/move", data={"path": "/sdcard/a", "target": "/sdcard/t"}),
+        client.post(f"/devices/{dev}/files/mkdir", data={"path": "/sdcard", "name": "n"}),
+    ]
+
+
+def test_all_writes_409_when_run_active(make_client):
+    client, adb, dev = wsetup(make_client, WRITE_CMDS)
+    with client.app.state.sword.manager.device_lock(dev) as held:
+        assert held
+        for r in do_writes(client, dev):
+            assert r.status_code == 409 and r.json()["detail"] == f"a run is active on {dev}"
+    assert adb.calls == [] and audits(client) == [] and tmp_files(client) == []
+
+
+def test_all_writes_audited(make_client):
+    client, adb, dev = wsetup(make_client, WRITE_CMDS)
+    assert [r.status_code for r in do_writes(client, dev)] == [303] * 5
+    adb.fail_on.add(f"rm -f -- {REAL}/a")
+    r = client.post(f"/devices/{dev}/files/delete", data={"path": "/sdcard/a"})
+    assert r.status_code == 303 and flash(r) == "delete failed: failed"
+    assert audits(client) == [
+        "audit upload /sdcard/u: ok",
+        "audit delete /sdcard/a: ok",
+        "audit rename /sdcard/a -> /sdcard/b: ok",
+        "audit move /sdcard/a -> /sdcard/t/a: ok",
+        "audit mkdir /sdcard/n: ok",
+        "audit delete /sdcard/a: failed",
+    ]
+    assert tmp_files(client) == []
+
+
+def test_all_writes_503_offline(make_client):
+    client, adb, dev = wsetup(make_client, WRITE_CMDS)
+    adb.states = ["offline"]
+    for r in do_writes(client, dev):
+        assert r.status_code == 503 and "offline" in r.json()["detail"]
+    assert kinds(adb) == ["connect", "get_state"] * 5
+    assert audits(client) == [
+        "audit upload /sdcard/u: offline",
+        "audit delete /sdcard/a: offline",
+        "audit rename /sdcard/a -> /sdcard/b: offline",
+        "audit move /sdcard/a -> /sdcard/t/a: offline",
+        "audit mkdir /sdcard/n: offline",
+    ]
+    assert tmp_files(client) == []
+
+
+def test_writes_are_post_only(make_client):
+    client, adb, dev = wsetup(make_client)
+    for action in ("upload", "delete", "rename", "move", "mkdir"):
+        assert client.get(f"/devices/{dev}/files/{action}", params={"path": "/sdcard/a"}).status_code == 405
+    assert adb.calls == []
+
+
+def test_listing_shows_write_forms(make_client):
+    ls = DOT + (
+        "drwxrwx--x 2 root sdcard_rw 4096 2026-10-20 12:34:56.000000000 +0200 Mo&vies\n"
+        "-rw-rw---- 1 root sdcard_rw 5 2026-10-20 12:34:56.000000000 +0200 a<b>.txt\n"
+    )
+    client, _, dev = setup(make_client, folder("/sdcard/x", ls))
+    r = client.get(f"/devices/{dev}/files/live", params={"path": "/sdcard/x"})
+    assert r.status_code == 200
+    base = f"/devices/{dev}/files"
+    for action in ("upload", "delete", "rename", "move", "mkdir"):
+        assert f'action="{base}/{action}"' in r.text
+    assert 'enctype="multipart/form-data"' in r.text
+    assert 'data-confirm="Delete /sdcard/x/a&lt;b&gt;.txt?"' in r.text
+    assert 'data-confirm="Delete the folder /sdcard/x/Mo&amp;vies and everything in it?"' in r.text
+    # the move dropdown offers the folders of this view
+    assert '<option value="/sdcard/x/Mo&amp;vies">' in r.text
+    assert "<script" not in r.text
+    assert not re.search(r"<[^>]+\son\w+=", r.text)
