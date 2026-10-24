@@ -252,3 +252,15 @@ def test_children_of():
     cfg = parse(make(kid=kid(), kid2=kid()))
     assert children_of(cfg, "shield") == ["kid", "kid2"]
     assert children_of(cfg, "kid") == []
+
+
+def test_child_of_invalid_base_reports_only_base_error():
+    with pytest.raises(ConfigError) as e:
+        parse(make(base2={"apps": {"add": ["a"]}}, kid2={"extends": "base2"}))
+    assert len(e.value.errors) == 1 and "base2" in e.value.errors[0] and "plain list" in e.value.errors[0]
+
+
+def test_set_member_base_on_is_noop_when_present():
+    cfg = parse(BASE)
+    set_member(cfg, "shield", "apps", "a", True)
+    assert cfg.profiles["shield"].apps == ["a", "b"]

@@ -217,8 +217,12 @@ def children_of(cfg: Config, name: str) -> list[str]:
 def set_member(cfg: Config, profile: str, field: Literal["apps", "disable", "uninstall"], item: str, on: bool) -> None:
     p = cfg.profiles[profile]
     if not is_child(p):
-        items = [x for x in getattr(p, field) if x != item]
-        setattr(p, field, [*items, item] if on else items)
+        items = list(getattr(p, field))
+        if on and item not in items:
+            items.append(item)
+        elif not on:
+            items = [x for x in items if x != item]
+        setattr(p, field, items)
         return
     d = _list_delta(p, field)
     in_parent = item in getattr(_parent_of(cfg, p), field)
@@ -315,6 +319,8 @@ def _validate_structure(cfg: Config, pname: str, p: Profile) -> list[str] | None
         return [f"{pre}: unknown parent profile {p.extends!r}"]
     if is_child(parent):
         return [f"{pre}: parent profile {p.extends!r} is itself a child; extends must name a base profile"]
+    if any(not isinstance(getattr(parent, f), list) for f in (*LIST_FIELDS, "settings")):
+        return []  # the parent reports its own error; resolving against it is not possible
     where = f"profile {p.extends!r}"
     for field in LIST_FIELDS:
         if field in p.model_fields_set and not isinstance(getattr(p, field), ListDelta):
