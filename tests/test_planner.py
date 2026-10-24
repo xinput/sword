@@ -615,3 +615,32 @@ def test_restore_from_backup_long_form_home_is_same():
     assert (
         restore_from_backup(make_state(home="com.old/.Main", installed=frozenset({"com.old"})), _cfg(), b).steps == []
     )
+
+
+def _blocked(installed_version: str | None):
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=app("A", "com.a"))
+    state = make_state(
+        installed=frozenset({"com.a"}) if installed_version is not None else frozenset(),
+        versions={"a": installed_version},
+    )
+    r = Release("a", "2.0", "https://example.com/a.apk", None, blocked=True)
+    return plan(state, cfg, profile, {"a": r})
+
+
+def test_blocked_installed_app_warns_no_step():
+    p = _blocked("1.0")
+    assert p.steps == []
+    assert p.warnings == ["A 2.0 skipped (blocked), staying on 1.0"]
+
+
+def test_blocked_missing_app_warns_no_step():
+    p = _blocked(None)
+    assert p.steps == []
+    assert p.warnings == ["A: every known version is blocked"]
+
+
+def test_unblocked_release_installs_as_before():
+    assert Release("a", "2.0", "u", None).blocked is False
+    p = _one_app("1.0")
+    assert ids(p) == ["install_apk:a"] and p.warnings == []

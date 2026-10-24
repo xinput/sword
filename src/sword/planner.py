@@ -84,6 +84,13 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
                 available.add(app_id)
             continue
         current = state.versions.get(app_id) if installed else None
+        if release.blocked:
+            if installed:
+                available.add(app_id)
+                warnings.append(f"{app.name} {release.version} skipped (blocked), staying on {current}")
+            else:
+                warnings.append(f"{app.name}: every known version is blocked")
+            continue
         if installed:
             available.add(app_id)
             if release.version is None or release.version == current:

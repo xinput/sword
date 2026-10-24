@@ -262,3 +262,34 @@ def test_load_non_utf8_file_is_config_error(tmp_path):
     p.write_bytes(b"schedule: \xff\xfe\n")
     with pytest.raises(ConfigError, match="cannot read"):
         load(p)
+
+
+def _skip_doc(skip, playstore=False):
+    data = yaml.safe_load(BASE)
+    data["apps"]["kb"]["source"] = {"playstore": True} if playstore else {"url": "https://e.com/a.apk"}
+    data["apps"]["kb"]["skip"] = skip
+    return yaml.safe_dump(data)
+
+
+def test_skip_roundtrip_and_empty_omitted():
+    cfg = parse(_skip_doc(["1.0", "2.0-beta"]))
+    assert cfg.apps["kb"].skip == ["1.0", "2.0-beta"]
+    assert parse(yaml.safe_dump(cfgmod.to_data(cfg))) == cfg
+    plain = parse(BASE)
+    assert plain.apps["kb"].skip == []
+    assert "skip" not in cfgmod.to_data(plain)["apps"]["kb"]
+
+
+@pytest.mark.parametrize(
+    ("skip", "playstore", "msg"),
+    [
+        ([" "], False, "app 'kb': skip entry must be a non-empty single line"),
+        (["a\nb"], False, "app 'kb': skip entry must be a non-empty single line"),
+        (["1.0", "1.0"], False, "app 'kb': duplicate skip entry '1.0'"),
+        (["1.0"], True, "app 'kb': a Play Store app cannot have skip entries"),
+    ],
+)
+def test_skip_validation(skip, playstore, msg):
+    with pytest.raises(ConfigError) as e:
+        parse(_skip_doc(skip, playstore))
+    assert msg in "\n".join(e.value.errors)

@@ -12,3 +12,4 @@ class Release:
     url: str
     tag: str | None
     playstore: bool = False
+    blocked: bool = False

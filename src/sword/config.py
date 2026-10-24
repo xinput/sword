@@ -98,6 +98,7 @@ class App(_Model):
     name: str
     package: str
     source: Source
+    skip: list[str] = []
 
 
 class Launcher(_Model):
@@ -457,6 +458,15 @@ def _validate(cfg: Config) -> list[str]:
     for app_id, app in cfg.apps.items():
         if not PACKAGE_RE.fullmatch(app.package):
             errors.append(f"app {app_id!r}: package {app.package!r} is not a valid package name")
+        if app.skip and isinstance(app.source, PlaystoreSource):
+            errors.append(f"app {app_id!r}: a Play Store app cannot have skip entries")
+        seen_skip: set[str] = set()
+        for entry in app.skip:
+            if not entry.strip() or "\n" in entry or "\r" in entry:
+                errors.append(f"app {app_id!r}: skip entry must be a non-empty single line")
+            elif entry in seen_skip:
+                errors.append(f"app {app_id!r}: duplicate skip entry {entry!r}")
+            seen_skip.add(entry)
     for kind, names in (
         ("app id", cfg.apps),
         ("profile name", cfg.profiles),
@@ -546,6 +556,9 @@ def to_data(config: Config) -> dict[str, Any]:
     data = config.model_dump(mode="json", exclude_none=True)
     if not config.notify_updates:
         data.pop("notify_updates", None)
+    for app_id, a in config.apps.items():
+        if not a.skip:
+            data["apps"][app_id].pop("skip", None)
     for name, p in config.profiles.items():
         if not is_child(p):
             continue
