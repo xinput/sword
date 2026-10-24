@@ -1,0 +1,46 @@
+[project]
+name = "sword"
+version = "0.1.0"
+description = "S.W.O.R.D.: manage Android TV devices over ADB from a web UI"
+readme = "README.md"
+authors = [
+    { name = "xinput", email = "xinput@proton.me" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "jinja2",
+    "sse-starlette",
+    "sqlalchemy",
+    "pydantic",
+    "pydantic-settings",
+    "pyyaml",
+    "httpx",
+    "apscheduler>=3.11,<4",
+    "pyaxmlparser",
+    "python-multipart",
+    "packaging",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "respx",
+    "ruff",
+    "playwright",
+    "pytest-playwright",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.21,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
