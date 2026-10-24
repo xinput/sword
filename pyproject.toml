@@ -45,3 +45,5 @@ target-version = "py313"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+addopts = "-m 'not e2e'"
+markers = ["e2e: browser end-to-end tests (run with -m e2e)"]

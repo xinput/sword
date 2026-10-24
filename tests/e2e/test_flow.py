@@ -1,0 +1,28 @@
+import re
+
+import pytest
+from playwright.sync_api import Page, expect
+
+pytestmark = pytest.mark.e2e
+
+
+def test_add_device_plan_apply(page: Page, live_url: str) -> None:
+    page.goto(f"{live_url}/devices")
+    page.get_by_label("Name").fill("Test")
+    page.get_by_label("Host").fill("test.lan")
+    page.get_by_label("Profile").select_option("shield")
+    page.get_by_role("button", name="Add device").click()
+    expect(page.get_by_role("link", name="Test", exact=True)).to_be_visible()
+
+    page.get_by_role("link", name="Test", exact=True).click()
+    page.get_by_role("button", name="Plan", exact=True).click()
+    expect(page).to_have_url(re.compile(r"/runs/\d+$"))
+    expect(page.locator("#run-status")).to_contain_text("ok", timeout=10000)
+    expect(page.get_by_role("cell", name="put_setting", exact=True).first).to_be_visible()
+
+    page.go_back()
+    page.get_by_role("button", name="Apply", exact=True).click()
+    expect(page.locator("#run-status")).to_contain_text("changed", timeout=10000)
+
+    page.goto(f"{live_url}/devices")
+    expect(page.get_by_role("row", name="Test").get_by_role("link", name="changed")).to_be_visible()
