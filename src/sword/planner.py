@@ -252,44 +252,70 @@ def restore_from_profile(
     return Plan(steps, warnings)
 
 
-def restore_from_backup(state: DeviceState, config: Config, backup: BackupData) -> Plan:
+def restore_from_backup(state: DeviceState, config: Config, backup: BackupData, include_ota: bool = False) -> Plan:
     """Return packages and HOME to the state in a backup. Packages unknown to the backup and settings stay as they are."""
-    steps: list[Step] = []
+    pre: list[Step] = []  # enable / reinstall
+    post: list[Step] = []  # disable / uninstall
     warnings: list[str] = []
-    extra = {p for p in (_pkg_of(state.default_ime), _pkg_of(state.home)) if p}
+    pre_ids: dict[str, str] = {}
 
+    # pass 1: what the package needs before HOME can move
     for pkg in sorted(backup.known):
-        now_installed = pkg in state.installed
-        now_disabled = pkg in state.disabled
         was_disabled = pkg in backup.disabled
         was_installed = backup.installed is not None and pkg in backup.installed
-        was_removed = backup.installed is not None and pkg not in backup.installed
+        if was_installed and pkg not in state.installed and pkg in state.known:
+            sid = f"reinstall_pkg:{pkg}"
+            pre.append(Step(sid, "reinstall_pkg", pkg, "uninstalled", "installed"))
+            pre_ids[pkg] = sid
+        elif not was_disabled and pkg in state.disabled and (was_installed or backup.installed is None):
+            if pkg == OTA_PACKAGE and not include_ota:
+                warnings.append(f"{pkg} not re-enabled (firmware updates stay off unless explicitly requested)")
+                continue
+            sid = f"enable_pkg:{pkg}"
+            pre.append(Step(sid, "enable_pkg", pkg, "disabled", "enabled"))
+            pre_ids[pkg] = sid
 
-        if was_disabled and now_installed and not now_disabled:
-            if is_protected(pkg, config, extra):
-                warnings.append(f"{pkg} is protected, not disabling")
-            else:
-                steps.append(Step(f"disable_pkg:{pkg}", "disable_pkg", pkg, "enabled", "disabled"))
-        elif not was_disabled and now_disabled and (was_installed or backup.installed is None):
-            steps.append(Step(f"enable_pkg:{pkg}", "enable_pkg", pkg, "disabled", "enabled"))
-        elif was_installed and not now_installed and pkg in state.known:
-            steps.append(Step(f"reinstall_pkg:{pkg}", "reinstall_pkg", pkg, "uninstalled", "installed"))
-        elif was_removed and now_installed:
+    # HOME
+    home_steps: list[Step] = []
+    set_home_id: str | None = None
+    old_home_pkg = _pkg_of(state.home)
+    ime_pkg = _pkg_of(state.default_ime)
+    extra = {p for p in (ime_pkg, old_home_pkg) if p}
+    if backup.home is not None and backup.home != state.home:
+        new_pkg = _pkg_of(backup.home)
+        assert new_pkg is not None
+        if new_pkg in state.installed or new_pkg in pre_ids:
+            set_home_id = f"set_home:{backup.home}"
+            deps = (pre_ids[new_pkg],) if new_pkg in pre_ids else ()
+            home_steps.append(
+                Step(set_home_id, "set_home", backup.home, state.home, backup.home, deps, {"activity": backup.home})
+            )
+            if old_home_pkg and old_home_pkg != new_pkg and old_home_pkg != ime_pkg:
+                extra.discard(old_home_pkg)
+        else:
+            warnings.append(f"{backup.home} from the backup is not on the device; HOME not changed")
+
+    # pass 2: disable / uninstall
+    def disable(pkg: str, depends_on: tuple[str, ...]) -> None:
+        if is_protected(pkg, config, extra):
+            warnings.append(f"{pkg} is protected, not disabling")
+            return
+        if pkg == old_home_pkg and set_home_id:
+            depends_on = (*depends_on, set_home_id)
+        post.append(Step(f"disable_pkg:{pkg}", "disable_pkg", pkg, "enabled", "disabled", depends_on))
+
+    for pkg in sorted(backup.known):
+        was_disabled = pkg in backup.disabled
+        if pkg in pre_ids and pre_ids[pkg].startswith("reinstall_pkg:"):
+            if was_disabled:
+                disable(pkg, (pre_ids[pkg],))
+        elif was_disabled and pkg in state.installed and pkg not in state.disabled:
+            disable(pkg, ())
+        elif backup.installed is not None and pkg not in backup.installed and pkg in state.installed:
             if is_protected(pkg, config, extra):
                 warnings.append(f"{pkg} is protected, not uninstalling")
-            else:
-                steps.append(Step(f"uninstall_pkg:{pkg}", "uninstall_pkg", pkg, "installed", "uninstalled"))
+                continue
+            deps = (set_home_id,) if pkg == old_home_pkg and set_home_id else ()
+            post.append(Step(f"uninstall_pkg:{pkg}", "uninstall_pkg", pkg, "installed", "uninstalled", deps))
 
-    if backup.home is not None and backup.home != state.home:
-        steps.append(
-            Step(
-                f"set_home:{backup.home}",
-                "set_home",
-                backup.home,
-                state.home,
-                backup.home,
-                data={"activity": backup.home},
-            )
-        )
-
-    return Plan(steps, warnings)
+    return Plan([*pre, *home_steps, *post], warnings)

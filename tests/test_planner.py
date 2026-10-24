@@ -397,7 +397,7 @@ def test_restore_from_backup_old_format_no_install_changes():
 
 def test_restore_from_backup_home():
     b = _backup(home="com.old/.Main")
-    s = make_state(home="com.new/.Main")
+    s = make_state(home="com.new/.Main", installed=frozenset({"com.old"}))
     st = restore_from_backup(s, _cfg(), b).steps
     assert [(x.action, x.target, x.before, x.after, x.data) for x in st] == [
         ("set_home", "com.old/.Main", "com.new/.Main", "com.old/.Main", {"activity": "com.old/.Main"})
@@ -425,3 +425,90 @@ def test_restore_from_backup_protected_not_disabled_or_uninstalled():
     p = restore_from_backup(s, _cfg(), b)
     assert not any(x.action in ("disable_pkg", "uninstall_pkg") and x.target == "com.stock.launcher" for x in p.steps)
     assert any("protected" in w for w in p.warnings)
+
+
+def test_restore_from_backup_ota_not_enabled_unless_requested():
+    b = _backup(known=frozenset({"com.nvidia.ota"}), installed=frozenset({"com.nvidia.ota"}))
+    s = make_state(
+        known=frozenset({"com.nvidia.ota"}),
+        installed=frozenset({"com.nvidia.ota"}),
+        disabled=frozenset({"com.nvidia.ota"}),
+    )
+    p = restore_from_backup(s, _cfg(), b)
+    assert p.steps == [] and any("com.nvidia.ota" in w for w in p.warnings)
+    assert ids(restore_from_backup(s, _cfg(), b, include_ota=True)) == ["enable_pkg:com.nvidia.ota"]
+
+
+def test_restore_from_backup_set_home_depends_on_enable():
+    b = _backup(known=frozenset({"com.stock"}), installed=frozenset({"com.stock"}), home="com.stock/.Main")
+    s = make_state(
+        known=frozenset({"com.stock"}),
+        installed=frozenset({"com.stock"}),
+        disabled=frozenset({"com.stock"}),
+        home="x/.M",
+    )
+    p = restore_from_backup(s, _cfg(), b)
+    assert ids(p) == ["enable_pkg:com.stock", "set_home:com.stock/.Main"]
+    assert p.steps[1].depends_on == ("enable_pkg:com.stock",)
+
+
+def test_restore_from_backup_set_home_depends_on_reinstall():
+    b = _backup(known=frozenset({"com.stock"}), installed=frozenset({"com.stock"}), home="com.stock/.Main")
+    s = make_state(known=frozenset({"com.stock"}), home="x/.M")
+    p = restore_from_backup(s, _cfg(), b)
+    assert ids(p) == ["reinstall_pkg:com.stock", "set_home:com.stock/.Main"]
+    assert p.steps[1].depends_on == ("reinstall_pkg:com.stock",)
+
+
+def test_restore_from_backup_home_not_on_device_skipped():
+    b = _backup(known=frozenset({"com.gone"}), installed=frozenset({"com.gone"}), home="com.gone/.Main")
+    for s in (make_state(home="x/.M"), make_state(known=frozenset({"com.gone"}), home="x/.M")):
+        p = restore_from_backup(s, _cfg(), b)
+        if s.known:
+            assert ids(p) == ["reinstall_pkg:com.gone", "set_home:com.gone/.Main"]
+        else:
+            assert p.steps == []
+            assert "com.gone/.Main from the backup is not on the device; HOME not changed" in p.warnings
+
+
+def test_restore_from_backup_home_handoff_in_one_run():
+    b = _backup(
+        known=frozenset({"com.stock", "com.pj"}),
+        installed=frozenset({"com.stock", "com.pj"}),
+        disabled=frozenset({"com.stock"}),
+        home="com.pj/.Main",
+    )
+    s = make_state(
+        known=frozenset({"com.stock", "com.pj"}),
+        installed=frozenset({"com.stock", "com.pj"}),
+        home="com.stock/.Main",
+        default_ime="com.ime/.S",
+    )
+    p = restore_from_backup(s, _cfg(), b)
+    assert ids(p) == ["set_home:com.pj/.Main", "disable_pkg:com.stock"]
+    assert p.steps[1].depends_on == ("set_home:com.pj/.Main",)
+    assert p.warnings == []
+
+
+def test_restore_from_backup_handoff_keeps_ime_package_protected():
+    b = _backup(
+        known=frozenset({"com.stock", "com.pj"}),
+        installed=frozenset({"com.stock", "com.pj"}),
+        disabled=frozenset({"com.stock"}),
+        home="com.pj/.Main",
+    )
+    s = make_state(
+        known=frozenset({"com.stock", "com.pj"}),
+        installed=frozenset({"com.stock", "com.pj"}),
+        home="com.stock/.Main",
+        default_ime="com.stock/.Ime",
+    )
+    assert ids(restore_from_backup(s, _cfg(), b)) == ["set_home:com.pj/.Main"]
+
+
+def test_restore_from_backup_disabled_and_removed_now_reinstall_then_disable():
+    b = _backup(known=frozenset({"x"}), installed=frozenset({"x"}), disabled=frozenset({"x"}))
+    s = make_state(known=frozenset({"x"}))
+    p = restore_from_backup(s, _cfg(), b)
+    assert ids(p) == ["reinstall_pkg:x", "disable_pkg:x"]
+    assert p.steps[1].depends_on == ("reinstall_pkg:x",)
