@@ -320,6 +320,11 @@ class _Runner:
                 self.record(step, "skipped", out)
                 self.event("warn", f"{step.id}: skipped, {out}", step.id, "skipped")
                 continue
+            if step.action == "open_playstore" and self.req.trigger == "schedule":
+                # nobody is at the TV for a scheduled run: never pop up the Play Store
+                self.record(step, "skipped", "only on manual runs")
+                self.event("info", f"{step.id}: skipped, only on manual runs", step.id, "skipped")
+                continue
             self.event("info", f"{step.id}: start", step.id)
             t0 = self.clock()
             ok, out = self.execute(step)

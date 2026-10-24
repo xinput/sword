@@ -173,12 +173,12 @@ def default_sources(tmp_path: Path) -> StubSources:
     )
 
 
-def go(env, adb, sources, kind="apply", config=None, restore=None, emit=None, clock=None):
+def go(env, adb, sources, kind="apply", config=None, restore=None, emit=None, clock=None, trigger="manual"):
     settings, sm = env
     events: list[Event] = []
     clock = clock or Clock()
     status = run_device(
-        RunRequest(kind=kind, device="tv", trigger="manual", restore=restore),
+        RunRequest(kind=kind, device="tv", trigger=trigger, restore=restore),
         config or make_config(),
         adb,
         sources,
@@ -720,3 +720,15 @@ def test_set_home_readback_accepts_short_form(env, tmp_path):
     rows = steps(env[1])
     assert rows["set_home:projectivy"].status == "ok"
     assert rows[f"disable_pkg:{STOCK}"].status == "ok"
+
+
+def test_scheduled_run_never_opens_the_play_store(env, tmp_path):
+    adb = make_adb(installed={STOCK, BLOAT}, home=[STOCK_HOME] * 4)
+    go(env, adb, default_sources(tmp_path), trigger="schedule")
+    row = steps(env[1])["open_playstore:projectivy"]
+    assert (row.status, row.output) == ("skipped", "only on manual runs")
+    assert not any(c.startswith("am start") for c in mutating(adb))
+
+    adb2 = make_adb(installed={STOCK, BLOAT}, home=[STOCK_HOME] * 4)
+    go(env, adb2, default_sources(tmp_path), trigger="manual")
+    assert any(c.startswith("am start") for c in mutating(adb2))
