@@ -79,6 +79,13 @@ class AppState:
             self.config = validated
             self.scheduler.reload()
 
+    def replace_config(self, new: Config) -> None:
+        """Save an already validated config (e.g. an import), swap it in and reload the scheduler."""
+        with self._lock:
+            cfg.save(self.settings.config_path, new)
+            self.config = new
+            self.scheduler.reload()
+
 
 def get_state(request: Request) -> AppState:
     return request.app.state.sword

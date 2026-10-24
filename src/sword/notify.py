@@ -21,7 +21,7 @@ class Notifier:
         self.token = token
         self.client = client
 
-    def send(self, title: str, message: str, priority: Priority) -> None:
+    def send(self, title: str, message: str, priority: Priority) -> bool:
         headers = {"Title": title, "Priority": _PRIORITY[priority]}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
@@ -29,6 +29,8 @@ class Notifier:
             self.client.post(self.url, content=message.encode(), headers=headers).raise_for_status()
         except httpx.HTTPError as e:
             log.warning("ntfy notification failed: %s", type(e).__name__)  # never log the URL or token
+            return False
+        return True
 
     @staticmethod
     def summarize(results: dict[str, str]) -> tuple[str, str, Priority] | None:

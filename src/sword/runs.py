@@ -12,8 +12,8 @@ from typing import Any
 from sqlalchemy.orm import Session, sessionmaker
 
 from sword.config import Config
-from sword.db import Run, abort_running
-from sword.executor import Event, RunRequest, run_device
+from sword.db import LogRow, Run, abort_running
+from sword.executor import Event, RestoreSpec, RunRequest, run_device
 from sword.notify import Notifier
 from sword.settings import Settings
 
@@ -59,6 +59,9 @@ class RunManager:
         self._locks: dict[str, threading.Lock] = {}
         self._active: dict[str, int] = {}
         self._buses: OrderedDict[int, _Bus] = OrderedDict()
+        # run id -> RestoreSpec of restore plan/apply runs, so the run page can offer "Apply this restore".
+        # In memory only (like the event history): lost on restart, then the run page shows no apply form.
+        self._restores: OrderedDict[int, RestoreSpec] = OrderedDict()
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -79,6 +82,10 @@ class RunManager:
     def active(self) -> dict[str, int]:
         with self._guard:
             return dict(self._active)
+
+    def restore_spec(self, run_id: int) -> RestoreSpec | None:
+        with self._guard:
+            return self._restores.get(run_id)
 
     def start(self, req: RunRequest) -> int:
         """Start one run and return its id. A manual run on a busy device raises RunBusy."""
@@ -125,6 +132,9 @@ class RunManager:
                     if not self._buses[oldest].done:
                         break
                     del self._buses[oldest]
+                    self._restores.pop(oldest, None)
+                if req.restore is not None:
+                    self._restores[run_id] = req.restore
             return run_id, self._pool.submit(self._work, run_id, req, config, lock, held)
         except BaseException:
             if held:
@@ -194,7 +204,17 @@ class RunManager:
 
     # -- event bus ------------------------------------------------------------
 
+    def _log(self, run_id: int, ev: Event) -> None:
+        """Persist the event as a LogRow; a failure here must never break or slow down a run."""
+        try:
+            with self.session_factory() as session:
+                session.add(LogRow(ts=ev.ts, level=ev.level, run_id=run_id, device=ev.device, message=ev.message))
+                session.commit()
+        except Exception:
+            log.exception("cannot write log row of run %s", run_id)
+
     def _emit(self, run_id: int, ev: Event) -> None:
+        self._log(run_id, ev)
         with self._guard:
             bus = self._buses.get(run_id)
             if bus is None:
