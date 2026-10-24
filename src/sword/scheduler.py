@@ -5,6 +5,7 @@ import os
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -23,8 +24,8 @@ def _timezone() -> Any:
     tz = os.environ.get("TZ")
     if tz:
         try:
-            return BackgroundScheduler(timezone=tz).timezone
-        except Exception:  # unknown zone name: fall back to the local one
+            return ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, ValueError):  # unknown zone name: fall back to the local one
             log.warning("invalid TZ %r, using the local time zone", tz)
     return get_localzone()
 

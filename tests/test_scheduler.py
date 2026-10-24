@@ -82,3 +82,11 @@ def test_retention_job_prunes(env, tmp_settings):
     sch._retention()
     with sm() as s:
         assert s.query(Run).count() == 1
+
+
+def test_invalid_tz_falls_back_to_local(monkeypatch, tmp_settings):
+    monkeypatch.setenv("TZ", "Nope/Zone")
+    sch = Scheduler(StubManager(None, tmp_settings), lambda: Config(schedule="0 4 * * *"))
+    sch.reload()
+    assert sch.next_run() is not None
+    sch.shutdown()
