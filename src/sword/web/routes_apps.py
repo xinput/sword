@@ -128,11 +128,18 @@ def _catalog(st: AppState) -> list[dict]:
         if isinstance(app.source, PlaystoreSource):
             error = "Play Store app: no APK to resolve"
         else:
-            try:
-                latest = st.sources.resolve(app_id, app, abi).version or "–"
-            except Exception as e:  # noqa: BLE001 - a broken source must not break the page
-                log.info("cannot resolve %s: %s", app_id, e)
-                error = str(e) or type(e).__name__
+            key = (app_id, repr(app.source), abi)
+            hit = st.catalog_cache.get(key)
+            if hit is None:
+                try:
+                    version = st.sources.resolve(app_id, app, abi).version
+                    hit = (version, None)
+                except Exception as e:  # noqa: BLE001 - a broken source must not break the page
+                    log.info("cannot resolve %s: %s", app_id, e)
+                    hit = (None, str(e) or type(e).__name__)
+                st.catalog_cache.put(key, *hit)
+            latest = hit[0] or "–"
+            error = hit[1]
         rows.append(
             {
                 "id": app_id,
@@ -177,6 +184,12 @@ def _form_page(
 @router.get("/apps")
 def apps(request: Request) -> Response:
     return _list_page(request)
+
+
+@router.post("/apps/refresh")
+def refresh_catalog(request: Request, _: Annotated[Config, Depends(require_config)]) -> Response:
+    get_state(request).catalog_cache.clear()
+    return redirect("/apps", "catalog refreshed")
 
 
 @router.get("/apps/new")

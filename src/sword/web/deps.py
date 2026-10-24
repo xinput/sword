@@ -1,6 +1,7 @@
 """Shared web state, config updates, flash messages and template rendering."""
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,27 @@ templates.env.filters["ts"] = _ts
 
 
 @dataclass
+class CatalogCache:
+    """In-memory (app, source, abi) -> (version, error) results, successes and errors alike."""
+
+    ttl: float = 3600.0
+    clock: Callable[[], float] = time.monotonic
+    entries: dict[tuple, tuple[float, str | None, str | None]] = field(default_factory=dict)
+
+    def get(self, key: tuple) -> tuple[str | None, str | None] | None:
+        hit = self.entries.get(key)
+        if hit is None or self.clock() - hit[0] >= self.ttl:
+            return None
+        return hit[1], hit[2]
+
+    def put(self, key: tuple, version: str | None, error: str | None) -> None:
+        self.entries[key] = (self.clock(), version, error)
+
+    def clear(self) -> None:
+        self.entries.clear()
+
+
+@dataclass
 class AppState:
     settings: Settings
     config: Config | None
@@ -40,6 +62,7 @@ class AppState:
     scheduler: Scheduler
     sessions: sessionmaker[Session]
     sources: Any
+    catalog_cache: CatalogCache = field(default_factory=CatalogCache)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def update_config(self, fn: Callable[[Config], Config]) -> None:

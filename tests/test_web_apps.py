@@ -242,3 +242,94 @@ def test_no_inline_handlers(client) -> None:
 
 def test_github_source_type_roundtrip(client) -> None:
     assert isinstance(state(client).config.apps["smarttube"].source, GithubSource)
+
+
+class CountingSources:
+    def __init__(self, fail: bool = False):
+        self.calls = 0
+        self.fail = fail
+
+    def resolve(self, app_id, app, abi):
+        from sword.sources import Release
+
+        self.calls += 1
+        if self.fail:
+            raise SourceError("boom")
+        return Release(app_id, "7.7.7", "u", None)
+
+
+def n_github(client) -> int:
+    from sword.config import PlaystoreSource
+
+    return sum(not isinstance(a.source, PlaystoreSource) for a in state(client).config.apps.values())
+
+
+def test_catalog_cached_between_views(client) -> None:
+    stub = state(client).sources = CountingSources()
+    client.get("/apps")
+    first = stub.calls
+    assert first == n_github(client)
+    assert "7.7.7" in client.get("/apps").text
+    assert stub.calls == first
+
+
+def test_catalog_caches_errors_too(client) -> None:
+    stub = state(client).sources = CountingSources(fail=True)
+    client.get("/apps")
+    first = stub.calls
+    r = client.get("/apps")
+    assert stub.calls == first and 'title="boom"' in r.text
+
+
+def test_refresh_clears_cache_and_needs_config(client, make_client) -> None:
+    stub = state(client).sources = CountingSources()
+    client.get("/apps")
+    first = stub.calls
+    r = client.post("/apps/refresh")
+    assert r.status_code == 303 and r.headers["location"] == "/apps"
+    client.get("/apps")
+    assert stub.calls == 2 * first
+    assert make_client("apps: [not valid").post("/apps/refresh").status_code == 409
+
+
+def test_catalog_cache_expires_after_an_hour(client) -> None:
+    stub = state(client).sources = CountingSources()
+    now = [1000.0]
+    state(client).catalog_cache.clock = lambda: now[0]
+    client.get("/apps")
+    first = stub.calls
+    now[0] += 3599
+    client.get("/apps")
+    assert stub.calls == first
+    now[0] += 2
+    client.get("/apps")
+    assert stub.calls == 2 * first
+
+
+def test_hostile_strings_are_escaped(client) -> None:
+    import json
+
+    evil = '"><script>alert(1)</script>'
+    rel = json.loads((FIX / "github" / "smarttube.json").read_text())
+    rel["assets"][0]["name"] = evil
+    respx.get("https://api.github.com/repos/o/r/releases/latest").respond(json=rel)
+
+    class Evil:
+        def resolve(self, app_id, app, abi):
+            raise SourceError('x"><script>alert(2)</script>"')
+
+        def fetch_apk(self, release, extract):
+            raise SourceError('y"><script>alert(3)</script>"')
+
+    state(client).sources = Evil()
+    pages = [
+        client.get("/apps/new", params={"url": "https://github.com/o/r"}).text,
+        client.get("/apps").text,
+        client.post("/apps/test", data=form(), headers={"HX-Request": "true"}).text,
+        client.post("/apps/test", data=form()).text,
+    ]
+    for text in pages:
+        assert "<script>alert" not in text
+        assert '"><script' not in text
+    assert 'title="x&#34;&gt;&lt;script&gt;' in pages[1]
+    assert "&lt;script&gt;alert(1)" in pages[0]
