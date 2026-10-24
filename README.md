@@ -143,7 +143,8 @@ A failed send is retried on the next check.
 
 ### Blocked versions (`skip`)
 
-An app can list versions that must never be installed. Use the version name, or for a GitHub app the release tag.
+An app can list versions that must never be installed. Use the APK's version name (`versionName`), exactly as the
+apps page and the plan show it. A GitHub release tag is not compared.
 
 ```yaml
 apps:
@@ -156,8 +157,9 @@ apps:
     skip: ["1.2.3"]
 ```
 
-- A blocked version is never installed, neither by apply nor by rollback. The planner installs the newest version
-  that is not blocked instead.
+- A blocked version is never installed, neither by apply nor by rollback. A rollback whose downloaded APK turns
+  out to be a blocked version is refused before any install.
+- For an app that is not installed, the planner installs the newest version that is not blocked instead.
 - If the newest release is blocked, an installed app stays where it is. The plan shows a warning:
   `<app> <version> skipped (blocked), staying on <current>`. If every known version is blocked and the app is not
   installed, the warning is `<app>: every known version is blocked`.
@@ -171,18 +173,23 @@ holds the source URL, checksum and download time. The index is only derived data
 files if it is missing or broken. A cached file is checked against its checksum before use. A file that fails is
 deleted.
 
-- The daily job (03:30) keeps the 3 newest versions per app and deletes the rest.
+- The daily job (03:30) keeps the 3 newest versions per app in this versioned cache and deletes the rest.
 - It never deletes the version that a device runs now (from the latest snapshot of each device), nor the newest
   version that is not blocked. So more than 3 versions can stay.
 - Once, at the first start of v2, the flat v1 cache files (`cache/apk/<hash>.apk`) are moved into this layout.
   Files that match no app in the config, or cannot be read, are dropped. The marker `cache/apk/.v1-migrated` records
   that this is done. While `config.yaml` is invalid the migration waits.
+- Downloads land first in a staging file `cache/apk/<sha>.apk` (named after the URL) and are copied into the
+  versioned cache. The staging files are kept separately: the 3-version limit does not apply to them, and the daily
+  job does not delete them.
 
 ### GitHub release history
 
 For a GitHub app, S.W.O.R.D. lists the last 15 releases (drafts left out) that have an asset for the device's ABI.
 The list is cached for one hour, like the latest release. Pre-releases are listed and marked, but they are never
-installed automatically.
+picked from GitHub automatically. A pre-release that is already in the cache (from a manual rollback) is a cached
+version like any other: if the latest release is blocked and the app is missing on a device, the planner takes the
+newest unblocked cached version, and that can be such a pre-release.
 
 ### Roll back an app
 
@@ -190,7 +197,9 @@ Open "Roll back" on the apps page. Play Store apps have no such link.
 
 1. Pick the target version. Cached versions come first, then history releases that are not cached yet. Blocked
    versions are not offered. If GitHub is not reachable, only cached versions are shown.
-2. Pick the devices. Devices whose profile has the app are preselected.
+2. Pick the devices. Preselected are the devices whose profile has the app and that have it installed. The
+   versions installed on these devices are not offered as a target. A device without the app is refused: there is
+   nothing to roll back, and an apply installs it.
 3. "Block the currently installed version(s)" is on by default. It adds the installed version of each chosen device
    to `skip`, so the next apply does not undo the rollback. Turn it off to roll back once only.
 4. "Allow data loss" is off by default. See below.
@@ -202,8 +211,10 @@ A rollback is refused, before any change, when the app:
 
 - is a Play Store app,
 - is protected (including `com.nvidia.ota`),
-- is a system package on the device, or
-- already runs the target version.
+- is a system package on the device,
+- already runs the target version,
+- is not installed on the device, or
+- turns out to be a blocked version after the download (refused before any install).
 
 The run takes a backup first. Then it installs the target with `adb install -r -d`. This works without data loss
 only if Android allows the downgrade (for example a debuggable build). If Android answers
@@ -212,7 +223,7 @@ only if Android allows the downgrade (for example a debuggable build). If Androi
 With "Allow data loss" on, and only for that error, the run uninstalls the app and installs the target again. The
 app's data is deleted: settings, logins, bookmarks. Any other install error (signature, storage, offline) never
 leads to an uninstall. If the reinstall fails, the app stays uninstalled and the next apply installs the newest
-unblocked version.
+unblocked version. If the uninstall result could not be read, the message says the app "may now be uninstalled".
 
 If the app is the profile's launcher, the stock launcher is enabled again before the uninstall, so the TV always
 has a home screen. The next apply disables it again. After the rollback, the keyboard (IME) and launcher (HOME) are

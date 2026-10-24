@@ -20,8 +20,9 @@ for host in 192.0.2.149 192.0.2.58; do
 done
 ```
 
-If a device shows `device unauthorized` or `offline`, run `docker exec sword adb connect <host>:5555` first. Accept
-the prompt on the TV if it appears.
+If a device shows `device unauthorized` or `offline`, run
+`docker exec -e ADB_VENDOR_KEYS=/run/secrets/adbkey sword adb connect <host>:5555` first. The TV already trusts this
+key. If the TV shows an authorization prompt, the wrong key is in use: do NOT accept it. Check the key path instead.
 
 ## 2. Are the apps debuggable
 
@@ -31,7 +32,7 @@ Run for each device and each package: `org.smarttube.stable` and `com.phlox.tvwe
 for host in 192.0.2.149 192.0.2.58; do
   for pkg in org.smarttube.stable com.phlox.tvwebbrowser; do
     echo "== $host $pkg"
-    docker exec -e ADB_VENDOR_KEYS=/run/secrets/adbkey sword adb -s $host:5555 shell "dumpsys package $pkg | grep -m1 flags="
+    docker exec -e ADB_VENDOR_KEYS=/run/secrets/adbkey sword adb -s $host:5555 shell "dumpsys package $pkg | grep -m1 'flags=\['"
   done
 done
 ```
