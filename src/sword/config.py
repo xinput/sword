@@ -210,6 +210,57 @@ def resolve_profile(cfg: Config, name: str) -> Profile:
     )
 
 
+def profile_rows(cfg: Config, name: str) -> dict[str, list[dict]]:
+    """Resolved rows per section with a provenance marker (None for a base profile).
+
+    Markers: inherited | added | removed | overridden. Removed rows are parent items the child drops.
+    List rows are {"item", "marker"}; settings rows add ns/key/value and, if overridden, parent_value;
+    keyboard/launcher hold at most one {"item", "marker"} row.
+    """
+    p = cfg.profiles[name]
+    if not is_child(p):
+        out: dict[str, list[dict]] = {f: [{"item": x, "marker": None} for x in getattr(p, f)] for f in LIST_FIELDS}
+        out["settings"] = [{"item": s, "ns": s.ns, "key": s.key, "value": s.value, "marker": None} for s in p.settings]
+        for f in ("keyboard", "launcher"):
+            v = getattr(p, f)
+            out[f] = [] if v is None else [{"item": v, "marker": None}]
+        return out
+    parent = _parent_of(cfg, p)
+    out = {}
+    for f in LIST_FIELDS:
+        d = _list_delta(p, f)
+        rows = [{"item": x, "marker": "removed" if x in d.remove else "inherited"} for x in getattr(parent, f)]
+        out[f] = rows + [{"item": x, "marker": "added"} for x in d.add]
+    sd = _settings_delta(p)
+    dropped = {(k.ns, k.key) for k in sd.remove}
+    overrides = {(s.ns, s.key): s for s in sd.set}
+    rows = []
+    for s in parent.settings:
+        k = (s.ns, s.key)
+        row = {"item": s, "ns": s.ns, "key": s.key, "value": s.value, "marker": "inherited"}
+        if k in dropped:
+            row["marker"] = "removed"
+        elif k in overrides:
+            row.update(item=overrides[k], value=overrides[k].value, parent_value=s.value, marker="overridden")
+        rows.append(row)
+    have = {(s.ns, s.key) for s in parent.settings}
+    rows += [
+        {"item": s, "ns": s.ns, "key": s.key, "value": s.value, "marker": "added"}
+        for s in sd.set
+        if (s.ns, s.key) not in have
+    ]
+    out["settings"] = rows
+    for f in ("keyboard", "launcher"):
+        own, inherited = getattr(p, f), getattr(parent, f)
+        if f not in p.model_fields_set or own == inherited:
+            out[f] = [] if inherited is None else [{"item": inherited, "marker": "inherited"}]
+        elif own is None:  # explicitly cleared: the parent's value is dropped
+            out[f] = [{"item": inherited, "marker": "removed"}]
+        else:
+            out[f] = [{"item": own, "marker": "added" if inherited is None else "overridden"}]
+    return out
+
+
 def children_of(cfg: Config, name: str) -> list[str]:
     return [n for n, p in cfg.profiles.items() if p.extends == name]
 

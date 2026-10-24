@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Profiles - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>Profiles</h1>
+{% include "partials/errors.html" %}
+<table class="cards">
+<thead><tr><th>Name</th><th>Parent</th><th>Devices</th><th>Children</th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr>
+  <td data-label="Name"><a href="/profiles/{{ r.name|urlencode }}">{{ r.name }}</a></td>
+  <td data-label="Parent">{% if r.parent %}<a href="/profiles/{{ r.parent|urlencode }}">{{ r.parent }}</a>{% else %}base{% endif %}</td>
+  <td data-label="Devices">{{ r.devices }}</td>
+  <td data-label="Children">{% for c in r.children %}<a href="/profiles/{{ c|urlencode }}">{{ c }}</a>{% if not loop.last %}, {% endif %}{% else %}–{% endfor %}</td>
+</tr>
+{% else %}
+<tr><td>No profiles yet.</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endblock %}
