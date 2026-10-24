@@ -26,3 +26,25 @@ def test_add_device_plan_apply(page: Page, live_url: str) -> None:
 
     page.goto(f"{live_url}/devices")
     expect(page.get_by_role("row", name="Test").get_by_role("link", name="changed")).to_be_visible()
+
+
+def test_child_profile_and_check(page: Page, live_url: str) -> None:
+    page.goto(f"{live_url}/profiles/shield")
+    page.get_by_label("New name").fill("kid")
+    page.get_by_label("Mode").select_option("extends")
+    page.get_by_role("button", name="Copy", exact=True).click()
+    expect(page).to_have_url(re.compile(r"/profiles/kid$"))
+
+    page.goto(f"{live_url}/devices")
+    page.get_by_label("Name").fill("Kid")
+    page.get_by_label("Host").fill("kid.lan")
+    page.get_by_label("Profile").select_option("kid")
+    page.get_by_role("button", name="Add device").click()
+    page.get_by_role("link", name="Kid", exact=True).click()
+    page.get_by_role("button", name="Check now", exact=True).click()
+    expect(page).to_have_url(re.compile(r"/runs/\d+$"))
+    expect(page.locator("#run-status")).to_contain_text("ok", timeout=10000)
+
+    page.goto(f"{live_url}/devices")
+    badge = page.get_by_role("row", name="Kid").get_by_role("link", name=re.compile(r"drifted|in sync|updates"))
+    expect(badge).to_be_visible()
