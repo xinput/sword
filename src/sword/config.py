@@ -1,0 +1,226 @@
+"""Desired-state config: models, validation, load/save of config.yaml."""
+
+import os
+import shutil
+import tempfile
+from collections.abc import Set as AbstractSet
+from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import yaml
+from apscheduler.triggers.cron import CronTrigger
+from pydantic import BaseModel, ConfigDict, Discriminator, HttpUrl, Tag, ValidationError
+
+PROTECTED_FLOOR: tuple[str, ...] = (
+    "android",
+    "com.android.systemui",
+    "com.android.settings",
+    "com.android.providers.*",
+    "com.android.vending",
+    "com.google.android.gms",
+    "com.android.shell",
+    "com.google.android.tvsetup",
+    "com.android.inputmethod.*",
+    "com.google.android.tv.remote.service",
+    "com.nvidia.shield.remote.server",
+    "com.android.tv.settings",
+    "com.google.android.apps.tv.launcherx.cec",
+)
+
+
+class ConfigError(Exception):
+    def __init__(self, errors: list[str]):
+        super().__init__("; ".join(errors))
+        self.errors = errors
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Setting(_Model):
+    ns: Literal["global", "secure", "system"]
+    key: str
+    value: str
+
+
+class GithubSource(_Model):
+    github: str
+    assets: list[str]
+    extract: str | None = None
+
+
+class UrlSource(_Model):
+    url: HttpUrl
+    extract: str | None = None
+
+
+class PlaystoreSource(_Model):
+    playstore: Literal[True]
+
+
+def _source_kind(value: Any) -> str | None:
+    if isinstance(value, dict):
+        found = [k for k in ("github", "url", "playstore") if k in value]
+        return found[0] if len(found) == 1 else None
+    if isinstance(value, GithubSource):
+        return "github"
+    if isinstance(value, UrlSource):
+        return "url"
+    if isinstance(value, PlaystoreSource):
+        return "playstore"
+    return None
+
+
+Source = Annotated[
+    Annotated[GithubSource, Tag("github")]
+    | Annotated[UrlSource, Tag("url")]
+    | Annotated[PlaystoreSource, Tag("playstore")],
+    Discriminator(
+        _source_kind,
+        custom_error_type="source_kind",
+        custom_error_message="source needs exactly one of github, url, playstore",
+    ),
+]
+
+
+class App(_Model):
+    name: str
+    package: str
+    source: Source
+
+
+class Launcher(_Model):
+    app: str
+    activity: str
+    replaces: str | None = None
+
+
+class Profile(_Model):
+    disable: list[str] = []
+    uninstall: list[str] = []
+    settings: list[Setting] = []
+    apps: list[str] = []
+    keyboard: str | None = None
+    launcher: Launcher | None = None
+
+
+class Device(_Model):
+    name: str
+    host: str
+    port: int = 5555
+    profile: str
+
+
+class Ntfy(_Model):
+    url: HttpUrl
+    token_env: str = "NTFY_TOKEN"
+
+
+class Config(_Model):
+    schedule: str | None = None
+    ntfy: Ntfy | None = None
+    protected: list[str] = []
+    apps: dict[str, App] = {}
+    profiles: dict[str, Profile] = {}
+    devices: list[Device] = []
+
+    def device(self, name: str) -> Device:
+        for d in self.devices:
+            if d.name == name:
+                return d
+        raise KeyError(name)
+
+    def profile_for(self, device: Device) -> Profile:
+        return self.profiles[device.profile]
+
+
+def is_protected(pkg: str, config: Config, extra: AbstractSet[str] = frozenset()) -> bool:
+    patterns = (*PROTECTED_FLOOR, *config.protected, *extra)
+    return any(fnmatchcase(pkg, p) for p in patterns)
+
+
+def _validate(cfg: Config) -> list[str]:
+    errors: list[str] = []
+    if cfg.schedule:
+        try:
+            CronTrigger.from_crontab(cfg.schedule)
+        except ValueError as e:
+            errors.append(f"schedule {cfg.schedule!r} is not a valid cron expression: {e}")
+    seen: set[str] = set()
+    for d in cfg.devices:
+        if d.name in seen:
+            errors.append(f"duplicate device name {d.name!r}")
+        seen.add(d.name)
+        if d.profile not in cfg.profiles:
+            errors.append(f"device {d.name!r}: unknown profile {d.profile!r}")
+    for pname, p in cfg.profiles.items():
+        for app in p.apps:
+            if app not in cfg.apps:
+                errors.append(f"profile {pname!r}: unknown app {app!r}")
+        if p.keyboard is not None and p.keyboard not in p.apps:
+            errors.append(f"profile {pname!r}: keyboard {p.keyboard!r} is not in the profile's apps")
+        if p.launcher is not None and p.launcher.app not in p.apps:
+            errors.append(f"profile {pname!r}: launcher app {p.launcher.app!r} is not in the profile's apps")
+        for field in ("disable", "uninstall"):
+            for pkg in getattr(p, field):
+                if is_protected(pkg, cfg, set()):
+                    errors.append(f"profile {pname!r}: protected package {pkg!r} in {field}")
+    return errors
+
+
+def _format(e: ValidationError) -> list[str]:
+    out = []
+    for err in e.errors():
+        loc = ".".join(str(x) for x in err["loc"])
+        out.append(f"{loc}: {err['msg']} (value: {err.get('input')!r})" if loc else err["msg"])
+    return out
+
+
+def parse(text: str) -> Config:
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise ConfigError([f"invalid YAML: {e}"]) from e
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ConfigError(["config must be a YAML mapping"])
+    try:
+        cfg = Config.model_validate(data)
+    except ValidationError as e:
+        raise ConfigError(_format(e)) from e
+    if errors := _validate(cfg):
+        raise ConfigError(errors)
+    return cfg
+
+
+def load(path: Path) -> Config:
+    try:
+        text = Path(path).read_text()
+    except OSError as e:
+        raise ConfigError([f"cannot read {path}: {e}"]) from e
+    return parse(text)
+
+
+def to_data(config: Config) -> dict[str, Any]:
+    return config.model_dump(mode="json", exclude_none=True)
+
+
+def save(path: Path, config: Config) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = yaml.safe_dump(to_data(config), sort_keys=False, allow_unicode=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        if path.exists():
+            shutil.copy2(path, path.with_name(path.name + ".bak"))
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise

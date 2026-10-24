@@ -1,0 +1,153 @@
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+
+from sword import config as cfgmod
+from sword.config import Config, ConfigError, is_protected, load, parse, save
+
+EXAMPLE = Path(__file__).parent.parent / "examples" / "config.shield.yaml"
+
+BASE = """
+apps:
+  kb: {name: KB, package: org.example.kb, source: {playstore: true}}
+profiles:
+  p:
+    apps: [kb]
+devices:
+  - {name: A, host: 10.0.0.1, profile: p}
+"""
+
+
+def doc(**over) -> str:
+    data = yaml.safe_load(BASE)
+    for k, v in over.items():
+        if k.startswith("profile_"):
+            data["profiles"]["p"][k.removeprefix("profile_")] = v
+        else:
+            data[k] = v
+    return yaml.safe_dump(data)
+
+
+def test_example_config_loads():
+    cfg = load(EXAMPLE)
+    assert len(cfg.devices) == 2
+    shield = cfg.profiles["shield"]
+    assert "com.nvidia.ota" in shield.disable
+    assert "org.mozilla.tv.firefox" in shield.uninstall
+    assert len(shield.settings) == 4
+    assert shield.launcher.activity == "com.spocky.projengmenu/.ui.home.MainActivity"
+    assert shield.launcher.replaces == "com.google.android.tvlauncher"
+    assert cfg.device("Lounge").port == 5555
+    assert cfg.profile_for(cfg.device("Lounge")) is shield
+
+
+def test_base_parses():
+    assert parse(BASE).devices[0].name == "A"
+
+
+def test_rejects_unknown_profile():
+    with pytest.raises(ConfigError, match="nope"):
+        parse(doc(devices=[{"name": "A", "host": "h", "profile": "nope"}]))
+
+
+def test_rejects_unknown_app_in_profile():
+    with pytest.raises(ConfigError, match="ghost"):
+        parse(doc(profile_apps=["ghost"]))
+
+
+def test_rejects_launcher_app_not_in_apps():
+    with pytest.raises(ConfigError, match="ghost"):
+        parse(doc(profile_launcher={"app": "ghost", "activity": "a/.B"}))
+
+
+def test_rejects_duplicate_device_names():
+    devs = [{"name": "A", "host": "h1", "profile": "p"}, {"name": "A", "host": "h2", "profile": "p"}]
+    with pytest.raises(ConfigError, match="A"):
+        parse(doc(devices=devs))
+
+
+def test_rejects_keyboard_not_in_apps():
+    with pytest.raises(ConfigError, match="ghost"):
+        parse(doc(profile_keyboard="ghost"))
+
+
+@pytest.mark.parametrize(
+    "field,pkg",
+    [("disable", "com.android.vending"), ("uninstall", "com.android.providers.media")],
+)
+def test_rejects_protected_floor(field, pkg):
+    with pytest.raises(ConfigError, match=pkg):
+        parse(doc(**{f"profile_{field}": [pkg]}))
+
+
+def test_rejects_protected_from_config():
+    with pytest.raises(ConfigError, match="org.example.keep"):
+        parse(doc(protected=["org.example.keep"], profile_disable=["org.example.keep"]))
+
+
+def test_rejects_invalid_cron():
+    with pytest.raises(ConfigError, match="61"):
+        parse(doc(schedule="61 * * * *"))
+
+
+def test_accepts_valid_cron_and_empty():
+    assert parse(doc(schedule="0 4 * * 0")).schedule == "0 4 * * 0"
+    assert parse(doc(schedule=None)).schedule is None
+
+
+@pytest.mark.parametrize("source", [{}, {"github": "a/b", "assets": ["x"], "url": "https://e.org/a.apk"}])
+def test_rejects_bad_source(source):
+    data = yaml.safe_load(BASE)
+    data["apps"]["kb"]["source"] = source
+    with pytest.raises(ConfigError):
+        parse(yaml.safe_dump(data))
+
+
+def test_rejects_invalid_yaml_and_non_mapping():
+    with pytest.raises(ConfigError):
+        parse("a: [")
+    with pytest.raises(ConfigError):
+        parse("- 1")
+
+
+def test_errors_list():
+    with pytest.raises(ConfigError) as exc:
+        parse(doc(profile_apps=["ghost"], schedule="61 * * * *"))
+    assert len(exc.value.errors) >= 2
+
+
+def test_is_protected():
+    cfg = Config(protected=["org.example.keep"])
+    assert is_protected("com.android.providers.media", cfg)
+    assert is_protected("android", cfg)
+    assert not is_protected("android.autoinstalls.config.nvidia", cfg)
+    assert is_protected("org.example.keep", cfg)
+    assert is_protected("org.ime", cfg, {"org.ime"})
+    assert not is_protected("org.other", cfg)
+
+
+def test_save_is_atomic_and_keeps_backup(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    first = parse(BASE)
+    second = parse(doc(schedule="0 4 * * 0"))
+    replaced = []
+    real = os.replace
+    monkeypatch.setattr(cfgmod.os, "replace", lambda a, b: (replaced.append((Path(a), Path(b))), real(a, b))[1])
+    save(path, first)
+    save(path, second)
+    assert load(path) == second
+    assert load(tmp_path / "config.yaml.bak") == first
+    assert all(src.parent == tmp_path and src != path and dst == path for src, dst in replaced)
+    assert [p.name for p in tmp_path.iterdir() if p.name not in ("config.yaml", "config.yaml.bak")] == []
+
+
+def test_load_missing_file_is_config_error(tmp_path):
+    with pytest.raises(ConfigError):
+        load(tmp_path / "none.yaml")
+
+
+def test_round_trip():
+    cfg = load(EXAMPLE)
+    assert parse(yaml.safe_dump(cfgmod.to_data(cfg), sort_keys=False)) == cfg
