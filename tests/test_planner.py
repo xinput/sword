@@ -310,3 +310,42 @@ def test_restore_profile():
 def test_step_is_frozen():
     s = Step("a:b", "enable_pkg", "b", None, None)
     assert s.depends_on == () and s.data == {}
+
+
+def _launcher_case(*, home, installed=frozenset({STOCK}), releases=None, disable=(), uninstall=()):
+    profile = Profile(
+        apps=["lau"],
+        launcher=Launcher(app="lau", activity=LAUNCHER_ACT, replaces=STOCK),
+        disable=list(disable),
+        uninstall=list(uninstall),
+    )
+    cfg = make_config(profile, lau=app("L", "com.new.launcher"))
+    state = make_state(installed=frozenset(installed), known=frozenset(installed), home=home)
+    return plan(state, cfg, profile, releases or {})
+
+
+def test_stock_not_disabled_without_confirmed_launcher():
+    for home in (None, "android/com.android.internal.app.ResolverActivity", f"{STOCK}/.Main"):
+        p = _launcher_case(home=home)
+        assert p.steps == [], home
+        assert f"{STOCK} stays enabled: launcher lau not confirmed as HOME" in p.warnings
+
+
+def test_replaces_in_disable_goes_through_gate():
+    p = _launcher_case(home=None, disable=[STOCK])
+    assert p.steps == []
+    p = _launcher_case(home=None, disable=[STOCK], releases={"lau": rel("lau", "2.0")})
+    assert ids(p) == ["install_apk:lau", "set_home:lau", f"disable_pkg:{STOCK}"]
+    assert p.steps[2].depends_on == ("set_home:lau",)
+
+
+def test_replaces_in_uninstall_never_planned():
+    p = _launcher_case(home=f"{STOCK}/.Main", uninstall=[STOCK], releases={"lau": rel("lau", "2.0")})
+    assert f"uninstall_pkg:{STOCK}" not in ids(p)
+    assert "set_home:lau" in ids(p)
+    assert f"{STOCK} is the replaced launcher; not uninstalled" in p.warnings
+
+
+def test_stock_disabled_without_dependency_when_launcher_is_home():
+    p = _launcher_case(home=LAUNCHER_ACT, installed={STOCK, "com.new.launcher"})
+    assert ids(p) == [f"disable_pkg:{STOCK}"] and p.steps[0].depends_on == ()

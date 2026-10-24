@@ -131,38 +131,31 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
     # launcher
     launcher = profile.launcher
     set_home_id: str | None = None
-    launcher_missing_playstore = False
-    if launcher is not None:
-        launcher_app = config.apps[launcher.app]
-        if launcher.app in available:
-            if state.home != launcher.activity:
-                set_home_id = f"set_home:{launcher.app}"
-                steps.append(
-                    Step(
-                        set_home_id,
-                        "set_home",
-                        launcher.app,
-                        state.home,
-                        launcher.activity,
-                        depends_on=deps(launcher.app),
-                        data={"activity": launcher.activity},
-                    )
-                )
-        elif isinstance(launcher_app.source, PlaystoreSource):
-            launcher_missing_playstore = True
+    if launcher is not None and launcher.app in available and state.home != launcher.activity:
+        set_home_id = f"set_home:{launcher.app}"
+        steps.append(
+            Step(
+                set_home_id,
+                "set_home",
+                launcher.app,
+                state.home,
+                launcher.activity,
+                depends_on=deps(launcher.app),
+                data={"activity": launcher.activity},
+            )
+        )
 
     # protected packages: current default IME and HOME packages
     home_pkg = _pkg_of(state.home)
     extra = {p for p in (_pkg_of(state.default_ime), home_pkg) if p}
-    exempt = (
-        launcher is not None
-        and launcher.replaces is not None
-        and (set_home_id is not None or state.home == launcher.activity)
-        and home_pkg == launcher.replaces
-        and _pkg_of(state.default_ime) != launcher.replaces
+    replaces = launcher.replaces if launcher is not None else None
+    # `replaces` is disabled only when the launcher is confirmed as HOME (or about to be set as HOME)
+    confirmed = launcher is not None and (
+        set_home_id is not None
+        or (config.apps[launcher.app].package in state.installed and state.home == launcher.activity)
     )
-    if exempt and launcher is not None and launcher.replaces:
-        extra.discard(launcher.replaces)
+    if replaces and confirmed and home_pkg == replaces and _pkg_of(state.default_ime) != replaces:
+        extra.discard(replaces)
 
     planned_disable: set[str] = set()
 
@@ -175,13 +168,20 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
         planned_disable.add(pkg)
         steps.append(Step(f"disable_pkg:{pkg}", "disable_pkg", pkg, "enabled", "disabled", depends_on=depends_on))
 
-    if launcher is not None and launcher.replaces and not launcher_missing_playstore:
-        disable(launcher.replaces, (set_home_id,) if set_home_id else ())
+    if launcher is not None and replaces and replaces in state.installed and replaces not in state.disabled:
+        if confirmed:
+            disable(replaces, (set_home_id,) if set_home_id else ())
+        else:
+            warnings.append(f"{replaces} stays enabled: launcher {launcher.app} not confirmed as HOME")
     for pkg in profile.disable:
-        disable(pkg)
+        if pkg != replaces:
+            disable(pkg)
 
     for pkg in profile.uninstall:
         if pkg not in state.installed:
+            continue
+        if pkg == replaces:
+            warnings.append(f"{pkg} is the replaced launcher; not uninstalled")
             continue
         if is_protected(pkg, config, extra):
             warnings.append(f"{pkg} is protected, not uninstalling")
