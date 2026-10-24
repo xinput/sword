@@ -61,8 +61,9 @@ class Adb:
     def shell(self, serial: str, *args: str, timeout: float | None = None) -> Result:
         return self._run(["-s", serial, "shell", *args], timeout)
 
-    def install(self, serial: str, apk: Path) -> Result:
-        return self._run(["-s", serial, "install", "-r", str(apk)])
+    def install(self, serial: str, apk: Path, downgrade: bool = False) -> Result:
+        # -d lets Android accept an older versionCode (only rollback runs ask for it)
+        return self._run(["-s", serial, "install", "-r", *(["-d"] if downgrade else []), str(apk)])
 
     def pull(self, serial: str, remote: str, local: Path) -> Result:
         return self._run(["-s", serial, "pull", remote, str(local)])
@@ -114,25 +115,41 @@ class FakeAdb:
             return ""
         return self.states.pop(0) if len(self.states) > 1 else self.states[0]
 
+    def _reply(self, cmd: str) -> Result | str | None:
+        """The reply for `cmd` (longest matching prefix; a list replies in turn, its last item repeats)."""
+        matches = [k for k in self.replies if cmd.startswith(k)]
+        if not matches:
+            return None
+        reply = self.replies[max(matches, key=len)]
+        if isinstance(reply, list):
+            reply = reply.pop(0) if len(reply) > 1 else reply[0]
+        return reply
+
     def shell(self, serial: str, *args: str, timeout: float | None = None) -> Result:
         cmd = " ".join(args)
         self.calls.append(("shell", serial, cmd))
         if cmd in self.fail_on:
             return self._failed()
-        matches = [k for k in self.replies if cmd.startswith(k)]
-        if not matches:
+        reply = self._reply(cmd)
+        if reply is None:
             return self._ok()
-        reply = self.replies[max(matches, key=len)]
-        if isinstance(reply, list):
-            item = reply.pop(0) if len(reply) > 1 else reply[0]
-            reply = item
         if isinstance(reply, Result):
             return reply
         return self._ok(reply)
 
-    def install(self, serial: str, apk: Path) -> Result:
-        self.calls.append(("install", serial, str(apk)))
-        return self._simple(f"install {serial} {apk}")
+    def install(self, serial: str, apk: Path, downgrade: bool = False) -> Result:
+        flag = ("-d",) if downgrade else ()
+        self.calls.append(("install", serial, str(apk), *flag))
+        key = " ".join(("install", serial, str(apk), *flag))
+        if key in self.fail_on:
+            return self._failed()
+        reply = self._reply(key)
+        if reply is None:
+            return self._ok()
+        if isinstance(reply, Result):
+            return reply
+        # like a real install: a "Failure [...]" line in the output fails it
+        return Result(not _looks_failed(reply), reply, "", 0)
 
     def pull(self, serial: str, remote: str, local: Path) -> Result:
         self.calls.append(("pull", serial, remote, str(local)))

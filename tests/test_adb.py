@@ -121,3 +121,20 @@ def test_fake_adb_records_and_replies(tmp_path):
     assert ("pull", "s", "/r", str(tmp_path / "l")) in f.calls
     assert ("connect", "s") in f.calls
     assert ("get_state", "s") in f.calls
+
+
+def test_adb_install_downgrade_flag(adb, tmp_path):
+    adb.install("h:5555", tmp_path / "a.apk", downgrade=True)
+    adb.install("h:5555", tmp_path / "a.apk")
+    lines = (tmp_path / "log.txt").read_text().splitlines()
+    assert lines == [f"-s h:5555 install -r -d {tmp_path / 'a.apk'}", f"-s h:5555 install -r {tmp_path / 'a.apk'}"]
+
+    f = FakeAdb()
+    apk = tmp_path / "a.apk"
+    f.replies[f"install s {apk} -d"] = "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n"
+    r = f.install("s", apk, downgrade=True)
+    assert r.ok is False and "INSTALL_FAILED_VERSION_DOWNGRADE" in r.stdout
+    assert f.install("s", apk).ok
+    f.fail_on.add(f"install s {apk}")
+    assert f.install("s", apk).ok is False
+    assert f.calls == [("install", "s", str(apk), "-d"), ("install", "s", str(apk)), ("install", "s", str(apk))]

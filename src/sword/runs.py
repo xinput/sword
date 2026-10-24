@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 SCHEDULE_LOCK_TIMEOUT = 1800.0  # a scheduled run waits this long for a busy device
 HISTORY_RUNS = 50  # runs whose event history stays in memory
 MAX_WORKERS = 32
-NOTIFY_KINDS = ("apply", "restore")  # kinds with the v1 summary notification
+NOTIFY_KINDS = ("apply", "restore", "rollback")  # kinds with the v1 summary notification
 
 
 class RunBusy(Exception):

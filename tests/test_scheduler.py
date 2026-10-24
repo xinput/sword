@@ -147,3 +147,13 @@ def test_retention_prunes_cache_protecting_installed_and_newest_unblocked(env, t
     sch._retention()
     # newest 3 downloads (6.0, 5.0, 4.0) + installed 1.0 + newest unblocked 3.0; only 2.0 goes
     assert sorted(e.version for e in cache.entries("x")) == ["1.0", "3.0", "4.0", "5.0", "6.0"]
+
+
+def test_scheduler_never_starts_a_rollback(env):
+    sch, mgr, state, _ = env
+    state["config"] = Config(schedule="0 4 * * *", drift_schedule="0 */6 * * *")
+    sch.reload()
+    for job in sch._scheduler.get_jobs():
+        if job.id != "retention":
+            job.func()
+    assert mgr.calls and all(kind in ("apply", "check") for kind, _ in mgr.calls)

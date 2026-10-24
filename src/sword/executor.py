@@ -1,6 +1,8 @@
 """Executor: one device run end to end (connect, read state, plan, back up, apply, re-read, status)."""
 
+import dataclasses
 import logging
+import re
 import shlex
 import time
 from collections.abc import Callable
@@ -14,17 +16,20 @@ from sqlalchemy.orm import Session, sessionmaker
 from sword import drift
 from sword.adb import Adb, FakeAdb, Result, serial
 from sword.backup import BackupError, oldest_values, parse_backup, write_backup
-from sword.config import Config, Device, Profile
+from sword.config import App, Config, Device, PlaystoreSource, Profile, is_protected
 from sword.db import BackupRow, Run, Snapshot, StepRow
 from sword.planner import OTA_PACKAGE, Plan, Step, plan, restore_from_backup, restore_from_profile
 from sword.settings import Settings
-from sword.sources import Release, SourceError, Sources
+from sword.sources import CACHE_SCHEME, Release, SourceError, Sources
 from sword.state import HOME_CMD, DeviceState, StateError, parse_home, read_state, short_component
 
 CONNECT_TIMEOUT = 120.0
 CONNECT_INTERVAL = 2.0
 IME_POLLS = 10
 IME_INTERVAL = 1.0
+# Android's answer to `install -r -d` of an older release build; only this one may lead to an uninstall
+DOWNGRADE_REFUSED = re.compile(r"\bINSTALL_FAILED_VERSION_DOWNGRADE\b")
+DOWNGRADE_MESSAGE = "Android refused the downgrade. Retry with 'allow data loss' (app settings and logins are lost)."
 
 log = logging.getLogger(__name__)
 
@@ -49,11 +54,19 @@ class RestoreSpec:
 
 
 @dataclass(frozen=True)
+class RollbackSpec:
+    app_id: str
+    target: str  # a cached versionName, or the asset URL of a GitHub history release
+    allow_data_loss: bool
+
+
+@dataclass(frozen=True)
 class RunRequest:
-    kind: Literal["plan", "check", "apply", "backup", "restore"]
+    kind: Literal["plan", "check", "apply", "backup", "restore", "rollback"]
     device: str
     trigger: Literal["schedule", "manual"]
     restore: RestoreSpec | None = None
+    rollback: RollbackSpec | None = None
 
 
 class _RunFailed(Exception):
@@ -66,6 +79,10 @@ class _RunFailed(Exception):
 
 def _output(r: Result) -> str:
     return "\n".join(p for p in (r.stdout.strip(), r.stderr.strip()) if p)
+
+
+def _is_url(target: str) -> bool:
+    return target.startswith(("https://", "http://"))
 
 
 class _Runner:
@@ -93,6 +110,7 @@ class _Runner:
         self.device: Device
         self.profile: Profile
         self.serial = ""
+        self.abi = ""
         self.run: Run | None = None
         self.seq = 0
         self.statuses: dict[str, str] = {}
@@ -201,11 +219,24 @@ class _Runner:
         self.add(BackupRow(device=self.req.device, run_id=self.run.id, path=str(path)))
         self.event("info", f"backup written to {path}")
 
-    def resolve_releases(self, state: DeviceState) -> None:
+    def resolve_releases(self, state: DeviceState, record_failures: bool = True) -> None:
         for app_id in self.profile.apps:
+            app = self.config.apps[app_id]
             try:
-                self.releases[app_id] = self.sources.resolve(app_id, self.config.apps[app_id], state.abi)
+                release = self.sources.resolve(app_id, app, state.abi)
+                if not isinstance(app.source, PlaystoreSource) and release.version in app.skip:
+                    # blocked: an installed app stays where it is (never a downgrade), a missing one gets the
+                    # newest unblocked version; with none the planner warns and adds no step
+                    blocked = dataclasses.replace(release, blocked=True)
+                    if app.package in state.installed:
+                        release = blocked
+                    else:
+                        release = self.sources.resolve_unblocked(app_id, app, state.abi) or blocked
+                self.releases[app_id] = release
             except SourceError as e:
+                if not record_failures:
+                    self.event("warn", f"{app_id}: {e}")
+                    continue
                 step = Step(f"install_apk:{app_id}", "install_apk", app_id, state.versions.get(app_id), None)
                 self.record(step, "failed", str(e))
                 self.event("error", f"{app_id}: {e}", step.id, "failed")
@@ -277,8 +308,18 @@ class _Runner:
             return False, str(e)
         if info.package != expected:
             return False, f"APK package {info.package} does not match {expected}"
+        self.store(step.target, path, release.url)
         r = self.adb.install(self.serial, path)
         return r.ok, _output(r)
+
+    def store(self, app_id: str, path: Path, url: str) -> None:
+        """Keep a checked APK in the cache; best effort, a failure never fails the step."""
+        if url.startswith(CACHE_SCHEME):
+            return  # already a cache file: storing it again would drop the real source URL
+        try:
+            self.sources.store(app_id, self.abi, path, url)
+        except Exception:
+            log.exception("cannot store the APK of %s in the cache", app_id)
 
     def set_ime(self, step: Step) -> tuple[bool, str]:
         prefix = f"{step.data['package']}/"
@@ -339,6 +380,115 @@ class _Runner:
             msg = f"{step.id}: {status}" + (f": {out}" if out and not ok else "")
             self.event("info" if ok else "error", msg, step.id, status)
 
+    # -- rollback -------------------------------------------------------------
+
+    def rollback_app(self) -> tuple[RollbackSpec, App]:
+        """The app to roll back; refused (before connecting) for Play Store apps and protected packages."""
+        spec = self.req.rollback
+        if spec is None:
+            raise _RunFailed("failed", "a rollback run needs a rollback target")
+        if self.req.trigger != "manual":
+            raise _RunFailed("failed", "a rollback run is manual only")
+        app = self.config.apps.get(spec.app_id)
+        if app is None:
+            raise _RunFailed("failed", f"unknown app {spec.app_id!r}")
+        if isinstance(app.source, PlaystoreSource):
+            raise _RunFailed("failed", f"{app.name} is a Play Store app and cannot be rolled back")
+        if app.package == OTA_PACKAGE or is_protected(app.package, self.config):
+            raise _RunFailed("failed", f"{app.name} ({app.package}) is protected and cannot be rolled back")
+        return spec, app
+
+    def rollback_apk(self, spec: RollbackSpec, app: App) -> Path:
+        """Fetch the target APK: a cached version, else the history release asset (downloaded with `extract`)."""
+        extract = getattr(app.source, "extract", None)
+        if _is_url(spec.target):
+            return self.sources.fetch_apk(Release(spec.app_id, None, spec.target, None), extract)
+        entry = self.sources.cache.get(spec.app_id, spec.target, self.abi)
+        if entry is None:
+            raise SourceError(f"{app.name} {spec.target} is not in the APK cache")
+        url = f"{CACHE_SCHEME}{spec.app_id}/{entry.version}/{entry.abi}"
+        return self.sources.fetch_apk(Release(spec.app_id, entry.version, url, None), extract)
+
+    def fail_step(self, step: Step, out: str, ms: int = 0, summary: str | None = None) -> _RunFailed:
+        """Record `step` as failed; the returned error ends the run with `summary` (default: the output)."""
+        self.record(step, "failed", out, ms)
+        self.event("error", f"{step.id}: failed: {out}", step.id, "failed")
+        return _RunFailed("failed", summary or out)
+
+    def ok_step(self, step: Step, out: str, ms: int = 0) -> None:
+        self.record(step, "ok", out, ms)
+        self.changed += 1
+        self.event("info", f"{step.id}: ok", step.id, "ok")
+
+    def ms_since(self, t0: float) -> int:
+        return max(0, int((self.clock() - t0) * 1000))
+
+    def rollback(self, spec: RollbackSpec, app: App, state: DeviceState) -> None:
+        """Install the target over the app (`-d`); uninstall first only if Android refuses and the user allowed it."""
+        pkg = app.package
+        current = state.versions.get(spec.app_id) if pkg in state.installed else None
+        step = Step(f"install_apk:{spec.app_id}", "install_apk", spec.app_id, current, None)
+        try:
+            path = self.rollback_apk(spec, app)
+            info = self.sources.apk_info(path)
+        except SourceError as e:
+            raise self.fail_step(step, str(e)) from e
+        step = dataclasses.replace(step, after=info.version_name)
+        if info.package != pkg:
+            raise self.fail_step(step, f"APK package {info.package} does not match {pkg}")
+        if _is_url(spec.target):
+            self.store(spec.app_id, path, spec.target)
+        self.event("info", f"{step.id}: start", step.id)
+        t0 = self.clock()
+        r = self.adb.install(self.serial, path, downgrade=True)
+        if r.ok:
+            self.ok_step(step, _output(r), self.ms_since(t0))
+            return
+        out = _output(r) or "install failed"
+        if not DOWNGRADE_REFUSED.search(out):
+            # any other failure (signature, storage, offline ...): nothing is uninstalled
+            raise self.fail_step(step, out, self.ms_since(t0))
+        if not spec.allow_data_loss:
+            raise self.fail_step(step, f"{DOWNGRADE_MESSAGE}\n{out}", self.ms_since(t0), DOWNGRADE_MESSAGE)
+        # the data-losing path the user allowed: full uninstall, then a plain install
+        first = out
+        un = Step(f"uninstall_pkg:{pkg}", "uninstall_pkg", pkg, current, None)
+        self.event("info", f"{un.id}: start", un.id)
+        t1 = self.clock()
+        u = self.sh("pm", "uninstall", shlex.quote(pkg))
+        if not u.ok:
+            raise self.fail_step(un, _output(u) or f"pm uninstall {pkg} failed", self.ms_since(t1))
+        self.ok_step(un, _output(u), self.ms_since(t1))
+        t2 = self.clock()
+        r = self.adb.install(self.serial, path)
+        out = "\n".join(p for p in (f"install -d: {first}", _output(r)) if p)
+        if not r.ok:
+            msg = f"{app.name} is now uninstalled; the next apply reinstalls the newest unblocked version"
+            raise self.fail_step(step, out, self.ms_since(t2), msg)
+        self.ok_step(step, out, self.ms_since(t2))
+
+    def reset_roles(self, app_id: str, state: DeviceState) -> None:
+        """Set the keyboard / launcher again when the rolled back app is one of them (HOME is read back)."""
+        pkg = self.config.apps[app_id].package
+        steps: list[Step] = []
+        if self.profile.keyboard == app_id:
+            steps.append(Step(f"set_ime:{app_id}", "set_ime", app_id, state.default_ime, pkg, data={"package": pkg}))
+        launcher = self.profile.launcher
+        if launcher is not None and launcher.app == app_id:
+            activity = launcher.activity
+            steps.append(
+                Step(f"set_home:{app_id}", "set_home", app_id, state.home, activity, data={"activity": activity})
+            )
+        for step in steps:
+            self.event("info", f"{step.id}: start", step.id)
+            t0 = self.clock()
+            ok, out = self.execute(step)
+            if ok:
+                self.ok_step(step, out, self.ms_since(t0))
+            else:
+                self.record(step, "failed", out, self.ms_since(t0))
+                self.event("error", f"{step.id}: failed: {out}", step.id, "failed")
+
     # -- run ------------------------------------------------------------------
 
     def go(self) -> tuple[str, str]:
@@ -348,12 +498,21 @@ class _Runner:
             raise _RunFailed("failed", f"unknown device {self.req.device!r}") from e
         self.profile = self.config.profile_for(self.device)
         self.serial = serial(self.device.host, self.device.port)
+        # a rollback is refused before the device is even contacted
+        target = self.rollback_app() if self.req.kind == "rollback" else None
         self.connect()
         state = self.read()
+        self.abi = state.abi
         self.snapshot(state)
         if self.req.kind == "backup":
             self.backup()
             return "ok", "backup written"
+        if target is not None:
+            spec, app = target
+            self.backup()
+            self.rollback(spec, app, state)
+            self.reset_roles(spec.app_id, state)
+            return self.wrap_up()
         p = self.make_plan(state)
         for w in p.warnings:
             self.event("warn", w)
@@ -369,6 +528,10 @@ class _Runner:
             raise _RunFailed("failed", f"unknown run kind {self.req.kind!r}")
         self.backup()
         self.apply(p)
+        return self.wrap_up()
+
+    def wrap_up(self) -> tuple[str, str]:
+        """Re-read and snapshot the device after a changing run; return (status, summary)."""
         try:
             after = self.read()
             self.snapshot(after)
@@ -376,7 +539,16 @@ class _Runner:
             self.failed += 1
             self.event("error", f"after the run: {e}")
         else:
-            if self.req.kind == "apply":
+            resolved = True
+            if self.req.kind == "rollback":
+                # the releases were never resolved in this run; the device status is best effort and never
+                # turns a done rollback into a failed run
+                try:
+                    self.resolve_releases(after, record_failures=False)
+                except Exception:
+                    log.exception("cannot resolve releases for the status of %s", self.req.device)
+                    resolved = False
+            if resolved and self.req.kind in ("apply", "rollback"):
                 # re-plan from the state just read: what is still left to do is the device's drift now
                 self.final = (plan(after, self.config, self.profile, self.releases), after)
         parts = [f"{self.changed} changed"]

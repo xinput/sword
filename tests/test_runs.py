@@ -455,3 +455,17 @@ def test_check_without_notifier_is_fine(mk, noticed):
     m.shutdown(wait=True)
     assert not noticed.acquire(timeout=0.2)
     assert spy.sent == []
+
+
+def test_rollback_sends_summary_notification(mk):
+    from sword.executor import RollbackSpec
+
+    assert "rollback" in runs_mod.NOTIFY_KINDS
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.status = {"a": "failed"}
+    fake.gate("a").set()
+    rid = m.start(RunRequest(kind="rollback", device="a", trigger="manual", rollback=RollbackSpec("x", "1.0", True)))
+    assert spy.done.wait(5)
+    assert spy.sent[0][1] == "a: failed"
+    assert row(sm, rid).kind == "rollback"

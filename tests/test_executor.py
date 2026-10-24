@@ -10,9 +10,10 @@ from sword.adb import FakeAdb, Result
 from sword.backup import write_backup
 from sword.config import App, Config, Device, Launcher, Profile, Setting
 from sword.db import BackupRow, DeviceStatus, Run, Snapshot, StepRow, init_db
-from sword.executor import Event, RestoreSpec, RunRequest, run_device
+from sword.executor import Event, RestoreSpec, RollbackSpec, RunRequest, run_device
 from sword.settings import Settings
 from sword.sources import ApkInfo, Release, SourceError
+from sword.sources.cache import CacheEntry
 from sword.state import HOME_CMD
 
 SER = "10.0.0.5:5555"
@@ -56,6 +57,18 @@ class Clock:
         self.t += s
 
 
+class FakeCache:
+    def __init__(self) -> None:
+        self.items: dict[tuple[str, str], CacheEntry] = {}
+
+    def add(self, app_id: str, version: str, abi: str = "arm64-v8a", url: str = "") -> None:
+        self.items[(app_id, version)] = CacheEntry(app_id, version, abi, url, "0" * 64, 3, 0.0, Path("/nowhere"))
+
+    def get(self, app_id: str, version: str, abi: str) -> CacheEntry | None:
+        e = self.items.get((app_id, version))
+        return e if e is not None and e.abi in (abi, "universal") else None
+
+
 class StubSources:
     def __init__(self, tmp: Path, releases: dict[str, Release | Exception], packages: dict[str, str]):
         self.tmp = tmp
@@ -64,6 +77,22 @@ class StubSources:
         self.fetch_errors: dict[str, Exception] = {}
         self.resolved: list[tuple[str, str]] = []
         self.fetched: list[tuple[str, str | None]] = []
+        self.fetched_urls: list[str] = []
+        self.unblocked: dict[str, Release | None] = {}
+        self.unblocked_calls: list[str] = []
+        self.apk_versions: dict[str, str] = {}  # versionName of the fetched APK, else the release's
+        self.stored: list[tuple[str, str, Path, str]] = []
+        self.store_error: Exception | None = None
+        self.cache = FakeCache()
+
+    def resolve_unblocked(self, app_id: str, app: App, abi: str) -> Release | None:
+        self.unblocked_calls.append(app_id)
+        return self.unblocked.get(app_id)
+
+    def store(self, app_id: str, abi: str, path: Path, url: str) -> None:
+        if self.store_error is not None:
+            raise self.store_error
+        self.stored.append((app_id, abi, path, url))
 
     def resolve(self, app_id: str, app: App, abi: str) -> Release:
         self.resolved.append((app_id, abi))
@@ -76,6 +105,7 @@ class StubSources:
 
     def fetch_apk(self, release: Release, extract: str | None) -> Path:
         self.fetched.append((release.app_id, extract))
+        self.fetched_urls.append(release.url)
         if release.app_id in self.fetch_errors:
             raise self.fetch_errors[release.app_id]
         p = self.tmp / f"{release.app_id}.apk"
@@ -83,6 +113,8 @@ class StubSources:
         return p
 
     def apk_info(self, path: Path) -> ApkInfo:
+        if path.stem in self.apk_versions:
+            return ApkInfo(self.packages[path.stem], self.apk_versions[path.stem])
         return ApkInfo(self.packages[path.stem], self.releases[path.stem].version or "")  # type: ignore[union-attr]
 
 
@@ -153,7 +185,7 @@ def mutating(adb: FakeAdb) -> list[str]:
     out = []
     for c in adb.calls:
         if c[0] == "install":
-            out.append(f"install {c[2]}")
+            out.append(" ".join(("install", *c[2:])))
         elif c[0] == "shell" and c[2].startswith(MUTATING):
             out.append(c[2])
     return out
@@ -175,12 +207,14 @@ def default_sources(tmp_path: Path) -> StubSources:
     )
 
 
-def go(env, adb, sources, kind="apply", config=None, restore=None, emit=None, clock=None, trigger="manual"):
+def go(
+    env, adb, sources, kind="apply", config=None, restore=None, emit=None, clock=None, trigger="manual", rollback=None
+):
     settings, sm = env
     events: list[Event] = []
     clock = clock or Clock()
     status = run_device(
-        RunRequest(kind=kind, device="tv", trigger=trigger, restore=restore),
+        RunRequest(kind=kind, device="tv", trigger=trigger, restore=restore, rollback=rollback),
         config or make_config(),
         adb,
         sources,
@@ -820,3 +854,370 @@ def test_status_write_failure_keeps_run_status(env, tmp_path, monkeypatch):
     assert status == "ok"
     run = runs(env[1])[0]
     assert run.status == "ok" and "planned" in run.summary
+
+
+# -- skip handling and the APK cache --------------------------------------------
+
+
+def skip_config(*versions: str) -> Config:
+    cfg = make_config()
+    cfg.apps["smarttube"].skip = list(versions)
+    return cfg
+
+
+def test_apply_keeps_installed_when_latest_blocked(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.replies[f"dumpsys package {ST}"] = "versionName=28.5\n"
+    sources = default_sources(tmp_path)
+    status, events = go(env, adb, sources, config=skip_config("29.0"))
+    assert status == "ok"
+    assert "install_apk:smarttube" not in steps(env[1])
+    assert mutating(adb) == []
+    assert sources.unblocked_calls == []
+    assert any(e.level == "warn" and e.message == "SmartTube 29.0 skipped (blocked), staying on 28.5" for e in events)
+
+
+def test_apply_installs_newest_unblocked_when_missing(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.replies["pm list packages -u"] = pkgs(PROJ, STOCK, LK, BLOAT, "com.known.only")
+    adb.replies["pm list packages"] = pkgs(PROJ, STOCK, LK, BLOAT)
+    sources = default_sources(tmp_path)
+    sources.unblocked["smarttube"] = Release("smarttube", "28.5", "cache://smarttube/28.5/arm64-v8a", None)
+    sources.apk_versions["smarttube"] = "28.5"
+    status, _ = go(env, adb, sources, config=skip_config("29.0"))
+    assert status == "changed"
+    row = steps(env[1])["install_apk:smarttube"]
+    assert (row.status, row.after) == ("ok", "28.5")
+    assert sources.unblocked_calls == ["smarttube"]
+    assert sources.fetched_urls == ["cache://smarttube/28.5/arm64-v8a"]
+    assert mutating(adb) == [f"install {tmp_path / 'smarttube.apk'}"]
+    # a cache hit is not stored again (its index entry keeps the real source URL)
+    assert sources.stored == []
+
+    # every known version blocked: the planner warns and installs nothing
+    adb2 = up_to_date_adb()
+    adb2.replies = {**adb.replies}
+    sources2 = default_sources(tmp_path)
+    status, events = go(env, adb2, sources2, config=skip_config("29.0"))
+    assert status == "ok"
+    assert mutating(adb2) == []
+    assert any(e.message == "SmartTube: every known version is blocked" for e in events)
+
+
+def test_skip_never_applies_to_playstore_apps(env, tmp_path):
+    cfg = make_config()
+    adb = make_adb(installed={STOCK, BLOAT}, home=[STOCK_HOME] * 4)
+    sources = default_sources(tmp_path)
+    go(env, adb, sources, config=cfg)
+    assert "projectivy" not in sources.unblocked_calls
+    assert steps(env[1])["open_playstore:projectivy"].status == "ok"
+
+
+def test_install_stores_apk_in_cache(env, tmp_path, caplog):
+    adb = make_adb(home=[STOCK_HOME, STOCK_HOME, PROJ_HOME, PROJ_HOME])
+    sources = default_sources(tmp_path)
+    go(env, adb, sources)
+    assert sources.stored == [
+        ("smarttube", "arm64-v8a", tmp_path / "smarttube.apk", "https://example.com/smarttube.apk"),
+        ("leankey", "arm64-v8a", tmp_path / "leankey.apk", "https://example.com/leankey.apk"),
+    ]
+
+    # a mismatching package is never stored
+    sources = default_sources(tmp_path)
+    sources.packages["smarttube"] = "org.evil"
+    go(env, make_adb(home=[STOCK_HOME, STOCK_HOME, PROJ_HOME, PROJ_HOME]), sources)
+    assert [s[0] for s in sources.stored] == ["leankey"]
+
+    # a store failure is logged and never fails the step
+    sources = default_sources(tmp_path)
+    sources.store_error = OSError("disk full")
+    adb = make_adb(home=[STOCK_HOME, STOCK_HOME, PROJ_HOME, PROJ_HOME])
+    _sm = env[1]
+    with _sm() as s:
+        before = len(s.scalars(select(StepRow)).all())
+    go(env, adb, sources)
+    with _sm() as s:
+        new = list(s.scalars(select(StepRow).order_by(StepRow.id)))[before:]
+    statuses = {r.step_id: r.status for r in new}
+    assert statuses["install_apk:smarttube"] == statuses["install_apk:leankey"] == "ok"
+    assert "disk full" in caplog.text
+
+
+# -- rollback ---------------------------------------------------------------------
+
+DOWNGRADE = "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n"
+REFUSED = "Android refused the downgrade. Retry with 'allow data loss' (app settings and logins are lost)."
+APK = "smarttube.apk"
+
+
+def rb_sources(tmp_path: Path, app_id: str = "smarttube", version: str = "28.5") -> StubSources:
+    sources = default_sources(tmp_path)
+    sources.cache.add(app_id, version)
+    sources.apk_versions[app_id] = version
+    return sources
+
+
+def rollback(env, adb, sources, app_id="smarttube", target="28.5", allow_data_loss=False, config=None):
+    return go(env, adb, sources, kind="rollback", config=config, rollback=RollbackSpec(app_id, target, allow_data_loss))
+
+
+def test_rollback_with_d_succeeds(env, tmp_path):
+    adb = up_to_date_adb()
+    sources = rb_sources(tmp_path)
+    status, _ = rollback(env, adb, sources)
+    assert status == "changed"
+    apk = tmp_path / APK
+    assert mutating(adb) == [f"install {apk} -d"]
+    assert sources.fetched_urls == ["cache://smarttube/28.5/arm64-v8a"]
+    rows = steps(env[1])
+    assert list(rows) == ["install_apk:smarttube"]
+    r = rows["install_apk:smarttube"]
+    assert (r.action, r.target, r.before, r.after, r.status) == ("install_apk", "smarttube", "29.0", "28.5", "ok")
+    run = runs(env[1])[0]
+    assert (run.kind, run.status, run.summary) == ("rollback", "changed", "1 changed")
+    with env[1]() as s:
+        assert len(s.scalars(select(BackupRow)).all()) == 1
+        assert len(s.scalars(select(Snapshot)).all()) == 2
+    row = status_row(env[1])
+    assert row is not None and row.last_run_id == run.id
+
+
+def test_rollback_downloads_history_url_and_stores_it(env, tmp_path):
+    adb = up_to_date_adb()
+    sources = default_sources(tmp_path)
+    sources.apk_versions["smarttube"] = "28.1"
+    url = "https://github.com/yuliskov/SmartTube/releases/download/v28.1/st.apk"
+    status, _ = rollback(env, adb, sources, target=url)
+    assert status == "changed"
+    assert sources.fetched_urls[0] == url
+    assert sources.stored == [("smarttube", "arm64-v8a", tmp_path / APK, url)]
+    assert steps(env[1])["install_apk:smarttube"].after == "28.1"
+
+
+def test_rollback_downgrade_refused_without_consent_no_uninstall(env, tmp_path):
+    adb = up_to_date_adb()
+    apk = tmp_path / APK
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    status, _ = rollback(env, adb, rb_sources(tmp_path))
+    assert status == "failed"
+    assert mutating(adb) == [f"install {apk} -d"]
+    assert not any(c[0] == "shell" and c[2].startswith("pm uninstall") for c in adb.calls)
+    run = runs(env[1])[0]
+    assert run.summary == REFUSED
+    row = steps(env[1])["install_apk:smarttube"]
+    assert row.status == "failed" and REFUSED in row.output and "INSTALL_FAILED_VERSION_DOWNGRADE" in row.output
+
+
+def test_rollback_downgrade_with_consent_uninstalls_then_installs(env, tmp_path):
+    adb = up_to_date_adb()
+    apk = tmp_path / APK
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "changed"
+    assert mutating(adb) == [f"install {apk} -d", f"pm uninstall {ST}", f"install {apk}"]
+    rows = steps(env[1])
+    assert list(rows) == [f"uninstall_pkg:{ST}", "install_apk:smarttube"]
+    assert rows[f"uninstall_pkg:{ST}"].status == "ok" and rows["install_apk:smarttube"].status == "ok"
+    assert runs(env[1])[0].summary == "2 changed"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]\n",
+        "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n",
+        Result(False, "", "error: device offline", 1),
+    ],
+)
+def test_rollback_other_install_error_never_uninstalls(env, tmp_path, reply):
+    adb = up_to_date_adb()
+    apk = tmp_path / APK
+    adb.replies[f"install {SER} {apk} -d"] = reply
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    assert mutating(adb) == [f"install {apk} -d"]
+    assert not any(c[0] == "shell" and c[2].startswith("pm uninstall") for c in adb.calls)
+    text = reply if isinstance(reply, str) else reply.stderr
+    assert runs(env[1])[0].summary == text.strip()
+    assert steps(env[1])["install_apk:smarttube"].output == text.strip()
+
+
+def test_rollback_package_mismatch_refused_before_change(env, tmp_path):
+    adb = up_to_date_adb()
+    sources = rb_sources(tmp_path)
+    sources.packages["smarttube"] = "org.evil"
+    status, _ = rollback(env, adb, sources, allow_data_loss=True)
+    assert status == "failed"
+    assert mutating(adb) == []
+    assert not any(c[0] == "install" for c in adb.calls)
+    assert runs(env[1])[0].summary == f"APK package org.evil does not match {ST}"
+    assert sources.stored == []
+    with env[1]() as s:
+        assert len(s.scalars(select(BackupRow)).all()) == 1
+
+    # a fetch failure also ends the run after the backup with no change
+    sources = rb_sources(tmp_path)
+    sources.fetch_errors["smarttube"] = SourceError("cached APK of smarttube 28.5 (arm64-v8a) is missing or corrupt")
+    adb = up_to_date_adb()
+    status, _ = rollback(env, adb, sources)
+    assert status == "failed" and mutating(adb) == []
+
+    # a version that is not cached cannot be the target
+    adb = up_to_date_adb()
+    status, _ = rollback(env, adb, default_sources(tmp_path), target="27.0")
+    assert status == "failed" and mutating(adb) == []
+    assert runs(env[1])[-1].summary == "SmartTube 27.0 is not in the APK cache"
+
+
+def test_rollback_backup_before_any_change(env, tmp_path):
+    adb = up_to_date_adb()
+    apk = tmp_path / APK
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    backup_done = max(i for i, c in enumerate(adb.calls) if c[0] == "shell" and c[2] == "settings list system")
+    first_change = next(
+        i for i, c in enumerate(adb.calls) if c[0] == "install" or (c[0] == "shell" and c[2].startswith(MUTATING))
+    )
+    assert backup_done < first_change
+
+    # no backup, no change
+    adb = up_to_date_adb()
+    adb.fail_on = {"settings list global"}
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    assert mutating(adb) == [] and not any(c[0] == "install" for c in adb.calls)
+    assert runs(env[1])[-1].summary.startswith("backup failed, nothing changed")
+
+
+def test_rollback_reinstall_failure_message(env, tmp_path):
+    adb = up_to_date_adb()
+    apk = tmp_path / APK
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    adb.fail_on = {f"install {SER} {apk}"}
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    assert mutating(adb) == [f"install {apk} -d", f"pm uninstall {ST}", f"install {apk}"]
+    msg = "SmartTube is now uninstalled; the next apply reinstalls the newest unblocked version"
+    assert runs(env[1])[0].summary == msg
+    rows = steps(env[1])
+    assert rows[f"uninstall_pkg:{ST}"].status == "ok" and rows["install_apk:smarttube"].status == "failed"
+
+    # a failed uninstall leaves the app installed: no second install
+    adb = up_to_date_adb()
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    adb.fail_on = {f"pm uninstall {ST}"}
+    status, _ = rollback(env, adb, rb_sources(tmp_path), allow_data_loss=True)
+    assert status == "failed"
+    assert mutating(adb) == [f"install {apk} -d", f"pm uninstall {ST}"]
+
+
+def test_rollback_keyboard_app_resets_ime(env, tmp_path):
+    adb = up_to_date_adb()
+    apk = tmp_path / "leankey.apk"
+    adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
+    status, _ = rollback(env, adb, rb_sources(tmp_path, "leankey", "6.0"), "leankey", "6.0", allow_data_loss=True)
+    assert status == "changed"
+    assert mutating(adb) == [
+        f"install {apk} -d",
+        f"pm uninstall {LK}",
+        f"install {apk}",
+        f"ime enable {LK_IME}",
+        f"ime set {LK_IME}",
+    ]
+    rows = steps(env[1])
+    assert list(rows) == [f"uninstall_pkg:{LK}", "install_apk:leankey", "set_ime:leankey"]
+    assert rows["set_ime:leankey"].status == "ok"
+
+
+def launcher_config() -> Config:
+    return make_config(launcher=Launcher(app="smarttube", activity=f"{ST}/.Home", replaces=STOCK))
+
+
+def test_rollback_launcher_app_resets_home_with_readback(env, tmp_path):
+    home = f"{ST}/.Home"
+    adb = up_to_date_adb()
+    adb.replies[HOME_CMD] = [f"priority=0\n{h}\n" for h in (home, home, home, home)]
+    status, _ = rollback(env, adb, rb_sources(tmp_path), config=launcher_config())
+    assert status == "changed"
+    assert mutating(adb) == [f"install {tmp_path / APK} -d", f"cmd package set-home-activity {home}"]
+    set_at = next(i for i, c in enumerate(adb.calls) if c[0] == "shell" and c[2].startswith("cmd package set-home"))
+    assert any(c[0] == "shell" and c[2] == HOME_CMD for c in adb.calls[set_at + 1 :])
+    rows = steps(env[1])
+    assert list(rows) == ["install_apk:smarttube", "set_home:smarttube"]
+    assert rows["set_home:smarttube"].status == "ok"
+
+    # readback still shows the stock launcher: the step fails, the run is partial
+    adb = up_to_date_adb()
+    adb.replies[HOME_CMD] = [f"priority=0\n{h}\n" for h in (home, home, STOCK_HOME, STOCK_HOME)]
+    status, _ = rollback(env, adb, rb_sources(tmp_path), config=launcher_config())
+    assert status == "partial"
+    run = runs(env[1])[-1]
+    assert run.summary == "1 changed, 1 failed"
+    with env[1]() as s:
+        r = s.scalars(select(StepRow).where(StepRow.run_id == run.id, StepRow.action == "set_home")).one()
+    assert r.status == "failed" and f"launcher is still {STOCK_HOME}" in r.output
+
+
+def refusal_config(case: str) -> Config:
+    cfg = make_config()
+    if case == "protected":
+        cfg.protected.append(ST)
+    elif case == "ota":
+        cfg.apps["smarttube"].package = "com.nvidia.ota"
+    elif case == "floor":
+        cfg.apps["smarttube"].package = "com.android.vending"
+    return cfg
+
+
+@pytest.mark.parametrize(
+    ("case", "app_id", "message"),
+    [
+        ("playstore", "projectivy", "Projectivy is a Play Store app and cannot be rolled back"),
+        ("protected", "smarttube", f"SmartTube ({ST}) is protected and cannot be rolled back"),
+        ("floor", "smarttube", "SmartTube (com.android.vending) is protected and cannot be rolled back"),
+        ("ota", "smarttube", "SmartTube (com.nvidia.ota) is protected and cannot be rolled back"),
+        ("unknown", "nope", "unknown app 'nope'"),
+    ],
+)
+def test_rollback_refuses_playstore_protected_and_ota(env, tmp_path, case, app_id, message):
+    adb = up_to_date_adb()
+    sources = rb_sources(tmp_path)
+    status, _ = rollback(env, adb, sources, app_id=app_id, allow_data_loss=True, config=refusal_config(case))
+    assert status == "failed"
+    assert adb.calls == []  # refused before connecting: no connect, no install, no pm uninstall
+    assert sources.fetched == [] and sources.stored == []
+    assert runs(env[1])[0].summary == message
+    assert steps(env[1]) == {}
+    with env[1]() as s:
+        assert s.scalars(select(BackupRow)).all() == []
+
+
+def test_rollback_needs_spec_and_manual_trigger(env, tmp_path):
+    adb = up_to_date_adb()
+    status, _ = go(env, adb, rb_sources(tmp_path), kind="rollback")
+    assert status == "failed" and adb.calls == []
+    assert runs(env[1])[0].summary == "a rollback run needs a rollback target"
+    status, _ = go(
+        env,
+        adb,
+        rb_sources(tmp_path),
+        kind="rollback",
+        trigger="schedule",
+        rollback=RollbackSpec("smarttube", "28.5", True),
+    )
+    assert status == "failed" and adb.calls == []
+    assert runs(env[1])[-1].summary == "a rollback run is manual only"
+
+
+def test_rollback_status_resolve_failure_keeps_run(env, tmp_path):
+    sources = rb_sources(tmp_path)
+    sources.releases["smarttube"] = SourceError("GitHub unreachable")
+    status, events = rollback(env, up_to_date_adb(), sources)
+    assert status == "changed"
+    assert any(e.level == "warn" and "GitHub unreachable" in e.message for e in events)
+    assert "install_apk:smarttube" in steps(env[1]) and len(steps(env[1])) == 1
+
+    sources = rb_sources(tmp_path)
+    sources.releases["leankey"] = RuntimeError("boom")
+    status, _ = rollback(env, up_to_date_adb(), sources)
+    assert status == "changed"
