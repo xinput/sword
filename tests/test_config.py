@@ -153,7 +153,18 @@ def test_round_trip():
     assert parse(yaml.safe_dump(cfgmod.to_data(cfg), sort_keys=False)) == cfg
 
 
-BAD_PKGS = ["x;reboot", "com.ok;reboot", "nodot", "com..x", "com.x ", "$(id).x", "com.x/.A", ".com.x", "com.x."]
+BAD_PKGS = [
+    "x;reboot",
+    "com.ok;reboot",
+    "nodot",
+    "com..x",
+    "com.x ",
+    "$(id).x",
+    "com.x/.A",
+    ".com.x",
+    "com.x.",
+    "com.x\n",
+]
 
 
 @pytest.mark.parametrize("pkg", BAD_PKGS)
@@ -173,7 +184,7 @@ def test_rejects_bad_profile_package(field, pkg):
     assert repr(pkg) in str(e.value)
 
 
-@pytest.mark.parametrize("pkg", [*BAD_PKGS, "com.x*", "*", "com.*.x"])
+@pytest.mark.parametrize("pkg", [*BAD_PKGS, "com.x*", "*", "com.*.x", "com.x.*\n"])
 def test_rejects_bad_protected_entry(pkg):
     with pytest.raises(ConfigError) as e:
         parse(doc(protected=[pkg]))
@@ -198,7 +209,8 @@ def test_rejects_bad_launcher_replaces(pkg):
 
 
 @pytest.mark.parametrize(
-    "activity", ["org.example.kb", "org.example.kb/.Main;reboot", "a/b c", "/x", "a/", "org.x/.M$(id)", "a/b/c"]
+    "activity",
+    ["org.example.kb", "org.example.kb/.Main;reboot", "a/b c", "/x", "a/", "org.x/.M$(id)", "a/b/c", "a.b/.M\n"],
 )
 def test_rejects_bad_launcher_activity(activity):
     with pytest.raises(ConfigError) as e:

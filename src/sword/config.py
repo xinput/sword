@@ -156,10 +156,10 @@ def _validate(cfg: Config) -> list[str]:
         except ValueError as e:
             errors.append(f"schedule {cfg.schedule!r} is not a valid cron expression: {e}")
     for pattern in cfg.protected:
-        if not PROTECTED_RE.match(pattern):
+        if not PROTECTED_RE.fullmatch(pattern):
             errors.append(f"protected: {pattern!r} is not a package name (optionally ending in .*)")
     for app_id, app in cfg.apps.items():
-        if not PACKAGE_RE.match(app.package):
+        if not PACKAGE_RE.fullmatch(app.package):
             errors.append(f"app {app_id!r}: package {app.package!r} is not a valid package name")
     seen: set[str] = set()
     for d in cfg.devices:
@@ -177,13 +177,13 @@ def _validate(cfg: Config) -> list[str]:
         if p.launcher is not None and p.launcher.app not in p.apps:
             errors.append(f"profile {pname!r}: launcher app {p.launcher.app!r} is not in the profile's apps")
         if p.launcher is not None:
-            if not ACTIVITY_RE.match(p.launcher.activity):
+            if not ACTIVITY_RE.fullmatch(p.launcher.activity):
                 errors.append(f"profile {pname!r}: launcher activity {p.launcher.activity!r} is not package/class")
-            if p.launcher.replaces is not None and not PACKAGE_RE.match(p.launcher.replaces):
+            if p.launcher.replaces is not None and not PACKAGE_RE.fullmatch(p.launcher.replaces):
                 errors.append(f"profile {pname!r}: launcher replaces {p.launcher.replaces!r} is not a package name")
         for field in ("disable", "uninstall"):
             for pkg in getattr(p, field):
-                if not PACKAGE_RE.match(pkg):
+                if not PACKAGE_RE.fullmatch(pkg):
                     errors.append(f"profile {pname!r}: {pkg!r} in {field} is not a valid package name")
                 elif is_protected(pkg, cfg, set()):
                     errors.append(f"profile {pname!r}: protected package {pkg!r} in {field}")
