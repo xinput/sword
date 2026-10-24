@@ -51,6 +51,7 @@ class Spy:
     def __init__(self):
         self.sent: list[tuple] = []
         self.done = threading.Event()
+        self.summarized = threading.Event()  # set once the notify waiter has evaluated the results
 
     def send(self, title, message, priority):
         self.sent.append((title, message, priority))
@@ -59,7 +60,10 @@ class Spy:
     def summarize(self, results):
         from sword.notify import summarize
 
-        return summarize(results)
+        try:
+            return summarize(results)
+        finally:
+            self.summarized.set()
 
 
 def cfg(*names: str) -> Config:
@@ -86,7 +90,7 @@ def mk(tmp_settings, monkeypatch):
         return m
 
     yield make, fake, spy, sm, state
-    for g in fake.gates.values():
+    for g in list(fake.gates.values()):
         g.set()
     for m in managers:
         m.shutdown(wait=True)
@@ -122,6 +126,7 @@ def test_manual_busy_raises(mk):
     with pytest.raises(RunBusy, match="a run is already active on a"):
         m.start(req())
     # another device is fine
+    fake.gate("b").set()
     m.start(req("b", "plan"))
     fake.gates["a"].set()
 
@@ -246,6 +251,7 @@ def test_all_ok_no_notification(mk):
     m = make()
     fake.gate("a").set()
     m.start(req(kind="restore"))
+    assert spy.summarized.wait(5)
     m.shutdown(wait=True)
     assert spy.sent == []
 
@@ -296,8 +302,18 @@ def test_history_kept_for_last_50_runs(mk):
     make, fake, _spy, _sm, _ = mk
     m = make()
     fake.gate("a").set()
+    ids = []
     for _ in range(55):
-        m.start(req(kind="plan"))
-        m.shutdown(wait=True)
-        m = make()
-    assert len(m._buses) <= 50
+        rid = m.start(req(kind="plan"))
+        ids.append(rid)
+        for _ in range(500):
+            with m._guard:
+                if m._buses[rid].done:
+                    break
+            threading.Event().wait(0.005)
+        else:
+            pytest.fail("run did not finish")
+    assert len(m._buses) == 50
+    assert set(m._buses) == set(ids[5:])
+    assert asyncio.run(collect(m, ids[0])) == []
+    assert [e.message for e in asyncio.run(collect(m, ids[-1]))] == ["start", "run ok"]
