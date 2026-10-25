@@ -243,9 +243,10 @@ the age of the latest snapshot.
 - **Packages** lists every package with its kind (user or system) and state (enabled, disabled or removed). Search by
   package or app name and filter by status. A package page shows version, install times, paths, permissions and
   launcher activities. It has "Launch" and "Force-stop" buttons (force-stop asks first). It also has a choice
-  keep, disable or uninstall, which is saved to the device's profile in `config.yaml`, not to the device. The
-  current keyboard, the current launcher, protected packages and the apps from the profile cannot be disabled,
-  uninstalled or force-stopped.
+  keep, disable or uninstall, which is saved to the device's profile in `config.yaml`, not to the device.
+  Protected packages and the current keyboard and launcher cannot be force-stopped, disabled or uninstalled. The
+  keyboard and launcher apps of the profile cannot be set to disable or uninstall either. If the device reports
+  neither its current keyboard nor its current launcher, force-stop is refused.
 - **Files** browses `/sdcard` and nothing else. You can open a text file, download a file, upload a file (with an
   option to replace an existing file), create a folder, rename, move and delete. Delete asks first.
 
@@ -281,11 +282,14 @@ scripts/capture-devtools-fixtures.sh <host> [port] [outdir]
 ```
 
 The default port is 5555 and the default folder is `./fixtures`. The script runs every command with
-`docker exec -e ADB_VENDOR_KEYS=/run/secrets/adbkey sword adb ...` and writes one file per command to
-`<outdir>/<model>/<name>.txt`, where the model comes from `ro.product.device` (`darcy`, `mdarcy`). It only reads.
-The TV must already trust the key. The script never confirms an authorization prompt: if the TV shows one, it stops.
-Check the files for private data (SSID, MAC addresses, file names) before you commit them. A test checks that the
-script runs the same dashboard and package commands as the code.
+`docker exec -e ADB_VENDOR_KEYS=$ADB_KEY_FILE sword adb ...` and writes one file per command to
+`<outdir>/<model>/<name>.txt`, where the model comes from `ro.product.device` (`darcy`, `mdarcy`). `ADB_KEY_FILE` is
+the key path inside the container and defaults to `/run/secrets/adbkey`. If you mount the key at `/data/adbkey` (as
+in `docker-compose.example.yml`), run `ADB_KEY_FILE=/data/adbkey scripts/capture-devtools-fixtures.sh <host>`.
+The script only reads. The TV must already trust the key. The script never confirms an authorization prompt: if the
+TV shows one, it stops. A command that fails prints a warning and the script goes on. Check the files for private
+data (SSID, MAC addresses, file names) before you commit them. A test checks that the script runs the same
+dashboard, package and file commands as the code.
 
 ## ADB key and device setup
 
