@@ -35,6 +35,15 @@ def test_nonzero_exit_fails(adb, monkeypatch):
     assert r.ok is False and r.exit_code == 1 and "boom" in r.stderr
 
 
+def test_non_utf8_output_is_replaced_not_raised(adb, monkeypatch):
+    # a file name in Latin-1 on the device must not make a listing fail
+    monkeypatch.setenv("FAKE_ADB_MODE", "nonutf8")
+    r = adb.shell("h:5555", "ls")
+    assert r.ok
+    assert r.stdout == "caf\ufffd.txt\n"
+    assert r.stderr == "\ufffd err\n"
+
+
 def test_timeout_returns_failed_result(adb, monkeypatch):
     monkeypatch.setenv("FAKE_ADB_MODE", "sleep")
     r = adb.shell("h:5555", "x", timeout=0.5)

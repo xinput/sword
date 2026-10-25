@@ -38,6 +38,8 @@ class Adb:
                 check=False,
                 capture_output=True,
                 text=True,
+                # a non-UTF-8 file name or app label must not fail the whole call
+                errors="replace",
                 timeout=timeout or self.timeout,
                 env=env,
                 stdin=subprocess.DEVNULL,

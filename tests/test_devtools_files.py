@@ -809,6 +809,106 @@ def test_upload_push_failure_flashes_and_removes_temp(make_client):
     assert tmp_files(client) == []
 
 
+BOUNDARY = "sWoRdB0undary"
+UPLOAD_CT = f"multipart/form-data; boundary={BOUNDARY}"
+
+
+def upload_body(name: str, data: bytes, path: str = "/sdcard") -> bytes:
+    """A complete multipart body with a `path` field and one `file` part."""
+    b = BOUNDARY.encode()
+    return (
+        b"--" + b + b'\r\nContent-Disposition: form-data; name="path"\r\n\r\n' + path.encode() + b"\r\n"
+        b"--" + b + b'\r\nContent-Disposition: form-data; name="file"; filename="' + name.encode() + b'"\r\n'
+        b"Content-Type: application/octet-stream\r\n\r\n" + data + b"\r\n--" + b + b"--\r\n"
+    )
+
+
+def lock_free(client, dev) -> bool:
+    with client.app.state.sword.manager.device_lock(dev) as held:
+        return held
+
+
+def test_upload_complete_handmade_body_pushes(make_client):
+    client, adb, dev = wsetup(make_client, {**real("/sdcard"), **isdir("/sdcard")})
+    body = upload_body("a.bin", b"x" * 1000)
+    r = client.post(f"/devices/{dev}/files/upload", content=body, headers={"content-type": UPLOAD_CT})
+    assert r.status_code == 303 and adb.pushed == [b"x" * 1000]
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        # inside the file data, inside the closing delimiter, right before the final `--`
+        lambda body: body[: body.index(b"x" * 1000) + 500],
+        lambda body: body[: -len(BOUNDARY) // 2],
+        lambda body: body[:-4],
+    ],
+)
+def test_upload_truncated_body_refused(make_client, cut):
+    # a body cut off (client or proxy gone) must never be pushed: with "Replace" it would overwrite a good file
+    client, adb, dev = wsetup(make_client, {**real("/sdcard"), **isdir("/sdcard"), **lsd("/sdcard/a.bin")})
+    body = cut(upload_body("a.bin", b"x" * 1000))
+    r = client.post(f"/devices/{dev}/files/upload", content=body, headers={"content-type": UPLOAD_CT})
+    assert r.status_code == 400 and "incomplete" in r.json()["detail"]
+    assert adb.calls == [] and tmp_files(client) == [] and audits(client) == []
+
+
+def asgi_upload(client, dev, chunks: list[bytes]) -> list[dict]:
+    """POST an upload straight to the app: the body arrives in `chunks`, then the client disconnects."""
+    messages = [{"type": "http.request", "body": c, "more_body": True} for c in chunks]
+    messages.append({"type": "http.disconnect"})
+    sent: list[dict] = []
+
+    async def receive():
+        return messages.pop(0)
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": f"/devices/{dev}/files/upload",
+        "raw_path": f"/devices/{dev}/files/upload".encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver"), (b"content-type", UPLOAD_CT.encode())],
+        "client": ("127.0.0.1", 1234),
+        "server": ("testserver", 80),
+        "state": {},
+    }
+    asyncio.run(client.app(scope, receive, send))
+    return sent
+
+
+def test_upload_client_disconnect_removes_temp_and_frees_lock(make_client):
+    client, adb, dev = wsetup(make_client, {**real("/sdcard"), **isdir("/sdcard")})
+    body = upload_body("a.bin", b"x" * (f.CHUNK * 4))
+    # one chunk arrives, then the client is gone: no traceback, an empty answer nobody reads
+    sent = asgi_upload(client, dev, [body[: f.CHUNK]])
+    assert [m["type"] for m in sent] == ["http.response.start", "http.response.body"]
+    assert all(not m.get("body") for m in sent[1:])
+    assert adb.calls == [] and tmp_files(client) == [] and audits(client) == []
+    assert lock_free(client, dev)
+
+
+@pytest.mark.parametrize("method", ["push", "shell"])
+def test_upload_adb_exception_removes_temp_and_frees_lock(make_client, method):
+    client, adb, dev = wsetup(make_client, {**real("/sdcard"), **isdir("/sdcard")})
+
+    def boom(*a, **kw):
+        raise RuntimeError("adb crashed")
+
+    setattr(adb, method, boom)
+    with pytest.raises(RuntimeError, match="adb crashed"):
+        client.post(f"/devices/{dev}/files/upload", data={"path": "/sdcard"}, files={"file": ("a", b"x")})
+    assert tmp_files(client) == []
+    assert lock_free(client, dev)
+
+
 def delete_sections(path: str) -> list[tuple[str, str]]:
     return [
         ROOTQ,

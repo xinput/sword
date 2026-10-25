@@ -409,6 +409,22 @@ def test_force_stop_refuses_home_ime_protected(make_client):
         assert not any(c.startswith("am force-stop") for c in shells(adb))
 
 
+def test_force_stop_refused_when_live_keyboard_and_launcher_unreadable(make_client):
+    # no default HOME (the resolver of package `android`) and no IME: the live check has nothing to protect with
+    resolver = "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\nandroid/com.android.internal.app.ResolverActivity\n"
+    for ime in ("", "null\n"):
+        client, adb, name = setup(make_client, ime=ime, home=resolver)
+        r = client.post(f"/devices/{name}/packages/com.example.sideload/force-stop")
+        assert r.status_code == 400
+        assert "current keyboard and launcher cannot be read" in r.json()["detail"]
+        assert not any(c.startswith("am force-stop") for c in shells(adb))
+        assert audits(client) == []
+    # one of the two readable is enough
+    client, adb, name = setup(make_client, home=resolver)
+    assert client.post(f"/devices/{name}/packages/com.example.sideload/force-stop").status_code == 303
+    assert "am force-stop com.example.sideload" in shells(adb)
+
+
 def test_writes_409_when_run_active_and_do_not_block(make_client):
     client, adb, name = setup(make_client)
     with client.app.state.sword.manager.device_lock(name) as held:

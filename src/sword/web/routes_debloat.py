@@ -123,12 +123,6 @@ def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None
     return profile, (candidates[0] if candidates else None)
 
 
-def _profile_roles(config: Config, profile: str) -> dict[str, str]:
-    """Packages of the profile's configured keyboard and launcher apps -> lock reason."""
-    roles = profile_roles(config, profile)
-    return {pkg: protection_reason(config, profile, pkg, frozenset(), roles) or "" for pkg in roles}
-
-
 def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
     prof = resolve_profile(config, profile)
     current = {**{p: "disable" for p in prof.disable}, **{p: "uninstall" for p in prof.uninstall}}

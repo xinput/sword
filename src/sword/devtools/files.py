@@ -437,8 +437,8 @@ def client_basename(filename: str) -> str:
 async def receive_upload(chunks: AsyncIterator[bytes], content_type: str, out: BinaryIO, limit: int) -> Upload:
     """Stream a multipart body: the one `file` part goes to `out`, counted, the other parts are small text fields.
 
-    Raises UploadTooLarge as soon as the file passes `limit` bytes, ValueError for a malformed body. Nothing is
-    buffered beyond one received chunk; the writes run in the threadpool.
+    Raises UploadTooLarge as soon as the file passes `limit` bytes, ValueError for a malformed or incomplete body
+    (no closing boundary). Nothing is buffered beyond one received chunk; the writes run in the threadpool.
     """
     _, params = parse_options_header(content_type)
     boundary = params.get(b"boundary")
@@ -451,6 +451,8 @@ async def receive_upload(chunks: AsyncIterator[bytes], content_type: str, out: B
     texts: dict[str, bytearray] = {}
     fields_size = 0
     header = [b"", b""]
+    # finalize() does not check that the closing boundary arrived: a body cut off mid-file would pass as complete
+    ended = {"file": False, "body": False}
 
     def on_part_begin() -> None:
         part.clear()
@@ -492,6 +494,13 @@ async def receive_upload(chunks: AsyncIterator[bytes], content_type: str, out: B
                 raise ValueError("form fields too large")
             texts[part["name"]] += data[start:end]
 
+    def on_part_end() -> None:
+        if part.get("file"):
+            ended["file"] = True
+
+    def on_end() -> None:
+        ended["body"] = True
+
     parser = python_multipart.MultipartParser(
         boundary,
         {
@@ -501,6 +510,8 @@ async def receive_upload(chunks: AsyncIterator[bytes], content_type: str, out: B
             "on_header_end": on_header_end,
             "on_headers_finished": on_headers_finished,
             "on_part_data": on_part_data,
+            "on_part_end": on_part_end,
+            "on_end": on_end,
         },
     )
     try:
@@ -515,6 +526,8 @@ async def receive_upload(chunks: AsyncIterator[bytes], content_type: str, out: B
         parser.finalize()
     except python_multipart.exceptions.MultipartParseError as e:
         raise ValueError(f"malformed multipart body: {e}") from None
+    if not ended["body"] or (up.filename is not None and not ended["file"]):
+        raise ValueError("incomplete multipart body: the upload was cut off")
     try:
         up.fields = {k: v.decode("utf-8") for k, v in texts.items()}
     except UnicodeDecodeError:

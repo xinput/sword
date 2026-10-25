@@ -14,6 +14,7 @@ from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
 from sword.adb import Result
 from sword.config import PACKAGE_RE, Config, ConfigError, Device, Profile, resolve_profile, set_member
@@ -285,6 +286,9 @@ def package_force_stop(request: Request, name: str, package: str) -> Response:
         # the current keyboard and launcher, read live in one extra shell call; a refusal is not audited
         ime, home = pk.read_live(adb, ser)
         live = component_package(ime) | component_package(home)
+        if not live:
+            # fail closed: with neither read the check below could not refuse the running keyboard or launcher
+            raise HTTPException(400, f"{pkg} cannot be force-stopped: the current keyboard and launcher cannot be read")
         if reason := protection_reason(config, device.profile, pkg, live, {}):
             raise HTTPException(400, f"{pkg} cannot be force-stopped: {reason}")
         r = adb.shell(ser, "am", "force-stop", shlex.quote(pkg), timeout=10)
@@ -571,6 +575,10 @@ async def file_upload(request: Request, name: str) -> Response:
                 up = await fs.receive_upload(
                     request.stream(), request.headers.get("content-type", ""), out, fs.UPLOAD_LIMIT
                 )
+            except ClientDisconnect:
+                # the client is gone mid-body: nothing to push and nobody to answer; the temp file goes in `finally`
+                log.info("upload to %s: client disconnected", device.name)
+                return Response(status_code=400)
             except fs.UploadTooLarge:
                 raise HTTPException(413, "the file is larger than 2 GiB") from None
             except ValueError as e:

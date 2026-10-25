@@ -9,6 +9,7 @@ exception) echo 'Exception occurred while executing' ;;
 sleep) sleep 5 ;;
 keyenv) printf '%s' "$ADB_VENDOR_KEYS" ;;
 exit1) echo 'boom' >&2; exit 1 ;;
+nonutf8) printf 'caf\351.txt\n'; printf '\377 err\n' >&2 ;;
 *)
   if [ "$3" = "pubkey" ] || [ "$1" = "pubkey" ]; then echo 'PUBKEYDATA'; exit 0; fi
   echo ok ;;
