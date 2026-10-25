@@ -11,7 +11,7 @@ from sword.config import parse, resolve_profile
 from sword.db import LogRow, Run, Snapshot
 from sword.executor import Event
 from sword.runs import _Bus
-from sword.web import routes_debloat
+from sword.web import protection, routes_debloat
 
 NAV = ["/devices", "/apps", "/debloat", "/settings", "/runs", "/backups", "/logs", "/config"]
 PKG_A = "com.example.alpha"
@@ -282,7 +282,9 @@ def test_debloat_child_protects_inherited_keyboard(make_client) -> None:
     kb = state(client).config.apps["leankey"].package
     r = client.post("/debloat", data={"profile": "kid", **picks(f"{kb}|disable")})
     assert r.status_code == 400 and kb in r.text
-    assert routes_debloat._profile_roles(state(client).config, "kid")[kb] == "keyboard of profile kid"
+    config = state(client).config
+    assert protection.profile_roles(config, "kid")[kb] == "keyboard"
+    assert protection.protection_reason(config, "kid", kb, frozenset()) == "keyboard of profile kid"
 
 
 # -- settings -----------------------------------------------------------------

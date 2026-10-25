@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ file_name }} - {{ device.name }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>{{ device.name }}</h1>
+{% with tab="files" %}{% include "partials/device_tabs.html" %}{% endwith %}
+{% include "partials/file_crumbs.html" %}
+<h2>{{ file_name }}</h2>
+{% if offline is not none %}
+<div class="banner" role="alert"><strong>{{ device.name }} is offline: {{ offline }}.</strong></div>
+{% else %}
+<p>{{ size }} bytes &middot; <a href="/devices/{{ device.name|urlencode }}/files/download?{{ query }}">Download</a></p>
+{% if text is not none %}
+<pre class="file">{{ text }}</pre>
+{% elif error %}
+<p class="lock">Cannot read the file: {{ error }}</p>
+{% else %}
+<p class="lock">Not shown: larger than 1 MiB or not UTF-8 text.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

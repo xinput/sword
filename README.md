@@ -12,6 +12,7 @@ it to the internet.
 - Device overview with current state read over ADB.
 - Plan and apply: preview every change before it runs, with live progress.
 - Backups and restore per device, with retention.
+- Device tools: live dashboard, package explorer and file browser per device (see below).
 - Scheduled runs (cron expression in the config) and optional ntfy notifications.
 - App releases fetched from GitHub, cached for one hour.
 - Versioned APK cache, blocked app versions and rollback to an older version (see below).
@@ -230,6 +231,65 @@ has a home screen. The next apply disables it again. After the rollback, the key
 set again when the app is the profile's keyboard or launcher.
 
 To see on a real device which path to expect, follow `docs/rollback-device-check.md`.
+
+## Device tools
+
+Open a device and use the tabs Dashboard, Packages and Files. They read the device live over ADB. Each page opens at
+once and loads its data after that. If the device is offline, a banner shows the reason. The Dashboard also shows
+the age of the latest snapshot.
+
+- **Dashboard** shows screen state, foreground app, uptime, load, RAM, network, Wi-Fi, storage and temperatures. It
+  refreshes every 10 seconds. A value the device does not report shows "unavailable".
+- **Packages** lists every package with its kind (user or system) and state (enabled, disabled or removed). Search by
+  package or app name and filter by status. A package page shows version, install times, paths, permissions and
+  launcher activities. It has "Launch" and "Force-stop" buttons (force-stop asks first). It also has a choice
+  keep, disable or uninstall, which is saved to the device's profile in `config.yaml`, not to the device.
+  Protected packages and the current keyboard and launcher cannot be force-stopped, disabled or uninstalled. The
+  keyboard and launcher apps of the profile cannot be set to disable or uninstall either. If the device reports
+  neither its current keyboard nor its current launcher, force-stop is refused.
+- **Files** browses `/sdcard` and nothing else. You can open a text file, download a file, upload a file (with an
+  option to replace an existing file), create a folder, rename, move and delete. Delete asks first.
+
+### Writes
+
+Launch, force-stop and every Files change are device writes. Rules:
+
+- A write never waits for the device lock. While a plan, apply, check or backup holds it, the write is refused with
+  `409` ("a run is active on <device>"). Reads take no lock.
+- A write on an offline device is refused with `503`.
+- Each write that was tried on the device adds a line to Logs: `audit <action> <target>: ok`, or the error. A
+  write on an offline device is audited with the reason. A refused write is not audited: a bad name or path
+  (`400`), a missing file or folder (`404`), a name that exists (`409`) or a busy device lock (`409`).
+- Rename and move use `mv -n` and never overwrite. Upload replaces a file only with the option set, and never a
+  folder or a link.
+- Every path is resolved on the device first. A symlink below `/sdcard` that leads outside it is shown but not
+  opened, and a write never follows it. Deleting a link removes the link, not its target.
+
+### Limits
+
+- Upload and download: 2 GiB each (`413` above).
+- The file viewer shows a file up to 1 MiB as text. A larger file, or one that is not UTF-8, is offered as a download.
+- A file or folder name is at most 255 bytes. It cannot be empty, `.` or `..`, and cannot contain `/`, NUL or line breaks.
+- `/sdcard` itself cannot be renamed, moved or deleted.
+
+### Refresh the test fixtures
+
+The parsers are tested against real output from a Shield. To capture new output, run on the host that runs the
+`sword` container:
+
+```
+scripts/capture-devtools-fixtures.sh <host> [port] [outdir]
+```
+
+The default port is 5555 and the default folder is `./fixtures`. The script runs every command with
+`docker exec -e ADB_VENDOR_KEYS=$ADB_KEY_FILE sword adb ...` and writes one file per command to
+`<outdir>/<model>/<name>.txt`, where the model comes from `ro.product.device` (`darcy`, `mdarcy`). `ADB_KEY_FILE` is
+the key path inside the container and defaults to `/run/secrets/adbkey`. If you mount the key at `/data/adbkey` (as
+in `docker-compose.example.yml`), run `ADB_KEY_FILE=/data/adbkey scripts/capture-devtools-fixtures.sh <host>`.
+The script only reads. The TV must already trust the key. The script never confirms an authorization prompt: if the
+TV shows one, it stops. A command that fails prints a warning and the script goes on. Check the files for private
+data (SSID, MAC addresses, file names) before you commit them. A test checks that the script runs the same
+dashboard, package and file commands as the code.
 
 ## ADB key and device setup
 

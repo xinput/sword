@@ -1,0 +1,37 @@
+@@SWORDfixture@@df@@
+Filesystem            1K-blocks     Used Available Use% Mounted on
+/dev/block/mmcblk0p20   5821384  2310644   3510740  40% /data
+/dev/fuse               5821384  2310644   3510740  40% /storage/emulated
+@@SWORDfixture@@thermal@@
+CPU-therm
+44500
+GPU-therm
+43000
+AO-therm
+-274000
+@@SWORDfixture@@activity@@
+ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+Display #0 (activities from top to bottom):
+  Stack #0: type=home mode=fullscreen
+    Task id #3
+  mResumedActivity: ActivityRecord{1b2c3d4 u0 com.google.android.tvlauncher/.home.HomeActivity t3}
+  mFocusedActivity: ActivityRecord{1b2c3d4 u0 com.google.android.tvlauncher/.home.HomeActivity t3}
+@@SWORDfixture@@uptime@@
+93784.05 351002.12
+1.08 0.90 0.77 1/598 9120
+@@SWORDfixture@@meminfo@@
+MemTotal:        1976760 kB
+MemFree:          101200 kB
+MemAvailable:     812400 kB
+Buffers:           30112 kB
+Cached:           701232 kB
+@@SWORDfixture@@ip@@
+1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+3: wlan0    inet 192.0.2.58/24 brd 192.0.2.255 scope global wlan0\       valid_lft forever preferred_lft forever
+@@SWORDfixture@@wifi@@
+Wi-Fi is enabled
+mWifiInfo SSID: "HomeNet", BSSID: aa:bb:cc:dd:ee:ff, MAC: 02:00:00:00:00:00, Supplicant state: COMPLETED, RSSI: -55, Link speed: 433Mbps, Frequency: 5180MHz, Net ID: 0
+@@SWORDfixture@@power@@
+Power Manager State:
+  mWakefulness=Asleep
+  mWakefulnessChanging=false

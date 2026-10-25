@@ -1,0 +1,41 @@
+@@SWORDfixture@@full@@
+package:/system/framework/framework-res.apk=android uid:1000
+package:/system/priv-app/Phonesky/Phonesky.apk=com.android.vending uid:10023
+package:/system/priv-app/TVLauncher/TVLauncher.apk=com.google.android.tvlauncher uid:10040
+package:/system/priv-app/TVRecommendations/TVRecommendations.apk=com.google.android.tvrecommendations uid:10041
+package:/system/app/NvidiaOta/NvidiaOta.apk=com.nvidia.ota uid:10052
+package:/system/app/Netflix/Netflix.apk=com.netflix.ninja uid:10060
+package:/system/priv-app/TvProvider/TvProvider.apk=com.android.providers.tv uid:10012
+package:/system/app/Chromecast/Chromecast.apk=com.google.android.apps.mediashell uid:10035
+package:/data/app/com.spocky.projengmenu-Xk2pQ9vL0mR4tY7wE1zA3g==/base.apk=com.spocky.projengmenu uid:10085
+package:/data/app/org.liskovsoft.androidtv.rukeyboard-a9B8c7D6e5F4g3H2i1J0kQ==/base.apk=org.liskovsoft.androidtv.rukeyboard uid:10086
+package:/data/app/org.smarttube.stable-Zq1Wx2Ec3Rv4Tb5Yn6Um7Q==/base.apk=org.smarttube.stable uid:10087
+package:/data/app/com.example.sideload-Pp0Oo9Ii8Uu7Yy6Tt5Rr4Q==/base.apk=com.example.sideload uid:10090
+@@SWORDfixture@@installed@@
+package:android
+package:com.android.vending
+package:com.google.android.tvlauncher
+package:com.google.android.tvrecommendations
+package:com.nvidia.ota
+package:com.android.providers.tv
+package:com.google.android.apps.mediashell
+package:com.spocky.projengmenu
+package:org.liskovsoft.androidtv.rukeyboard
+package:org.smarttube.stable
+package:com.example.sideload
+@@SWORDfixture@@disabled@@
+package:com.google.android.tvrecommendations
+package:com.nvidia.ota
+@@SWORDfixture@@system@@
+package:android
+package:com.android.vending
+package:com.google.android.tvlauncher
+package:com.google.android.tvrecommendations
+package:com.nvidia.ota
+package:com.android.providers.tv
+package:com.google.android.apps.mediashell
+@@SWORDfixture@@ime@@
+org.liskovsoft.androidtv.rukeyboard/com.liskovsoft.leankeyboard.ime.LeanbackImeService
+@@SWORDfixture@@home@@
+priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true
+com.spocky.projengmenu/.ui.home.MainActivity

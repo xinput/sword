@@ -1,0 +1,5 @@
+<nav class="tabs">
+{% for key, label, path in (("overview", "Overview", ""), ("dashboard", "Dashboard", "/dashboard"), ("packages", "Packages", "/packages"), ("files", "Files", "/files")) %}
+  <a href="/devices/{{ device.name|urlencode }}{{ path }}"{% if tab == key %} class="active" aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
+</nav>

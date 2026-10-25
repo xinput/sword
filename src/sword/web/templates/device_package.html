@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ pkg }} - {{ device.name }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>{{ device.name }}</h1>
+{% with tab="packages" %}{% include "partials/device_tabs.html" %}{% endwith %}
+{% set base = "/devices/" ~ device.name|urlencode ~ "/packages/" ~ pkg|urlencode %}
+<h2>{{ app_name or pkg }}</h2>
+{% if app_name %}<p><code>{{ pkg }}</code></p>{% endif %}
+{% if offline is not none %}
+<div class="banner" role="alert"><strong>{{ device.name }} is offline: {{ offline }}.</strong></div>
+{% else %}
+{% set unavailable = '<span class="lock">unavailable</span>'|safe %}
+<dl class="facts">
+  <dt>Version</dt><dd>{{ info.version_name or unavailable }}{% if info.version_code is not none %} ({{ info.version_code }}){% endif %}</dd>
+  <dt>State</dt><dd>{{ info.enabled or unavailable }}</dd>
+  <dt>First installed</dt><dd>{{ info.first_install or unavailable }}</dd>
+  <dt>Last updated</dt><dd>{{ info.last_update or unavailable }}</dd>
+  <dt>Code path</dt><dd>{% if info.code_path %}<code>{{ info.code_path }}</code>{% else %}{{ unavailable }}{% endif %}</dd>
+  <dt>Data folder</dt><dd>{% if info.data_dir %}<code>{{ info.data_dir }}</code>{% else %}{{ unavailable }}{% endif %}</dd>
+  <dt>APK size</dt><dd>{% if info.apk_size is not none %}{{ (info.apk_size // 1024)|kb }}{% else %}{{ unavailable }}{% endif %}</dd>
+  <dt>Launcher activities</dt>
+  <dd>{% for activity, category in info.launcher_activities %}<code>{{ activity }}</code> ({{ category }})<br>{% else %}none{% endfor %}</dd>
+</dl>
+<h3>Device</h3>
+<div class="toolbar">
+  <form method="post" action="{{ base }}/launch"><button>Launch</button></form>
+  <form method="post" action="{{ base }}/force-stop" data-confirm="Force-stop {{ pkg }} on {{ device.name }}?"><button>Force-stop</button></form>
+</div>
+<h3>Permissions</h3>
+<table class="cards">
+<thead><tr><th>Requested</th><th>Granted</th></tr></thead>
+<tbody>
+{% for perm in info.requested_permissions %}
+<tr><td data-label="Requested"><code>{{ perm }}</code></td><td data-label="Granted">{{ "yes" if perm in info.granted_permissions else "no" }}</td></tr>
+{% else %}<tr><td>None requested.</td></tr>{% endfor %}
+</tbody>
+</table>
+{% endif %}
+<h3>Profile {{ device.profile }}</h3>
+{% if locked %}<p class="lock">&#128274; {{ locked }}: only Keep is possible.</p>{% endif %}
+<form method="post" action="{{ base }}/profile" class="toolbar">
+  {% for c in choices %}
+  <label><input type="radio" name="choice" value="{{ c }}"{% if c == choice %} checked{% endif %}{% if locked and c != "keep" %} disabled{% endif %}> {{ c|capitalize }}{% if c != "keep" %} via profile{% endif %}</label>
+  {% endfor %}
+  <button class="primary">Save to profile {{ device.profile }}</button>
+</form>
+<p><a href="/devices/{{ device.name|urlencode }}/packages">All packages</a></p>
+{% endblock %}

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Packages - {{ device.name }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+<h1>{{ device.name }}</h1>
+{% with tab="packages" %}{% include "partials/device_tabs.html" %}{% endwith %}
+{# without htmx the form reloads this page with the filters; with htmx it re-renders only the list #}
+<form class="toolbar" method="get" action="/devices/{{ device.name|urlencode }}/packages"
+  hx-get="/devices/{{ device.name|urlencode }}/packages/live" hx-target="#packages" hx-swap="outerHTML"
+  hx-trigger="submit, change, input delay:300ms">
+  <label>Search <input type="search" name="q" value="{{ q }}" placeholder="package or app name"></label>
+  {% for s in all_statuses %}
+  <label><input type="checkbox" name="status" value="{{ s }}"{% if s in statuses %} checked{% endif %}> {{ s }}</label>
+  {% endfor %}
+  <button>Filter</button>
+</form>
+<div id="packages" hx-get="/devices/{{ device.name|urlencode }}/packages/live{% if query %}?{{ query }}{% endif %}" hx-trigger="load" hx-swap="outerHTML">
+  <p class="lock">Reading the device&hellip;</p>
+</div>
+{% endblock %}

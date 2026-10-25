@@ -1,3 +1,6 @@
+import posixpath
+import re
+import shlex
 import socket
 import threading
 import time
@@ -9,6 +12,8 @@ import uvicorn
 import yaml
 
 from sword.adb import FakeAdb
+from sword.devtools.dashboard import SECTIONS
+from sword.devtools.packages import LIST_SECTIONS
 from sword.settings import Settings
 from sword.sources.cache import ApkCache
 from sword.web.app import create_app
@@ -31,8 +36,77 @@ class StubSources:
         raise RuntimeError("no network in tests")
 
 
+REAL = "/storage/emulated/0"
+LS_DOT = "drwxrwx--x 2 root sdcard_rw 4096 2026-10-20 12:34:56.000000000 +0200 .\n"
+# what the device prints for the sectioned reads of the Dashboard and Packages tabs
+READS = {
+    SECTIONS["thermal"]: "CPU-therm\n52000\nGPU-therm\n49500\n",
+    LIST_SECTIONS["full"]: f"package:/system/app/TvRecommendations/TvRecommendations.apk={BLOAT} uid:10012\n",
+    LIST_SECTIONS["installed"]: f"package:{BLOAT}\n",
+    LIST_SECTIONS["system"]: f"package:{BLOAT}\n",
+    LIST_SECTIONS["ime"]: "null\n",
+}
+
+
+class DeviceAdb(FakeAdb):
+    """FakeAdb that also answers the sectioned scripts of the device tools, with a small /sdcard that writes change.
+
+    The script of run_sections carries a random marker: each section is answered from the command text. Files are
+    flat (name -> size) in the root; `rm`, `mv -n` and `push` update them, so the next listing shows the change.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.files: dict[str, int] = {}
+
+    def _real(self, path: str) -> str:
+        return REAL + path[len("/sdcard") :] if path.startswith("/sdcard") else path
+
+    def _read(self, cmd: str) -> str:
+        if cmd in READS:
+            return READS[cmd]
+        words = shlex.split(cmd)
+        if words[:2] == ["readlink", "-f"] and len(words) == 3:
+            return self._real(words[2]) + "\n"
+        if cmd.startswith("test -d "):
+            return "dir\n" if self._real(shlex.split(cmd)[2]) == REAL else ""
+        if words[:3] == ["ls", "-la", "--full-time"]:
+            rows = "".join(
+                f"-rw-rw---- 1 root sdcard_rw {size} 2026-10-20 12:34:56.000000000 +0200 {name}\n"
+                for name, size in sorted(self.files.items())
+            )
+            return LS_DOT + rows
+        if words[:2] == ["ls", "-ld"]:
+            name = posixpath.basename(words[2])
+            return (
+                f"-rw-rw---- 1 root sdcard_rw {self.files[name]} 2026-10-20 12:34:56 {name}\n"
+                if name in self.files
+                else ""
+            )
+        return ""
+
+    def shell(self, serial, *args, timeout=None):
+        m = re.search(r"echo (@@SWORD\w+?@@)\w+@@; ", args[0]) if args else None
+        if m is not None:
+            script = args[0]
+            self.calls.append(("shell", serial, script))
+            mark = re.escape(m.group(1))
+            found = re.findall(mark + r"(\w+)@@; (.*?)(?=; echo " + mark + r"|\Z)", script, re.DOTALL)
+            return self._ok("".join(f"{m.group(1)}{n}@@\n{self._read(c)}" for n, c in found))
+        words = shlex.split(" ".join(args))
+        if words[:3] == ["rm", "-f", "--"] and words[3].startswith(REAL):
+            self.files.pop(posixpath.basename(words[3]), None)
+        elif words[:3] == ["mv", "-n", "--"]:
+            self.files[posixpath.basename(words[4])] = self.files.pop(posixpath.basename(words[3]))
+        return super().shell(serial, *args, timeout=timeout)
+
+    def push(self, serial, local, remote, timeout=None):
+        self.files[posixpath.basename(remote)] = local.stat().st_size
+        return super().push(serial, local, remote, timeout=timeout)
+
+
 def make_adb() -> FakeAdb:
-    adb = FakeAdb()
+    adb = DeviceAdb()
     adb.replies = {
         "getprop ro.product.model": "SHIELD Android TV\n",
         "getprop ro.build.display.id": "9.2.0\n",

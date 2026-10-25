@@ -1,0 +1,49 @@
+<div id="live" hx-get="/devices/{{ device.name|urlencode }}/dashboard/live" hx-trigger="every 10s" hx-swap="outerHTML">
+{% if offline is not none %}
+<div class="banner" role="alert"><strong>{{ device.name }} is offline: {{ offline }}.</strong>
+{% if snapshot_age %}<br>Latest snapshot: {{ snapshot_age.taken_at|ts }} ({{ snapshot_age.ago }} ago).{% else %}<br>No snapshot yet.{% endif %}</div>
+{% else %}
+{% set unavailable = '<span class="lock">unavailable</span>'|safe %}
+<dl class="facts">
+  <dt>Screen</dt><dd>{{ dash.wakefulness or unavailable }}</dd>
+  <dt>Foreground app</dt>
+  <dd>{% if dash.foreground %}{% if dash.foreground.app_name %}{{ dash.foreground.app_name }}<br>{% endif %}<code>{{ dash.foreground.package }}</code> / <code>{{ dash.foreground.activity }}</code>{% else %}{{ unavailable }}{% endif %}</dd>
+  <dt>Uptime</dt><dd>{% if dash.uptime_s is not none %}{{ dash.uptime_s|uptime }}{% else %}{{ unavailable }}{% endif %}</dd>
+  <dt>Load (1/5/15 min)</dt><dd>{% if dash.load %}{{ dash.load|join(" / ") }}{% else %}{{ unavailable }}{% endif %}</dd>
+  <dt>RAM</dt>
+  <dd>{% if dash.mem_total_kb and dash.mem_available_kb is not none %}{% set used = dash.mem_total_kb - dash.mem_available_kb %}
+    <progress max="{{ dash.mem_total_kb }}" value="{{ used }}"></progress>
+    {{ used|kb }} of {{ dash.mem_total_kb|kb }} used ({{ (used * 100 / dash.mem_total_kb)|round|int }} %){% else %}{{ unavailable }}{% endif %}</dd>
+  <dt>Network</dt>
+  <dd>{% for n in dash.nets %}{{ n.iface }} <code>{{ n.ipv4 }}</code><br>{% else %}{{ unavailable }}{% endfor %}</dd>
+  {% if dash.wifi %}<dt>Wi-Fi</dt><dd>{{ dash.wifi.ssid }}, {{ dash.wifi.rssi }} dBm</dd>{% endif %}
+</dl>
+<h2>Storage</h2>
+{% if dash.mounts %}
+<table class="cards">
+<thead><tr><th>Mount</th><th>Used</th><th>Free</th><th>Total</th><th></th></tr></thead>
+<tbody>
+{% for m in dash.mounts %}
+<tr>
+  <td data-label="Mount"><code>{{ m.mount }}</code></td>
+  <td data-label="Used">{{ m.used_kb|kb }}</td>
+  <td data-label="Free">{{ m.free_kb|kb }}</td>
+  <td data-label="Total">{{ m.total_kb|kb }}</td>
+  <td><progress max="{{ m.total_kb }}" value="{{ m.used_kb }}"></progress></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p>{{ unavailable }}</p>{% endif %}
+<h2>Temperatures</h2>
+{% if dash.thermals %}
+<table class="cards">
+<thead><tr><th>Zone</th><th>Temperature</th></tr></thead>
+<tbody>
+{% for t in dash.thermals %}<tr><td data-label="Zone">{{ t.zone_type }}</td><td data-label="Temperature">{{ t.celsius|celsius }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}<p>{{ unavailable }}</p>{% endif %}
+{% endif %}
+</div>

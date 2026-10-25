@@ -1,0 +1,48 @@
+@@SWORDfixture@@df@@
+Filesystem            1K-blocks     Used Available Use% Mounted on
+/dev/block/dm-1        11890252  4521300   7356568  38% /data
+/dev/fuse              11890252  4521300   7356568  38% /storage/emulated
+@@SWORDfixture@@thermal@@
+CPU-therm
+52000
+GPU-therm
+49500
+AO-therm
+-274000
+Tboard_tegra
+cat: /sys/class/thermal/thermal_zone4/temp: Invalid argument
+Tdiode_tegra
+47250
+PLL-therm
+50000
+@@SWORDfixture@@activity@@
+ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+Display #0 (activities from top to bottom):
+  Stack #1: type=home mode=fullscreen
+    Task id #8
+      * TaskRecord{4f1a2b0 #8 A=com.google.android.tvlauncher U=0 StackId=1 sz=1}
+  mLastPausedActivity: ActivityRecord{c3d4e5f u0 com.teamsmart.videomanager.tv/.ui.activity.SplashActivity t12}
+  mResumedActivity: ActivityRecord{9a8b7c6 u0 com.teamsmart.videomanager.tv/com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity t12}
+  mFocusedActivity: ActivityRecord{9a8b7c6 u0 com.teamsmart.videomanager.tv/com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity t12}
+@@SWORDfixture@@uptime@@
+284523.41 1068312.77
+0.52 0.61 0.58 2/712 18433
+@@SWORDfixture@@meminfo@@
+MemTotal:        3141208 kB
+MemFree:          214332 kB
+MemAvailable:    1523440 kB
+Buffers:           68244 kB
+Cached:          1243800 kB
+SwapCached:            0 kB
+@@SWORDfixture@@ip@@
+1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+1: lo    inet6 ::1/128 scope host \       valid_lft forever preferred_lft forever
+2: eth0    inet 192.0.2.149/24 brd 192.0.2.255 scope global eth0\       valid_lft forever preferred_lft forever
+2: eth0    inet6 fe80::21a:11ff:fe22:3344/64 scope link \       valid_lft forever preferred_lft forever
+@@SWORDfixture@@wifi@@
+Wi-Fi is disabled
+mWifiInfo SSID: <unknown ssid>, BSSID: <none>, MAC: 02:00:00:00:00:00, Supplicant state: DISCONNECTED, RSSI: -127, Link speed: -1Mbps, Frequency: -1MHz, Net ID: -1
+@@SWORDfixture@@power@@
+Power Manager State:
+  mWakefulness=Awake
+  mWakefulnessChanging=false

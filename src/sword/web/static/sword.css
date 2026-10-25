@@ -38,10 +38,13 @@ form.stack { display: grid; gap: .6rem; max-width: 26rem; background: var(--surf
 label { display: grid; gap: .2rem; font-size: .9rem; color: var(--muted); }
 input, select { font: inherit; padding: .35rem .5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
 .toolbar { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 1rem; align-items: end; }
+.tabs { display: flex; flex-wrap: wrap; gap: 1rem; margin: .5rem 0 1rem; }
+.tabs a.active { font-weight: bold; text-decoration: none; }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; background: var(--surface); padding: .8rem 1rem; border: 1px solid var(--border); }
 dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 pre.log { background: var(--surface); border: 1px solid var(--border); padding: .6rem; max-height: 24rem; overflow: auto; white-space: pre-wrap; font-size: .85rem; }
+pre.file { background: var(--surface); border: 1px solid var(--border); padding: .6rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
 .lvl-warn { color: var(--warn); } .lvl-error { color: var(--bad); }
 @media (max-width: 640px) {
   table.cards thead { display: none; }

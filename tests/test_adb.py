@@ -35,6 +35,15 @@ def test_nonzero_exit_fails(adb, monkeypatch):
     assert r.ok is False and r.exit_code == 1 and "boom" in r.stderr
 
 
+def test_non_utf8_output_is_replaced_not_raised(adb, monkeypatch):
+    # a file name in Latin-1 on the device must not make a listing fail
+    monkeypatch.setenv("FAKE_ADB_MODE", "nonutf8")
+    r = adb.shell("h:5555", "ls")
+    assert r.ok
+    assert r.stdout == "caf\ufffd.txt\n"
+    assert r.stderr == "\ufffd err\n"
+
+
 def test_timeout_returns_failed_result(adb, monkeypatch):
     monkeypatch.setenv("FAKE_ADB_MODE", "sleep")
     r = adb.shell("h:5555", "x", timeout=0.5)
@@ -146,3 +155,33 @@ def test_fake_adb_install_reply_is_exact(tmp_path):
     f.replies[f"install s {apk}"] = "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n"
     assert f.install("s", apk, downgrade=True).ok  # the plain install's reply does not answer -d
     assert f.install("s", apk).ok is False
+
+
+def test_fake_adb_push_recorded(tmp_path):
+    f = FakeAdb()
+    assert f.push("s", tmp_path / "l", "/r").ok
+    assert ("push", "s", tmp_path / "l", "/r") in f.calls
+    f.fail_on.add(f"push s {tmp_path / 'l'} /r")
+    assert f.push("s", tmp_path / "l", "/r").ok is False
+
+
+def test_adb_push_args(adb, tmp_path):
+    adb.push("h:5555", tmp_path / "y", "/sdcard/y")
+    assert (tmp_path / "log.txt").read_text().splitlines() == [f"-s h:5555 push {tmp_path / 'y'} /sdcard/y"]
+
+
+@pytest.mark.parametrize("action", ["pull", "push"])
+def test_adb_transfer_timeout(adb, monkeypatch, tmp_path, action):
+    monkeypatch.setenv("FAKE_ADB_MODE", "sleep")
+    if action == "pull":
+        r = adb.pull("h:5555", "/sdcard/x", tmp_path / "x", timeout=0.5)
+    else:
+        r = adb.push("h:5555", tmp_path / "x", "/sdcard/x", timeout=0.5)
+    assert r.ok is False and r.stderr == "timeout after 0.5s"
+
+
+def test_fake_adb_records_transfer_timeouts(tmp_path):
+    f = FakeAdb()
+    f.pull("s", "/r", tmp_path / "l", timeout=120)
+    f.push("s", tmp_path / "l", "/r")
+    assert f.transfer_timeouts == [("pull", 120), ("push", None)]

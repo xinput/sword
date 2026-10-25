@@ -1,0 +1,111 @@
+Activity Resolver Table:
+  Non-Data Actions:
+      android.intent.action.MAIN:
+        8d3b0e1 com.android.vending/com.google.android.finsky.tvmainactivity.TvMainActivity filter 5a2c9f3
+          Action: "android.intent.action.MAIN"
+          Category: "android.intent.category.LEANBACK_LAUNCHER"
+        2f4e6a8 com.android.vending/com.google.android.finsky.activities.MainActivity filter 7b1d3c5
+          Action: "android.intent.action.MAIN"
+          Category: "android.intent.category.LAUNCHER"
+          Category: "android.intent.category.DEFAULT"
+      com.google.android.finsky.VIEW_MY_DOWNLOADS:
+        2f4e6a8 com.android.vending/com.google.android.finsky.activities.MainActivity filter 9e0f1a2
+          Action: "com.google.android.finsky.VIEW_MY_DOWNLOADS"
+          Category: "android.intent.category.DEFAULT"
+  Schemes:
+      market:
+        4c5d6e7 com.android.vending/com.google.android.finsky.activities.MarketDeepLinkHandlerActivity filter 3a4b5c6
+          Action: "android.intent.action.VIEW"
+          Category: "android.intent.category.DEFAULT"
+          Category: "android.intent.category.BROWSABLE"
+          Scheme: "market"
+
+Receiver Resolver Table:
+  Non-Data Actions:
+      android.intent.action.BOOT_COMPLETED:
+        6f7a8b9 com.android.vending/com.google.android.finsky.receivers.BootCompletedReceiver filter 1c2d3e4
+          Action: "android.intent.action.BOOT_COMPLETED"
+          Category: "android.intent.category.LAUNCHER"
+
+Service Resolver Table:
+  Non-Data Actions:
+      com.android.vending.billing.InAppBillingService.BIND:
+        0a1b2c3 com.android.vending/com.google.android.finsky.billing.iab.InAppBillingService filter 4d5e6f7
+          Action: "com.android.vending.billing.InAppBillingService.BIND"
+
+Permissions:
+  Permission [com.android.vending.CHECK_LICENSE] (b1c2d3e):
+    sourcePackage=com.android.vending
+    uid=10023 gids=null type=0 prot=normal
+    perm=Permission{e4f5a6b com.android.vending.CHECK_LICENSE}
+    packageSetting=PackageSetting{c7d8e9f com.android.vending/10023}
+
+Key Set Manager:
+  [com.android.vending]
+      Signing KeySets: 7
+
+Packages:
+  Package [com.android.vending] (2b3c4d5):
+    userId=10023
+    pkg=Package{9e8f7a6 com.android.vending}
+    codePath=/data/app/com.android.vending-Xk2pQ9vL0mR4tY7wE1zA3g==
+    resourcePath=/data/app/com.android.vending-Xk2pQ9vL0mR4tY7wE1zA3g==
+    legacyNativeLibraryDir=/data/app/com.android.vending-Xk2pQ9vL0mR4tY7wE1zA3g==/lib
+    primaryCpuAbi=armeabi-v7a
+    secondaryCpuAbi=null
+    versionCode=82201810 minSdk=21 targetSdk=28
+    versionName=22.0.18-21 [0] [PR] 375210537
+    splits=[base]
+    apkSigningVersion=2
+    applicationInfo=ApplicationInfo{1a2b3c4 com.android.vending}
+    flags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA UPDATED_SYSTEM_APP ALLOW_BACKUP ]
+    privateFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION PRIVILEGED ]
+    dataDir=/data/user/0/com.android.vending
+    supportsScreens=[small, medium, large, xlarge, resizeable, anyDensity]
+    timeStamp=2026-09-30 03:12:44
+    firstInstallTime=2009-01-01 01:00:00
+    lastUpdateTime=2026-09-30 03:12:46
+    installerPackageName=com.android.vending
+    signatures=PackageSignatures{f0e1d2c version:2, signatures:[38918a45], past signatures:[]}
+    installPermissionsFixed=true
+    pkgFlags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA UPDATED_SYSTEM_APP ALLOW_BACKUP ]
+    declared permissions:
+      com.android.vending.CHECK_LICENSE: prot=normal, INSTALLED
+    requested permissions:
+      android.permission.INTERNET
+      android.permission.ACCESS_NETWORK_STATE
+      android.permission.INSTALL_PACKAGES
+      android.permission.READ_EXTERNAL_STORAGE
+      android.permission.ACCESS_FINE_LOCATION
+    install permissions:
+      android.permission.INTERNET: granted=true
+      android.permission.ACCESS_NETWORK_STATE: granted=true
+      android.permission.INSTALL_PACKAGES: granted=true
+    User 0: ceDataInode=262150 installed=true hidden=false suspended=false stopped=false notLaunched=false enabled=0 instant=false virtual=false
+      gids=[3003]
+      runtime permissions:
+        android.permission.READ_EXTERNAL_STORAGE: granted=true
+        android.permission.ACCESS_FINE_LOCATION: granted=false
+
+Hidden system packages:
+  Package [com.android.vending] (5f6a7b8):
+    userId=10023
+    pkg=Package{0c1d2e3 com.android.vending}
+    codePath=/system/priv-app/Phonesky
+    resourcePath=/system/priv-app/Phonesky
+    versionCode=82011700 minSdk=21 targetSdk=28
+    versionName=20.1.17-21 [0] [PR] 300000000
+    dataDir=/data/user/0/com.android.vending
+    firstInstallTime=2009-01-01 01:00:00
+    lastUpdateTime=2009-01-01 01:00:00
+    User 0: ceDataInode=0 installed=true hidden=false suspended=false stopped=false notLaunched=false enabled=0 instant=false virtual=false
+
+Package Changes:
+  Sequence number=41
+  User 0:
+    seq=40, package=com.android.vending
+
+Dexopt state:
+  [com.android.vending]
+    path: /data/app/com.android.vending-Xk2pQ9vL0mR4tY7wE1zA3g==/base.apk
+      arm: [status=speed-profile] [reason=bg-dexopt]

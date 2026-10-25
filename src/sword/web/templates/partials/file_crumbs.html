@@ -1,0 +1,3 @@
+<p class="crumbs">
+{% for label, q in crumbs %}{% if not loop.first %} / {% endif %}<a href="/devices/{{ device.name|urlencode }}/files?{{ q }}">{{ label }}</a>{% endfor %}
+</p>

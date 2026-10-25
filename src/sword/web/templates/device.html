@@ -3,6 +3,7 @@
 {% block content %}
 <h1>{{ device.name }} {% with b=status.badge %}{% include "partials/badge.html" %}{% endwith %}</h1>
 {% include "partials/errors.html" %}
+{% with tab="overview" %}{% include "partials/device_tabs.html" %}{% endwith %}
 <div class="toolbar">
   <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=check"><button>Check now</button></form>
   <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=plan"><button>Plan</button></form>

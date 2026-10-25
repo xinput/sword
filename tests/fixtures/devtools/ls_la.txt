@@ -1,0 +1,12 @@
+total 64
+drwxrwx--x 7 root sdcard_rw    4096 2026-10-20 12:34:56.000000000 +0200 .
+drwx--x--x 4 root sdcard_rw    4096 2026-10-01 08:00:00.000000000 +0200 ..
+drwxrwx--x 2 root sdcard_rw    3488 2026-10-19 09:10:11.123456789 +0200 .hidden
+drwxrwx--x 2 root sdcard_rw    4096 2026-10-20 12:34:56.000000000 +0200 Download
+drwxrwx--x 3 root sdcard_rw    4096 2026-10-19 09:10:11.123456789 +0200 Movies
+drwxrwx--x 2 root sdcard_rw    4096 2026-10-18 07:00:00.000000000 +0200 old photos
+-rw-rw---- 1 root sdcard_rw 1048576 2026-10-18 21:00:00.000000000 +0200 a b.mkv
+-rw-rw---- 1 root sdcard_rw      12 2026-10-18 21:05:00.000000000 +0200 notes -> not a link.txt
+-rw-rw---- 1 root sdcard_rw       0 2026-10-16 07:00:00.000000000 +0200  leading space
+lrwxrwxrwx 1 root sdcard_rw      26 2026-10-17 07:00:00.000000000 +0200 media -> /storage/emulated/0/Movies
+lrwxrwxrwx 1 root sdcard_rw       5 2026-10-17 07:00:00.000000000 +0200 evil -> /data

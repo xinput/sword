@@ -1,0 +1,22 @@
+<div id="packages">
+{% if offline is not none %}
+<div class="banner" role="alert"><strong>{{ device.name }} is offline: {{ offline }}.</strong></div>
+{% else %}
+<p>{{ rows|length }} of {{ total }} packages</p>
+<table class="cards">
+<thead><tr><th>Package</th><th>App</th><th>Status</th><th>Profile</th><th>UID</th><th>Path</th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr data-package="{{ r.package }}" data-role="{{ r.role }}">
+  <td data-label="Package"><a href="/devices/{{ device.name|urlencode }}/packages/{{ r.package|urlencode }}">{{ r.package }}</a></td>
+  <td data-label="App">{{ r.app_name or "" }}</td>
+  <td data-label="Status">{{ r.statuses[0] }}{% if r.statuses[1] != "enabled" %}, {{ r.statuses[1] }}{% endif %}</td>
+  <td data-label="Profile">{{ r.role }}</td>
+  <td data-label="UID">{{ r.uid if r.uid is not none else "–" }}</td>
+  <td data-label="Path"><code>{{ r.path }}</code></td>
+</tr>
+{% else %}<tr><td>No packages match.</td></tr>{% endfor %}
+</tbody>
+</table>
+{% endif %}
+</div>

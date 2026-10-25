@@ -11,6 +11,7 @@ from sword import config as cfg
 from sword.adb import Adb, ensure_pubkey
 from sword.config import Config, ConfigError, PlaystoreSource
 from sword.db import init_db
+from sword.devtools import files
 from sword.notify import notifier_from_config
 from sword.runs import RunManager
 from sword.scheduler import Scheduler
@@ -22,6 +23,7 @@ from sword.web import (
     routes_config,
     routes_debloat,
     routes_devices,
+    routes_devtools,
     routes_logs,
     routes_profiles,
     routes_runs,
@@ -47,6 +49,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # file browser temp files a crash left behind
+        files.sweep_tmp(settings.tmp_dir)
         real_adb = adb
         if real_adb is None:
             real_adb = Adb(settings.adb_key_file)
@@ -100,6 +104,7 @@ def create_app(
     app.include_router(routes_devices.router)
     app.include_router(routes_runs.router)
     app.include_router(routes_apps.router)
+    app.include_router(routes_devtools.router)
     for module in (routes_debloat, routes_settings, routes_profiles, routes_backups, routes_logs, routes_config):
         app.include_router(module.router)
 
