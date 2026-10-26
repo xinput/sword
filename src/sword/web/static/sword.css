@@ -20,7 +20,7 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; touch-action: manipulation; overscroll-behavior-y: none; }  /* no double-tap zoom; sword.js owns pull to reload */
 body { margin: 0; background: var(--ground); color: var(--text); font: 15px/1.5 var(--font); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { color: var(--info); }
@@ -225,8 +225,16 @@ tr.changed .tag-changed { display: inline; }
   border-radius: var(--r-tile); background: var(--raised); border: 1px solid var(--border-strong); box-shadow: 0 12px 32px rgb(0 0 0 / .45); }
 .savebar #unsaved { margin-right: auto; color: var(--text-2); }
 
+/* pull to reload (sword.js) */
+.ptr { position: fixed; top: calc(8px + env(safe-area-inset-top)); left: 50%; z-index: 40; display: flex; align-items: center; gap: 8px;
+  padding: 6px 14px; border-radius: 999px; background: var(--raised); border: 1px solid var(--border-strong); color: var(--text-2);
+  font-size: 13px; box-shadow: 0 8px 24px rgb(0 0 0 / .4); transform: translate(-50%, -80px); pointer-events: none; }
+.ptr.ready { color: var(--text); border-color: var(--info); }
+
 /* phone */
 @media (max-width: 760px) {
+  input, select, textarea { font-size: 16px; }  /* iOS zooms into a focused field below 16px */
+  input[type="file"] { width: 100%; min-width: 0; }  /* its natural width at 16px is wider than a phone card */
   .app { grid-template-columns: minmax(0, 1fr); }
   .sidebar { display: none; }
   main { padding: 16px 16px calc(96px + env(safe-area-inset-bottom)); gap: 16px; }

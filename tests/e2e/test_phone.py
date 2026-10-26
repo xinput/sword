@@ -1,5 +1,5 @@
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Browser, Page, expect
 
 pytestmark = pytest.mark.e2e
 
@@ -63,3 +63,52 @@ def test_phone_menus_stay_on_screen(page: Page, live_url: str, path: str) -> Non
         box = summary.locator("xpath=..").locator(".menu-body").bounding_box()
         assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390, (path, box)
         summary.click()
+
+
+def test_phone_never_zooms(page: Page, live_url: str) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{live_url}/devices/Lounge/settings")
+    viewport = page.locator("meta[name=viewport]").get_attribute("content") or ""
+    assert "maximum-scale=1" in viewport and "user-scalable=no" in viewport
+    assert page.evaluate("getComputedStyle(document.documentElement).touchAction") == "manipulation"
+    # iOS zooms into a focused field below 16px
+    sizes = page.evaluate(
+        "[...document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=hidden]), select, textarea')]"
+        ".map(e => parseFloat(getComputedStyle(e).fontSize))"
+    )
+    assert sizes and min(sizes) >= 16, sizes
+
+
+def test_phone_tabs_keep_active_tab_in_view(page: Page, live_url: str) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{live_url}/devices/Lounge/history")
+    page.wait_for_load_state("networkidle")
+    tabs = page.locator("nav.tabs").first.bounding_box()
+    active = page.locator("nav.tabs a[aria-current=page]").first.bounding_box()
+    assert tabs and active
+    assert active["x"] >= tabs["x"] and active["x"] + active["width"] <= tabs["x"] + tabs["width"], (tabs, active)
+
+
+PULL = """async (dy) => {
+  const t = (y) => new Touch({identifier: 1, target: document.body, clientX: 200, clientY: y});
+  const fire = (type, y) => document.body.dispatchEvent(new TouchEvent(type, {
+    bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [t(y)], changedTouches: [t(y)]}));
+  fire('touchstart', 100);
+  for (let y = 100; y <= 100 + dy; y += 20) { fire('touchmove', y); await new Promise(r => setTimeout(r, 16)); }
+  fire('touchend', 100 + dy);
+}"""
+
+
+def test_phone_pull_to_reload(browser: Browser, live_url: str) -> None:
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    page = ctx.new_page()
+    page.goto(f"{live_url}/devices")
+    page.wait_for_load_state("networkidle")
+    page.evaluate("window.__kept = 1")
+    page.evaluate(PULL, 40)  # a short pull does nothing
+    page.wait_for_timeout(300)
+    assert page.evaluate("window.__kept") == 1
+    with page.expect_navigation():
+        page.evaluate(PULL, 240)
+    assert page.evaluate("window.__kept") is None
+    ctx.close()
