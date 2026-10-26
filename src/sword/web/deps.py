@@ -19,6 +19,7 @@ from sword.config import Config, ConfigError
 from sword.runs import RunManager
 from sword.scheduler import Scheduler
 from sword.settings import Settings
+from sword.web import labels
 
 WEB_DIR = Path(__file__).parent
 templates = Jinja2Templates(directory=WEB_DIR / "templates")
@@ -30,6 +31,10 @@ def _ts(value: Any) -> str:
 
 
 templates.env.filters["ts"] = _ts
+templates.env.filters["action_label"] = lambda code: labels.ACTION_LABELS.get(code, code)
+templates.env.globals["describe_step"] = labels.describe
+templates.env.globals["display_value"] = labels.display
+templates.env.globals["names_for"] = labels.names_for
 
 
 @dataclass
