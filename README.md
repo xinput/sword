@@ -12,11 +12,43 @@ it to the internet.
 - Device overview with current state read over ADB.
 - Plan and apply: preview every change before it runs, with live progress.
 - Backups and restore per device, with retention.
-- Device tools: live dashboard, package explorer and file browser per device (see below).
+- Device tools: live view, package explorer and file browser per device (see below).
 - Scheduled runs (cron expression in the config) and optional ntfy notifications.
 - App releases fetched from GitHub, cached for one hour.
 - Versioned APK cache, blocked app versions and rollback to an older version (see below).
 - YAML config editor with validation, atomic save and `.bak` copy. A first start creates an empty config.
+- Dark, phone-friendly web UI that installs as an app (PWA, see below).
+
+## Web UI
+
+The sidebar (on a phone: the bottom bar with Overview, Devices, Activity and More) has these sections:
+
+| Section | What it shows |
+|---|---|
+| **Overview** (`/`) | One card per device: status, live facts, why it drifted, Check / Plan / Apply. Recent activity and profile counts. |
+| **Devices** | The device list. A device has the tabs Overview (what Apply would change, live tiles, facts), Live, Packages, Files, History and Settings (edit, room, remove). |
+| **Profiles** | A profile has the tabs Debloat, Apps, Settings and Keyboard & launcher. |
+| **Apps** | App catalog, sources, rollback and blocked versions. |
+| **Activity** | Runs and logs of all devices, with filters. |
+| **Backups** | Saved device states and restore. |
+| **System** | Schedule, drift checks, ntfy, protected packages, temporary keyboards, import and export. |
+
+Plan steps show in plain words (for example "Set keyboard to LeanKey"); the action code stays visible on the run
+page. Old addresses redirect to the new ones, so bookmarks keep working: `/runs` → `/activity`, `/logs` →
+`/activity/logs`, `/config` → `/system`, `/debloat?profile=X` → `/profiles/X/debloat`, `/settings?profile=X` →
+`/profiles/X/settings`, `/devices/<name>/dashboard` → `/devices/<name>/live`.
+
+### Install as an app (PWA)
+
+Open S.W.O.R.D. over HTTPS (for example through the reverse proxy at `https://sword.example.com`) and choose
+"Install" or "Add to Home Screen" in the browser. Browsers only offer this over HTTPS, so a plain
+`http://<host>:8015` address works as a web page but does not install. The service worker caches only the app shell
+(styles, scripts, fonts, icons and an offline page), never device pages, run streams or downloads. A new release takes
+over on the next load.
+
+The icons in `src/sword/web/static/icons/` are generated from `assets/sword-logo.png` and committed. After a logo
+change, run `uv run --with pillow python scripts/make_icons.py`. Fonts (Inter, Space Grotesk, JetBrains Mono) are
+self-hosted under the SIL Open Font License (`src/sword/web/static/fonts/OFL.txt`).
 
 ## Quick start
 
@@ -243,11 +275,11 @@ To see on a real device which path to expect, follow `docs/rollback-device-check
 
 ## Device tools
 
-Open a device and use the tabs Dashboard, Packages and Files. They read the device live over ADB. Each page opens at
-once and loads its data after that. If the device is offline, a banner shows the reason. The Dashboard also shows
+Open a device and use the tabs Live, Packages and Files. They read the device live over ADB. Each page opens at
+once and loads its data after that. If the device is offline, a banner shows the reason. The Live tab also shows
 the age of the latest snapshot.
 
-- **Dashboard** shows screen state, foreground app, uptime, RAM, network, Wi-Fi, storage and CPU/GPU temperatures. It
+- **Live** shows screen state, foreground app, uptime, RAM, network, Wi-Fi, storage and CPU/GPU temperatures. It
   refreshes every 10 seconds. A value the device does not report shows "unavailable".
 - **Packages** lists every package with its kind (user or system) and state (enabled, disabled or removed). Search by
   package or app name and filter by status. A package page shows version, install times, paths, permissions and
