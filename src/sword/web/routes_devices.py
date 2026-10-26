@@ -7,10 +7,11 @@ from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from sword.config import Config, ConfigError, Device
+from sword.config import Config, ConfigError, Device, full_component, resolve_profile
 from sword.db import DeviceStatus, Run, Snapshot, StepRow
 from sword.executor import RunRequest
 from sword.runs import RunBusy
+from sword.web import labels
 from sword.web.deps import AppState, get_state, redirect, render, require_config
 
 router = APIRouter()
@@ -167,8 +168,27 @@ def _device_or_404(st: AppState, name: str) -> Device:
 def device_detail(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device_or_404(st, name)
-    _, runs, status = _snapshot_and_runs(st, name)
-    return render(request, "device.html", **device_frame(st, device), tab="overview", runs=runs, status=status)
+    snap, runs, status = _snapshot_and_runs(st, name)
+    with st.sessions() as s:
+        plan, steps = pending_steps(s, st, name)
+    config = st.config
+    assert config is not None
+    prof = resolve_profile(config, device.profile)
+    return render(
+        request,
+        "device.html",
+        **device_frame(st, device),
+        tab="overview",
+        runs=runs[:5],
+        status=status,
+        plan=plan,
+        steps=steps,
+        names=labels.names_for(config),
+        temporary_ime=bool(
+            snap and snap.ime and full_component(snap.ime) in {full_component(i) for i in config.temporary_imes}
+        ),
+        profile_apps=[config.apps[a].name for a in prof.apps if a in config.apps],
+    )
 
 
 @router.get("/devices/{name}/history")

@@ -220,3 +220,29 @@ def test_dashboard_unavailable_section(make_client):
     client.app.state.sword.manager.adb = Partial("darcy")
     r = client.get(f"/devices/{_device(client)}/dashboard/live")
     assert "unavailable" in r.text and "44.5 °C" in r.text
+
+
+def test_live_tiles_partial(make_client):
+    client = make_client()
+    client.app.state.sword.manager.adb = DeviceAdb("mdarcy")
+    t = client.get(f"/devices/{_device(client)}/live/tiles").text
+    for text in ("CPU", "57.0 °C", "GPU", "55.0 °C", "Asleep", "Internal storage", "RAM"):
+        assert text in t, text
+    assert 'role="img" aria-label="' in t and "percent used" in t
+
+
+def test_live_tiles_offline(make_client):
+    client = make_client()
+    adb = FakeAdb()
+    adb.states = ["offline"]
+    client.app.state.sword.manager.adb = adb
+    assert "is offline" in client.get(f"/devices/{_device(client)}/live/tiles").text
+
+
+def test_device_overview_loads_tiles_lazily(make_client):
+    client = make_client()
+    client.app.state.sword.manager.adb = adb = DeviceAdb("mdarcy")
+    name = _device(client)
+    t = client.get(f"/devices/{name}").text
+    assert f'hx-get="/devices/{name}/live/tiles"' in t and 'hx-trigger="load, every 30s"' in t
+    assert adb.calls == []  # the overview never waits for the device

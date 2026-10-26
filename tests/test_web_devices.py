@@ -359,7 +359,7 @@ def test_device_page_shows_warnings(make_client) -> None:
     name = first_device(client)
     put_status(client, name, warnings=["com.nvidia.ota not re-enabled"])
     page = client.get(f"/devices/{name}").text
-    assert "Warnings" in page and "com.nvidia.ota not re-enabled" in page
+    assert 'class="note"' in page and "com.nvidia.ota not re-enabled" in page
 
 
 def test_device_page_drift_missing_values_dash(make_client) -> None:
@@ -459,3 +459,68 @@ def test_add_device_with_room(make_client) -> None:
     client = make_client()
     client.post("/devices", data={"name": "Den", "host": "den.lan", "port": "5555", "profile": "shield", "room": "den"})
     assert state(client).config.device("Den").room == "den"
+
+
+# -- device overview tab ---------------------------------------------------------
+
+BRIDGE = "com.google.android.tv.remote.service/.ImeBridgeService"
+LEANKEY_PKG = "org.liskovsoft.androidtv.rukeyboard"
+
+
+def add_ime_plan(client, device):
+    with state(client).sessions() as s:
+        s.add(Snapshot(device=device, model="SHIELD Android TV", firmware="9.1.0", android="11", ime=BRIDGE))
+        run = Run(trigger="manual", kind="plan", device=device, status="ok", summary="1 planned")
+        s.add(run)
+        s.flush()
+        s.add(
+            StepRow(
+                run_id=run.id,
+                seq=0,
+                action="set_ime",
+                target="leankey",
+                before=BRIDGE,
+                after=LEANKEY_PKG,
+                status="planned",
+            )
+        )
+        s.commit()
+        return run.id
+
+
+def test_overview_lists_planned_step_in_plain_words(make_client) -> None:
+    client = make_client()
+    add_ime_plan(client, "Study")
+    t = client.get("/devices/Study").text
+    assert "What Apply would change" in t
+    assert "Set keyboard to LeanKey" in t and 'title="set_ime"' in t
+    assert ">set_ime<" not in t  # the code is not shown as text
+    assert '<code class="chip-from">com.google.android.tv.remote.service</code>' in t
+    assert '<code class="chip-to">LeanKey</code>' in t
+    assert "temporary keyboard" in t
+
+
+def test_overview_in_sync_message(make_client) -> None:
+    client = make_client()
+    add_plan(client, "Study", steps=0)
+    assert "Nothing to change." in client.get("/devices/Study").text
+
+
+def test_overview_shows_check_findings_without_plan(make_client) -> None:
+    client = make_client()
+    put_status(
+        client,
+        "Study",
+        drift=[
+            {"step_id": "s", "action": "disable_pkg", "target": "com.x.y", "before": "enabled", "after": "disabled"}
+        ],
+    )
+    t = client.get("/devices/Study").text
+    assert "Found by the last check" in t and "Disable com.x.y" in t
+
+
+def test_overview_facts_from_snapshot(make_client) -> None:
+    client = make_client()
+    add_ime_plan(client, "Study")
+    t = client.get("/devices/Study").text
+    assert "SHIELD Android TV" in t and "9.1.0 · Android 11" in t and "SmartTube" in t

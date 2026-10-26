@@ -2,6 +2,7 @@
 
 import logging
 import posixpath
+import re
 import secrets
 import shlex
 from collections.abc import Callable
@@ -33,6 +34,7 @@ router = APIRouter()
 templates.env.filters["uptime"] = dash.fmt_uptime
 templates.env.filters["celsius"] = dash.fmt_celsius
 templates.env.filters["kb"] = dash.fmt_kb
+templates.env.tests["search"] = lambda value, pattern: re.search(pattern, value or "") is not None
 
 
 def _device(st: AppState, name: str) -> Device:
@@ -86,6 +88,13 @@ def device_dashboard_live(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device(st, name)
     return render(request, "partials/dashboard_live.html", device=device, **_dashboard_ctx(st, device))
+
+
+@router.get("/devices/{name}/live/tiles")
+def device_live_tiles(request: Request, name: str) -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    return render(request, "partials/device_live_tiles.html", device=device, **_dashboard_ctx(st, device))
 
 
 # -- package explorer ------------------------------------------------------------------

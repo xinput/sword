@@ -1,0 +1,21 @@
+{% if offline is not none %}
+<p class="note">{{ device.name }} is offline: {{ offline }}.</p>
+{% else %}
+{% set cpu = dash.thermals|selectattr("zone_type", "search", "(?i)cpu")|first %}
+{% set gpu = dash.thermals|selectattr("zone_type", "search", "(?i)gpu")|first %}
+<div class="tile-grid">
+  <div class="tile"><span class="label">CPU</span><span class="value">{{ cpu.celsius|celsius if cpu else "–" }}</span></div>
+  <div class="tile"><span class="label">GPU</span><span class="value">{{ gpu.celsius|celsius if gpu else "–" }}</span></div>
+  <div class="tile"><span class="label">Screen</span><span class="value">{{ dash.wakefulness or "–" }}</span></div>
+  <div class="tile"><span class="label">Uptime</span><span class="value">{{ dash.uptime_s|uptime if dash.uptime_s is not none else "–" }}</span></div>
+</div>
+{% set data = dash.mounts|selectattr("mount", "equalto", "/data")|first or dash.mounts|first %}
+{% if data %}{% set pct = (data.used_kb * 100 / data.total_kb)|round|int if data.total_kb else 0 %}
+<div class="bar-row"><span>Internal storage</span><span class="muted">{{ data.used_kb|kb }} of {{ data.total_kb|kb }}</span></div>
+<div class="bar" role="img" aria-label="{{ pct }} percent used"><span style="width: {{ pct }}%"></span></div>
+{% endif %}
+{% if dash.mem_total_kb and dash.mem_available_kb is not none %}{% set used = dash.mem_total_kb - dash.mem_available_kb %}{% set pct = (used * 100 / dash.mem_total_kb)|round|int %}
+<div class="bar-row"><span>RAM</span><span class="muted">{{ used|kb }} of {{ dash.mem_total_kb|kb }}</span></div>
+<div class="bar" role="img" aria-label="{{ pct }} percent used"><span style="width: {{ pct }}%"></span></div>
+{% endif %}
+{% endif %}
