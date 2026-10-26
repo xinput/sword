@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -893,3 +894,73 @@ def test_settings_base_rename_the_child_agrees_with(make_client) -> None:
     assert client.post("/settings", data=edit).status_code == 303
     assert "settings" not in saved(client, "kid")
     assert saved(client, "shield")["settings"][0] == {"ns": "global", "key": "dns2", "value": "9.9.9.9"}
+
+
+# -- debloat redesign ------------------------------------------------------------
+
+TVREC = "com.google.android.tvrecommendations"  # in the example's disable list, with a note
+CAST = "com.google.android.apps.mediashell"  # protected in the example config
+
+
+def form_values(page: str) -> dict[str, str]:
+    """Every value form#debloat would submit: checked radios and hidden `r:` inputs."""
+    form = page.split('<form id="debloat"')[1].split("</form>")[0]
+    out = {}
+    for tag in re.findall(r"<input\b[^>]*>", form):
+        name = re.search(r'name="([^"]+)"', tag)
+        value = re.search(r'value="([^"]*)"', tag)
+        if not name or not value:
+            continue
+        if 'type="radio"' in tag and " checked" not in tag:
+            continue
+        out[name.group(1)] = value.group(1)
+    return out
+
+
+def live_example(client):
+    d = dev(client)
+    fake_device(client, [PKG_A, TVREC, CAST], [PKG_A, TVREC, CAST], [TVREC])
+    return client.get(f"/profiles/{d.profile}/debloat?device={d.name}").text
+
+
+def test_debloat_rows_have_notes_and_segmented_control(make_client) -> None:
+    t = live_example(make_client())
+    assert "Sponsored/recommended rows" in t
+    assert re.search(rf'<fieldset class="seg"[^>]*>\s*<legend>{re.escape(TVREC)}</legend>', t)
+    assert ">Remove</label>" in t and 'value="uninstall"' in t
+
+
+def test_debloat_filter_chips(make_client) -> None:
+    t = live_example(make_client())
+    for f in ("all", "disabled", "removed", "kept", "protected"):
+        assert f'data-filter="{f}"' in t
+    assert 'id="pkg-search"' in t and 'id="unsaved"' in t
+
+
+def test_protected_row_posts_keep_hidden(make_client) -> None:
+    t = live_example(make_client())
+    assert f'<input type="hidden" name="r:{CAST}" value="keep">' in t
+    assert 'data-group="protected"' in t
+
+
+def test_save_with_all_rows_unchanged_keeps_config(make_client) -> None:
+    client = make_client()
+    page = live_example(client)
+    data = form_values(page)
+    assert data[f"r:{TVREC}"] == "disable" and data["profile"] == dev(client).profile
+    before = profile_of(client)
+    r = client.post("/debloat", data=data)
+    assert r.status_code == 303
+    after = profile_of(client)
+    assert (after.disable, after.uninstall) == (before.disable, before.uninstall)
+
+
+def test_on_devices_summary(make_client) -> None:
+    client = make_client()
+    for d in state(client).config.devices:
+        add_snapshot(client, d.name, known=[TVREC, PKG_A], installed=[TVREC, PKG_A], disabled=[TVREC])
+    add_snapshot(client, "Study", known=[TVREC, PKG_A], installed=[TVREC], disabled=[TVREC])
+    fake_device(client, [TVREC, PKG_A], [TVREC, PKG_A], [TVREC])
+    t = client.get("/profiles/shield/debloat?device=Lounge").text
+    assert "Disabled on 2 of 2" in t
+    assert "Removed on Study" in t

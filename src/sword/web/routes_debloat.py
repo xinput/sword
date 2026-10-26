@@ -4,9 +4,12 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
+from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode
 
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, Response
@@ -108,6 +111,15 @@ def _live_state(st: AppState, device: Device, config: Config) -> DeviceState:
     return read_state(adb, ser, config, config.profile_for(device))
 
 
+def _sources(st: AppState, config: Config, profile: str) -> dict[str, Source]:
+    """Latest snapshot of every device using the profile (no device reads)."""
+    out = {}
+    for d in config.devices:
+        if d.profile == profile and (snap := _latest_snapshot(st, d.name)) is not None:
+            out[d.name] = _from_snapshot(snap)
+    return out
+
+
 def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None]:
     if not profile:
         profile = default_profile(config)
@@ -125,7 +137,46 @@ def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None
     return profile, (candidates[0] if candidates else None)
 
 
-def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
+GROUPS = {"keep": "kept", "disable": "disabled", "uninstall": "removed"}
+NOTES_FILE = Path(__file__).parent / "package_notes.yaml"
+
+
+@cache
+def load_notes() -> dict[str, str]:
+    """Bundled one-line notes per package (config.yaml comments do not survive a web save)."""
+    return yaml.safe_load(NOTES_FILE.read_text()) or {}
+
+
+def _device_state(src: Source, pkg: str) -> str | None:
+    if pkg in component_package(src.home):
+        return "Home"
+    if pkg in component_package(src.ime):
+        return "Keyboard"
+    if pkg not in src.known:
+        return None
+    if pkg not in src.installed:
+        return "Removed"
+    return "Disabled" if pkg in src.disabled else "Enabled"
+
+
+def on_devices(pkg: str, sources: dict[str, Source]) -> str:
+    """Where a package stands on the profile's devices: "Disabled on 2 of 2", "Removed on Deck" or "–"."""
+    states = {name: _device_state(src, pkg) for name, src in sources.items()}
+    states = {n: st for n, st in states.items() if st is not None}
+    if not states:
+        return "–"
+    by_state: dict[str, list[str]] = {}
+    for name, st in states.items():
+        by_state.setdefault(st, []).append(name)
+    if len(by_state) == 1:
+        ((st, names),) = by_state.items()
+        return f"{st} on {len(names)} of {len(sources)}"
+    # mixed: name the devices that differ from the most common state (on a tie, from Enabled)
+    common = max(by_state, key=lambda st: (len(by_state[st]), st == "Enabled"))
+    return "; ".join(f"{st} on {', '.join(names)}" for st, names in sorted(by_state.items()) if st != common)
+
+
+def _rows(config: Config, profile: str, src: Source | None, sources: dict[str, Source] | None = None) -> list[dict]:
     prof = resolve_profile(config, profile)
     current = {**{p: "disable" for p in prof.disable}, **{p: "uninstall" for p in prof.uninstall}}
     # child provenance per package: (list, marker); removed parent packages are listed too
@@ -137,6 +188,8 @@ def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
                     marks.setdefault(r["item"], []).append((field, r["marker"]))
     extras = (component_package(src.ime) | component_package(src.home)) if src else set()
     roles = profile_roles(config, profile)
+    notes = load_notes()
+    app_names = {a.package: a.name for a in config.apps.values()}
     rows = []
     for pkg in sorted((src.known if src else frozenset()) | set(current) | set(marks)):
         if src is None or pkg not in src.known:
@@ -148,13 +201,17 @@ def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
         else:
             status = "installed"
         reason = protection_reason(config, profile, pkg, extras, roles)
+        choice = current.get(pkg, "keep")
         rows.append(
             {
                 "pkg": pkg,
                 "status": status,
-                "choice": current.get(pkg, "keep"),
+                "choice": choice,
                 "protected": reason,
                 "marks": marks.get(pkg, []),
+                "note": notes.get(pkg) or app_names.get(pkg),
+                "on_devices": on_devices(pkg, sources or {}),
+                "group": "protected" if reason else GROUPS[choice],
             }
         )
     return rows
@@ -208,7 +265,7 @@ def debloat(request: Request, profile: str, device: str = "") -> Response:
         profile=profile,
         device=dev,
         devices=[d for d in config.devices if d.profile == profile],
-        rows=_rows(config, profile, src) if src is not None or dev is None else [],
+        rows=_rows(config, profile, src, _sources(st, config, profile)) if src is not None or dev is None else [],
         note=note,
         has_source=src is not None,
     )
