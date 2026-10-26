@@ -1,37 +1,79 @@
 @@SWORDfixture@@df@@
-Filesystem            1K-blocks     Used Available Use% Mounted on
-/dev/block/mmcblk0p20   5821384  2310644   3510740  40% /data
-/dev/fuse               5821384  2310644   3510740  40% /storage/emulated
+Filesystem                                             1K-blocks    Used Available Use% Mounted on
+/dev/block/mmcblk0p32                                   12203000 5672732   6382812  48% /data
+/mnt/expand/f1036d2d-b3f1-4933-9606-42e8e497acd6/media  14762600  460568  14285648   4% /storage/emulated
 @@SWORDfixture@@thermal@@
-CPU-therm
-44500
-GPU-therm
-43000
-AO-therm
--274000
+****** Dump of HardwarePropertiesManagerService ******
+CPU temperatures: [57.000004, 57.000004, 57.000004, 57.000004]
+CPU throttling temperatures: [89.00001, 89.00001, 89.00001, 89.00001]
+CPU shutdown temperatures: [102.50001, 102.50001, 102.50001, 102.50001]
+CPU vr throttling temperatures: [89.00001, 89.00001, 89.00001, 89.00001]
+GPU temperatures: [55.000004]
+GPU throttling temperatures: [90.50001]
+GPU shutdown temperatures: [103.00001]
+GPU vr throttling temperatures: [90.50001]
+Battery temperatures: []
+Battery throttling temperatures: []
+Battery shutdown temperatures: []
+Battery vr throttling temperatures: []
+Skin temperatures: []
+Skin throttling temperatures: []
+Skin shutdown temperatures: []
+Skin vr throttling temperatures: []
+Fan speed: [0.0]
+
+Cpu usage of core: 0, active = 1704869, total = 50199334
 @@SWORDfixture@@activity@@
-ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
-Display #0 (activities from top to bottom):
-  Stack #0: type=home mode=fullscreen
-    Task id #3
-  mResumedActivity: ActivityRecord{1b2c3d4 u0 com.google.android.tvlauncher/.home.HomeActivity t3}
-  mFocusedActivity: ActivityRecord{1b2c3d4 u0 com.google.android.tvlauncher/.home.HomeActivity t3}
+  ResumedActivity: ActivityRecord{143885d u0 com.edde746.plezy/.MainActivity t397}
 @@SWORDfixture@@uptime@@
-93784.05 351002.12
-1.08 0.90 0.77 1/598 9120
+507196.95 1960182.58
 @@SWORDfixture@@meminfo@@
-MemTotal:        1976760 kB
-MemFree:          101200 kB
-MemAvailable:     812400 kB
-Buffers:           30112 kB
-Cached:           701232 kB
+MemTotal:        3020964 kB
+MemFree:          121020 kB
+MemAvailable:    1226772 kB
+Buffers:           45780 kB
+Cached:          1087328 kB
+SwapCached:         9392 kB
+Active:           935920 kB
+Inactive:        1041572 kB
+Active(anon):     403136 kB
+Inactive(anon):   445084 kB
+Active(file):     532784 kB
+Inactive(file):   596488 kB
+Unevictable:        2976 kB
+Mlocked:            2976 kB
+SwapTotal:        524284 kB
+SwapFree:         116572 kB
+Dirty:                 0 kB
+Writeback:             0 kB
+AnonPages:        839024 kB
+Mapped:           455716 kB
+Shmem:              1408 kB
+Slab:             132696 kB
+SReclaimable:      45092 kB
+SUnreclaim:        87604 kB
+KernelStack:       26272 kB
+PageTables:        42844 kB
+NFS_Unstable:          0 kB
+Bounce:                0 kB
+WritebackTmp:          0 kB
+CommitLimit:     2034764 kB
+Committed_AS:   64686076 kB
+VmallocTotal:   263061440 kB
+VmallocUsed:           0 kB
+VmallocChunk:          0 kB
+AnonHugePages:         0 kB
+ShmemHugePages:        0 kB
+ShmemPmdMapped:        0 kB
+NvMapMemFree:        764 kB
+NvMapMemUsed:     503892 kB
+CmaTotal:         475136 kB
+CmaFree:           11008 kB
 @@SWORDfixture@@ip@@
 1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
-3: wlan0    inet 192.0.2.58/24 brd 192.0.2.255 scope global wlan0\       valid_lft forever preferred_lft forever
+1: lo    inet6 ::1/128 scope host \       valid_lft forever preferred_lft forever
+6: eth0    inet 192.0.2.149/24 brd 192.0.2.255 scope global eth0\       valid_lft forever preferred_lft forever
 @@SWORDfixture@@wifi@@
-Wi-Fi is enabled
-mWifiInfo SSID: "HomeNet", BSSID: aa:bb:cc:dd:ee:ff, MAC: 02:00:00:00:00:00, Supplicant state: COMPLETED, RSSI: -55, Link speed: 433Mbps, Frequency: 5180MHz, Net ID: 0
+mWifiInfo SSID: <unknown ssid>, BSSID: <none>, MAC: 02:00:00:00:00:00, Supplicant state: DISCONNECTED, RSSI: -127, Link speed: -1Mbps, Frequency: -1MHz, Net ID: -1, Metered hint: false, score: 0
 @@SWORDfixture@@power@@
-Power Manager State:
   mWakefulness=Asleep
-  mWakefulnessChanging=false

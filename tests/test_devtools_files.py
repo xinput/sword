@@ -20,8 +20,8 @@ HOSTILE = "/sdcard/x; rm -rf $(id) `id` 'q\" ä"
 
 
 def real(path: str, target: str | None = None) -> dict[str, str]:
-    """The `readlink -f` reply for `path`: its place under the real root unless `target` is given."""
-    return {f"readlink -f {shlex.quote(path)}": (target or REAL + path[len(f.ROOT) :]) + "\n"}
+    """The `realpath` reply for `path`: its place under the real root unless `target` is given."""
+    return {f"realpath {shlex.quote(path)} 2>/dev/null": (target or REAL + path[len(f.ROOT) :]) + "\n"}
 
 
 def rp(path: str) -> str:
@@ -52,7 +52,7 @@ class FilesAdb(FakeAdb):
 
     def __init__(self, cmds: dict[str, str] | None = None, files: dict[str, bytes] | None = None):
         super().__init__()
-        self.cmds = {"readlink -f /sdcard": REAL + "\n", **(cmds or {})}
+        self.cmds = {"realpath /sdcard 2>/dev/null": REAL + "\n", **(cmds or {})}
         self.files = files or {}
 
     def shell(self, serial, *args, timeout=None):
@@ -218,8 +218,8 @@ def test_listing_unknown_device_404(make_client):
 def test_listing_renders_fixture(make_client):
     cmds = {
         **folder("/sdcard", (FIX / "ls_la.txt").read_text()),
-        f"readlink -f {REAL}/media; test -d {REAL}/media && echo dir": f"{REAL}/Movies\ndir\n",
-        f"readlink -f {REAL}/evil; test -d {REAL}/evil && echo dir": "/data\ndir\n",
+        f"realpath {REAL}/media 2>/dev/null; test -d {REAL}/media && echo dir": f"{REAL}/Movies\ndir\n",
+        f"realpath {REAL}/evil 2>/dev/null; test -d {REAL}/evil && echo dir": "/data\ndir\n",
     }
     client, adb, dev = setup(make_client, cmds)
     r = client.get(f"/devices/{dev}/files/live", params={"path": ""})
@@ -238,14 +238,15 @@ def test_listing_quotes_path(make_client):
     name = "y$(id); `x` 'z'"
     link = f"{rp(path)}/{name}"
     ls = DOT + f"lrwxrwxrwx 1 root sdcard_rw 5 2026-10-17 07:00:00.000000000 +0200 {name} -> /data\n"
-    link_cmd = f"readlink -f {shlex.quote(link)}; test -d {shlex.quote(link)} && echo dir"
+    link_cmd = f"realpath {shlex.quote(link)} 2>/dev/null; test -d {shlex.quote(link)} && echo dir"
     client, adb, dev = setup(make_client, folder(path, ls))
     r = client.get(f"/devices/{dev}/files/live", params={"path": path})
     assert r.status_code == 200
     first, second, third = shells(adb)
     marks = [re.search(r"echo (@@SWORD\w+?@@)", c).group(1) for c in (first, second, third)]
     assert (
-        first == f"echo {marks[0]}root@@; readlink -f /sdcard; echo {marks[0]}real@@; readlink -f {shlex.quote(path)}"
+        first
+        == f"echo {marks[0]}root@@; realpath /sdcard 2>/dev/null; echo {marks[0]}real@@; realpath {shlex.quote(path)} 2>/dev/null"
     )
     # the listing works on the real path the root check accepted
     q = shlex.quote(rp(path))
@@ -264,8 +265,8 @@ def test_listing_quotes_path(make_client):
 def test_link_outside_root_not_navigable(make_client):
     cmds = {
         **folder("/sdcard", (FIX / "ls_la.txt").read_text()),
-        f"readlink -f {REAL}/media; test -d {REAL}/media && echo dir": f"{REAL}/Movies\ndir\n",
-        f"readlink -f {REAL}/evil; test -d {REAL}/evil && echo dir": "/data\ndir\n",
+        f"realpath {REAL}/media 2>/dev/null; test -d {REAL}/media && echo dir": f"{REAL}/Movies\ndir\n",
+        f"realpath {REAL}/evil 2>/dev/null; test -d {REAL}/evil && echo dir": "/data\ndir\n",
     }
     client, _, dev = setup(make_client, cmds)
     r = client.get(f"/devices/{dev}/files/live")
@@ -298,7 +299,7 @@ def test_listing_missing_path(make_client):
 
 
 def test_listing_missing_last_component_is_not_empty_folder(make_client):
-    # toybox `readlink -f` prints the path when only its last component is missing; `test -d` prints nothing
+    # a resolver may print the path even when its last component is missing; `test -d` prints nothing
     path = "/sdcard/gone"
     client, _, dev = setup(make_client, real(path))
     r = client.get(f"/devices/{dev}/files/live", params={"path": path})
@@ -331,7 +332,7 @@ def test_listing_empty_folder(make_client):
 def test_real_root_must_be_storage(make_client):
     # a device answer like "/" for the real root must not let every path pass
     client, adb, dev = setup(make_client, real("/sdcard/evil", "/data"))
-    adb.cmds["readlink -f /sdcard"] = "/\n"
+    adb.cmds["realpath /sdcard 2>/dev/null"] = "/\n"
     assert client.get(f"/devices/{dev}/files/live", params={"path": "/sdcard/evil"}).status_code == 400
 
 
@@ -608,7 +609,7 @@ def test_listing_unrecognized_format_is_not_permission(make_client, caplog):
 def test_real_root_must_be_a_user_storage(make_client, root):
     # a resolved path under a too-wide "root" must not pass
     client, adb, dev = setup(make_client, real("/sdcard/evil", f"{root}/evil"))
-    adb.cmds["readlink -f /sdcard"] = root + "\n"
+    adb.cmds["realpath /sdcard 2>/dev/null"] = root + "\n"
     assert client.get(f"/devices/{dev}/files/live", params={"path": "/sdcard/evil"}).status_code == 400
 
 
@@ -622,7 +623,7 @@ def test_real_root_accepted(make_client, root):
         f"ls -la --full-time {shlex.quote(root + '/x/')} 2>&1": DOT,
     }
     client, adb, dev = setup(make_client, cmds)
-    adb.cmds["readlink -f /sdcard"] = root + "\n"
+    adb.cmds["realpath /sdcard 2>/dev/null"] = root + "\n"
     assert client.get(f"/devices/{dev}/files/live", params={"path": path}).status_code == 200
 
 
@@ -691,14 +692,14 @@ def flash(r) -> str:
     return unquote(r.cookies.get("flash", "").strip('"'))
 
 
-ROOTQ = ("root", "readlink -f /sdcard")
+ROOTQ = ("root", "realpath /sdcard 2>/dev/null")
 
 
 def upload_sections(folder: str, name: str) -> list[tuple[str, str]]:
     q = shlex.quote(folder)
     return [
         ROOTQ,
-        ("folder", f"readlink -f {q}"),
+        ("folder", f"realpath {q} 2>/dev/null"),
         ("isdir", f"test -d {q} && echo dir"),
         ("dest", f"ls -ld {shlex.quote(folder + '/' + name)} 2>/dev/null"),
     ]
@@ -912,7 +913,7 @@ def test_upload_adb_exception_removes_temp_and_frees_lock(make_client, method):
 def delete_sections(path: str) -> list[tuple[str, str]]:
     return [
         ROOTQ,
-        ("parent", f"readlink -f {shlex.quote(path.rsplit('/', 1)[0])}"),
+        ("parent", f"realpath {shlex.quote(path.rsplit('/', 1)[0])} 2>/dev/null"),
         ("kind", f"ls -ld {shlex.quote(path)} 2>/dev/null"),
     ]
 
@@ -979,7 +980,7 @@ def test_rename_and_move_quote_args(make_client):
         first,
         [
             ROOTQ,
-            ("parent", f"readlink -f {shlex.quote(parent)}"),
+            ("parent", f"realpath {shlex.quote(parent)} 2>/dev/null"),
             ("kind", f"ls -ld {shlex.quote(src)} 2>/dev/null"),
             ("dest", f"ls -ld {shlex.quote(dst)} 2>/dev/null"),
         ],
@@ -998,8 +999,8 @@ def test_rename_and_move_quote_args(make_client):
         first,
         [
             ROOTQ,
-            ("parent", f"readlink -f {shlex.quote(parent)}"),
-            ("target", f"readlink -f {shlex.quote(target)}"),
+            ("parent", f"realpath {shlex.quote(parent)} 2>/dev/null"),
+            ("target", f"realpath {shlex.quote(target)} 2>/dev/null"),
             ("kind", f"ls -ld {shlex.quote(src)} 2>/dev/null"),
             ("isdir", f"test -d {shlex.quote(target)} && echo dir"),
             ("dest", f"ls -ld {shlex.quote(target + '/' + name)} 2>/dev/null"),

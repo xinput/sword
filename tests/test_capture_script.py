@@ -51,15 +51,16 @@ def templates(text: str) -> set[str]:
 def test_script_captures_every_dashboard_and_package_command():
     text = SCRIPT.read_text()
     for cmd in [*SECTIONS.values(), *LIST_SECTIONS.values(), HOME_CMD]:
-        assert f"'{cmd}'" in text, cmd
+        # single-quoted, or double-quoted when the command itself holds single quotes
+        assert f"'{cmd}'" in text or f'"{cmd}"' in text, cmd
 
 
 def test_script_captures_the_files_and_apk_size_command_forms():
     found = templates(SCRIPT.read_text())
     q = shlex.quote
     want = {
-        f"readlink -f {f.ROOT}",
-        f"readlink -f {q(P)}",
+        f"realpath {f.ROOT} 2>/dev/null",
+        f"realpath {q(P)} 2>/dev/null",
         f._isdir(P),
         f"ls -la --full-time {q(P + '/')} 2>&1",
         f._lsd(P),
@@ -108,8 +109,8 @@ shell)
   printf 'shell %s\n' "$2" >>"$FAKE_LOG"
   case "$2" in
   'getprop ro.product.device') printf 'darcy\r\n' ;;
-  'readlink -f /sdcard') printf '/storage/emulated/0\r\n' ;;
-  'dumpsys wifi') echo 'cmd: Failure calling service wifi' >&2; exit 1 ;;
+  'realpath /sdcard 2>/dev/null') printf '/storage/emulated/0\r\n' ;;
+  'dumpsys wifi | grep -m1 mWifiInfo') echo 'cmd: Failure calling service wifi' >&2; exit 1 ;;
   'dumpsys package com.android.vending')
     printf '    codePath=/data/app/com.android.vending-Xk==\n    codePath=/system/priv-app/Phonesky\n' ;;
   "ls -la --full-time '/storage/emulated/0/' 2>&1")
@@ -153,12 +154,12 @@ def test_script_run_against_fake_container(tmp_path, fake_docker):
     assert {ln for ln in lines if ln.startswith("key ")} == {"key ADB_VENDOR_KEYS=/data/adbkey"}
     shells = [ln[len("shell ") :] for ln in lines if ln.startswith("shell ")]
     # a failed capture warns on stderr and the script goes on
-    assert "warning: dashboard-wifi: the command failed: dumpsys wifi" in r.stderr
+    assert "warning: dashboard-wifi: the command failed: dumpsys wifi | grep -m1 mWifiInfo" in r.stderr
     assert "stat -c %s /data/app/com.android.vending-Xk==/*.apk" in [c.replace("'", "") for c in shells]
-    # the real root from readlink, not a fixed path; one folder and one file from that listing
+    # the real root from realpath, not a fixed path; one folder and one file from that listing
     assert "test -d '/storage/emulated/0' && echo dir" in shells
     assert "ls -ld '/sdcard/My Movies' 2>/dev/null" in shells
-    assert "readlink -f '/sdcard/My Movies'" in shells
+    assert "realpath '/sdcard/My Movies' 2>/dev/null" in shells
     assert "ls -ld '/sdcard/it'\\''s a.txt' 2>/dev/null" in shells
     assert "stat -c '%s %F' '/storage/emulated/0/it'\\''s a.txt'" in shells
     assert not write_commands("\n".join(f"capture x {shlex.quote(c)}" for c in shells))

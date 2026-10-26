@@ -1,0 +1,8 @@
+total 68
+drwxrwx--x 16 root sdcard_rw 4096 2026-07-09 11:28:50.696949042 +0200 .
+drwx--x--x  4 root sdcard_rw 4096 2020-07-29 08:44:39.735973449 +0200 ..
+drwxrwx--x  2 root sdcard_rw 4096 2020-07-29 08:44:41.183973449 +0200 .HhTjqSRo6dybqDAV2ImUSREmnZU=
+drwxrwx--x  3 root sdcard_rw 4096 2024-08-21 10:55:56.861969079 +0200 .adbTools
+drwxrwx--x  2 root sdcard_rw 4096 2020-07-29 08:44:41.119973449 +0200 Alarms
+drwxrwx--x  5 root sdcard_rw 4096 2025-12-04 11:30:17.010995152 +0100 Android
+drwxrwx--x  2 root sdcard_rw 4096 2020-07-29 08:44:41.235973449 +0200 DCIM

@@ -12,7 +12,7 @@
 # /data/adbkey (docker-compose.example.yml, the image default) runs: ADB_KEY_FILE=/data/adbkey scripts/...
 # The TV must already trust that key. This script never answers an authorization prompt on the TV and never asks
 # you to: if the TV shows one, the script stops. Only read commands run (getprop, df, cat, dumpsys, pm list, ls,
-# stat, test, readlink, settings get, cmd package resolve-activity). Nothing is written to the device.
+# stat, test, realpath, settings get, cmd package resolve-activity). Nothing is written to the device.
 # A capture command that fails prints a warning to stderr; the script goes on with the next one.
 #
 # The commands below must stay equal to the ones in src/sword/devtools/{dashboard,packages,files}.py;
@@ -74,13 +74,13 @@ first_entry() {
 
 # dashboard.SECTIONS
 capture dashboard-df 'df -k /data /sdcard'
-capture dashboard-thermal 'for z in /sys/class/thermal/thermal_zone*; do cat $z/type $z/temp; done'
-capture dashboard-activity 'dumpsys activity activities'
-capture dashboard-uptime 'cat /proc/uptime /proc/loadavg'
+capture dashboard-thermal 'dumpsys hardware_properties'
+capture dashboard-activity "dumpsys activity activities | grep -m1 -E '(^| )(m|top)?ResumedActivity[:=]'"
+capture dashboard-uptime 'cat /proc/uptime'
 capture dashboard-meminfo 'cat /proc/meminfo'
 capture dashboard-ip 'ip -o addr show'
-capture dashboard-wifi 'dumpsys wifi'
-capture dashboard-power 'dumpsys power'
+capture dashboard-wifi 'dumpsys wifi | grep -m1 mWifiInfo'
+capture dashboard-power 'dumpsys power | grep -m1 mWakefulness='
 
 # packages.LIST_SECTIONS
 capture packages-full 'pm list packages -f -U -u'
@@ -102,8 +102,8 @@ else
 fi
 
 # files: the root link and the commands files.py runs on its real folder, one folder and one file in it
-capture files-readlink-root 'readlink -f /sdcard'
-root=$(tr -d '\n' <"$dir/files-readlink-root.txt")
+capture files-realpath-root 'realpath /sdcard 2>/dev/null'
+root=$(tr -d '\n' <"$dir/files-realpath-root.txt")
 case "$root" in
   /storage/emulated/[0-9] | /storage/emulated/[0-9][0-9] | /storage/self/primary) ;;
   *)
@@ -117,7 +117,7 @@ capture files-ls "ls -la --full-time $(sq "$root/") 2>&1"
 folder=$(first_entry d "$dir/files-ls.txt")
 file=$(first_entry - "$dir/files-ls.txt")
 if [ -n "$folder" ]; then
-  capture files-readlink-folder "readlink -f $(sq "/sdcard/$folder")"
+  capture files-realpath-folder "realpath $(sq "/sdcard/$folder") 2>/dev/null"
   capture files-lsd-folder "ls -ld $(sq "/sdcard/$folder") 2>/dev/null"
 else
   echo "warning: no folder in $root to capture ls -ld of" >&2

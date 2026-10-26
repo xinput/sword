@@ -130,7 +130,7 @@ def parse_ls(text: str) -> list[Entry]:
 
 
 def _under_root(real: str, real_root: str) -> str | None:
-    """The /sdcard form of a `readlink -f` result, or None when it lies outside the root.
+    """The /sdcard form of a `realpath` result, or None when it lies outside the root.
 
     /sdcard itself is a symlink on Android (to /storage/emulated/0 or /storage/self/primary), so a target under
     the resolved root counts as well and maps back to /sdcard.
@@ -144,13 +144,13 @@ def _under_root(real: str, real_root: str) -> str | None:
 
 
 def _real_root(out: str) -> str:
-    """The `readlink -f /sdcard` answer when it is a user storage mount, else ROOT (so only /sdcard/... passes)."""
+    """The `realpath /sdcard` answer when it is a user storage mount, else ROOT (so only /sdcard/... passes)."""
     root = out.strip()
     return root if REAL_ROOT_RE.fullmatch(root) else ROOT
 
 
 def _checked(path: str, out: str, real_root: str) -> str:
-    """A `readlink -f` answer for `path`, refused unless normalized and under the root. Raises PathError or
+    """A `realpath` answer for `path`, refused unless normalized and under the root. Raises PathError or
     FileNotFoundError."""
     real = out.strip()
     if not real:
@@ -166,7 +166,9 @@ def _resolve(adb: Any, serial: str, path: str) -> tuple[str, str]:
     Every read checks where `path` really leads, so a symlink below /sdcard cannot open a folder outside it; the
     caller then works on the returned real path, not on `path`.
     """
-    out = run_sections(adb, serial, {"root": f"readlink -f {ROOT}", "real": f"readlink -f {shlex.quote(path)}"})
+    out = run_sections(
+        adb, serial, {"root": f"realpath {ROOT} 2>/dev/null", "real": f"realpath {shlex.quote(path)} 2>/dev/null"}
+    )
     real_root = _real_root(out["root"])
     return _checked(path, out["real"], real_root), real_root
 
@@ -174,7 +176,7 @@ def _resolve(adb: Any, serial: str, path: str) -> tuple[str, str]:
 def read_listing(adb: Any, serial: str, path: str) -> Listing:
     """The folder `path` (from safe_path); link entries are resolved in a third call, only when there are any.
 
-    Raises NotADirectoryError for a missing folder or a file (toybox `readlink -f` still prints a path whose last
+    Raises NotADirectoryError for a missing folder or a file (a resolver may still print a path whose last
     component is missing), PermissionError with ls's message when the folder cannot be listed, ListingFormatError
     when ls printed something else that the parser does not understand.
     """
@@ -201,7 +203,7 @@ def read_listing(adb: Any, serial: str, path: str) -> Listing:
         sections = {}
         for i, e in enumerate(links):
             lq = shlex.quote(posixpath.join(real, e.name))
-            sections[f"l{i}"] = f"readlink -f {lq}; test -d {lq} && echo dir"
+            sections[f"l{i}"] = f"realpath {lq} 2>/dev/null; test -d {lq} && echo dir"
         found = run_sections(adb, serial, sections)
         for i, e in enumerate(links):
             lines = found[f"l{i}"].splitlines()
@@ -213,7 +215,7 @@ def read_listing(adb: Any, serial: str, path: str) -> Listing:
 def read_stat(adb: Any, serial: str, path: str) -> FileStat:
     """Size and kind of the real path behind `path`; FileStat.path is that real path, to pull from.
 
-    Raises PathError or FileNotFoundError. Between the `readlink` call and the stat (and the later pull) a component
+    Raises PathError or FileNotFoundError. Between the `realpath` call and the stat (and the later pull) a component
     could still be replaced by a link: that residual window only reaches what the adb shell user may read anyway.
     """
     real, _ = _resolve(adb, serial, path)
@@ -304,13 +306,17 @@ def _resolve_write(
 ) -> tuple[dict[str, str], dict[str, str], str]:
     """(real paths of `links`, output of `checks`, real root) from one shell call.
 
-    `links` maps a section name to a path for `readlink -f`; every real path must lie under the root. Raises
+    `links` maps a section name to a path for `realpath`; every real path must lie under the root. Raises
     PathError or FileNotFoundError.
     """
     out = run_sections(
         adb,
         serial,
-        {"root": f"readlink -f {ROOT}", **{k: f"readlink -f {shlex.quote(p)}" for k, p in links.items()}, **checks},
+        {
+            "root": f"realpath {ROOT} 2>/dev/null",
+            **{k: f"realpath {shlex.quote(p)} 2>/dev/null" for k, p in links.items()},
+            **checks,
+        },
     )
     real_root = _real_root(out["root"])
     reals = {k: _checked(p, out[k], real_root) for k, p in links.items()}

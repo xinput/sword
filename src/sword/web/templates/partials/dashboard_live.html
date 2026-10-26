@@ -9,7 +9,6 @@
   <dt>Foreground app</dt>
   <dd>{% if dash.foreground %}{% if dash.foreground.app_name %}{{ dash.foreground.app_name }}<br>{% endif %}<code>{{ dash.foreground.package }}</code> / <code>{{ dash.foreground.activity }}</code>{% else %}{{ unavailable }}{% endif %}</dd>
   <dt>Uptime</dt><dd>{% if dash.uptime_s is not none %}{{ dash.uptime_s|uptime }}{% else %}{{ unavailable }}{% endif %}</dd>
-  <dt>Load (1/5/15 min)</dt><dd>{% if dash.load %}{{ dash.load|join(" / ") }}{% else %}{{ unavailable }}{% endif %}</dd>
   <dt>RAM</dt>
   <dd>{% if dash.mem_total_kb and dash.mem_available_kb is not none %}{% set used = dash.mem_total_kb - dash.mem_available_kb %}
     <progress max="{{ dash.mem_total_kb }}" value="{{ used }}"></progress>

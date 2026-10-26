@@ -247,7 +247,7 @@ Open a device and use the tabs Dashboard, Packages and Files. They read the devi
 once and loads its data after that. If the device is offline, a banner shows the reason. The Dashboard also shows
 the age of the latest snapshot.
 
-- **Dashboard** shows screen state, foreground app, uptime, load, RAM, network, Wi-Fi, storage and temperatures. It
+- **Dashboard** shows screen state, foreground app, uptime, RAM, network, Wi-Fi, storage and CPU/GPU temperatures. It
   refreshes every 10 seconds. A value the device does not report shows "unavailable".
 - **Packages** lists every package with its kind (user or system) and state (enabled, disabled or removed). Search by
   package or app name and filter by status. A package page shows version, install times, paths, permissions and

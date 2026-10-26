@@ -13,13 +13,16 @@ log = logging.getLogger(__name__)
 # fixed strings, no user input; the thermal loop relies on the device shell's globbing and $z
 SECTIONS: dict[str, str] = {
     "df": "df -k /data /sdcard",
-    "thermal": "for z in /sys/class/thermal/thermal_zone*; do cat $z/type $z/temp; done",
-    "activity": "dumpsys activity activities",
-    "uptime": "cat /proc/uptime /proc/loadavg",
+    # /sys/class/thermal is not readable for the adb shell user on the Shields; the HAL service is
+    "thermal": "dumpsys hardware_properties",
+    # the dumpsys outputs are large (up to ~500 KB for wifi): keep only the one line each parser needs
+    "activity": "dumpsys activity activities | grep -m1 -E '(^| )(m|top)?ResumedActivity[:=]'",
+    # /proc/loadavg is not readable for the adb shell user on the Shields
+    "uptime": "cat /proc/uptime",
     "meminfo": "cat /proc/meminfo",
     "ip": "ip -o addr show",
-    "wifi": "dumpsys wifi",
-    "power": "dumpsys power",
+    "wifi": "dumpsys wifi | grep -m1 mWifiInfo",
+    "power": "dumpsys power | grep -m1 mWakefulness=",
 }
 
 
@@ -62,7 +65,6 @@ class Dashboard:
     thermals: list[Thermal] = field(default_factory=list)
     foreground: Foreground | None = None
     uptime_s: float | None = None
-    load: tuple[float, float, float] | None = None
     mem_total_kb: int | None = None
     mem_available_kb: int | None = None
     nets: list[Net] = field(default_factory=list)
@@ -90,24 +92,18 @@ def parse_df(text: str) -> list[Mount]:
 
 
 def parse_thermal(text: str) -> list[Thermal]:
-    """Pair each `type` line with the numeric `temp` line after it; zones without one or with a negative one are left out."""
+    """One row per sensor kind with readings in `dumpsys hardware_properties` (`CPU temperatures: [57.0, ...]`),
+    at its hottest reading; kinds without readings are left out."""
     zones = []
-    pending: str | None = None
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("cat:"):
-            continue
-        if re.fullmatch(r"-?\d+", line):
-            if pending is not None and int(line) >= 0:
-                zones.append(Thermal(pending, int(line) / 1000))
-            pending = None
-        else:
-            pending = line
+    for kind, values in re.findall(r"^(\w+) temperatures: \[([^\]]*)\]", text, re.MULTILINE):
+        temps = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", values)]
+        if temps and max(temps) >= 0:
+            zones.append(Thermal(kind, max(temps)))
     return zones
 
 
 def parse_foreground(text: str, config: Config | None = None) -> Foreground | None:
-    m = re.search(r"(?:mResumedActivity|topResumedActivity)\b[^\n]*?\bu\d+\s+([\w.]+)/([\w.$]+)", text)
+    m = re.search(r"(?:^|\s)(?:m|top)?ResumedActivity[:=][^\n]*?\bu\d+\s+([\w.]+)/([\w.$]+)", text)
     if m is None:
         return None
     package, activity = m.group(1), m.group(2)
@@ -118,15 +114,6 @@ def parse_foreground(text: str, config: Config | None = None) -> Foreground | No
 def parse_uptime(text: str) -> float | None:
     m = re.match(r"\s*(\d+(?:\.\d+)?)\s+\d+(?:\.\d+)?\s*$", text.splitlines()[0]) if text.strip() else None
     return float(m.group(1)) if m else None
-
-
-def parse_loadavg(text: str) -> tuple[float, float, float] | None:
-    # the section holds /proc/uptime first, then /proc/loadavg
-    for line in text.splitlines():
-        m = re.match(r"\s*(\d+\.\d+)\s+(\d+\.\d+)\s+(\d+\.\d+)\s+\d+/\d+\s", line)
-        if m:
-            return float(m.group(1)), float(m.group(2)), float(m.group(3))
-    return None
 
 
 def parse_meminfo(text: str) -> tuple[int | None, int | None]:
@@ -174,7 +161,6 @@ def read_dashboard(adb: Any, device: Device, config: Config | None) -> Dashboard
         thermals=parse_thermal(sections["thermal"]),
         foreground=parse_foreground(sections["activity"], config),
         uptime_s=parse_uptime(sections["uptime"]),
-        load=parse_loadavg(sections["uptime"]),
         mem_total_kb=total,
         mem_available_kb=avail,
         nets=parse_ip(sections["ip"]),

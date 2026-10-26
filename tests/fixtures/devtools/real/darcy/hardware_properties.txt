@@ -1,0 +1,20 @@
+****** Dump of HardwarePropertiesManagerService ******
+CPU temperatures: [45.000004, 45.000004, 45.000004, 45.000004]
+CPU throttling temperatures: [89.00001, 89.00001, 89.00001, 89.00001]
+CPU shutdown temperatures: [102.50001, 102.50001, 102.50001, 102.50001]
+CPU vr throttling temperatures: [89.00001, 89.00001, 89.00001, 89.00001]
+GPU temperatures: [44.500004]
+GPU throttling temperatures: [90.50001]
+GPU shutdown temperatures: [103.00001]
+GPU vr throttling temperatures: [90.50001]
+Battery temperatures: []
+Battery throttling temperatures: []
+Battery shutdown temperatures: []
+Battery vr throttling temperatures: []
+Skin temperatures: []
+Skin throttling temperatures: []
+Skin shutdown temperatures: []
+Skin vr throttling temperatures: []
+Fan speed: [0.0]
+
+Cpu usage of core: 0, active = 1704869, total = 50199334
