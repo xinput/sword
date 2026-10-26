@@ -81,6 +81,60 @@
     es.onerror = function () { es.close(); };
   }
 
+  // no zoom: iOS ignores user-scalable=no, so cancel pinch gestures here
+  document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
+  document.addEventListener("touchmove", function (e) {
+    if (e.touches.length > 1) e.preventDefault();
+  }, { passive: false });
+
+  // header tab bars: keep the current tab in view instead of resetting to the first one
+  document.querySelectorAll("nav.tabs").forEach(function (nav) {
+    var a = nav.querySelector("a[aria-current='page']");
+    if (!a) return;
+    var n = nav.getBoundingClientRect(), r = a.getBoundingClientRect();
+    nav.scrollLeft += r.left - n.left - (n.width - r.width) / 2;
+  });
+
+  // pull to reload: from the top of the page, pull down past THRESHOLD and release
+  var THRESHOLD = 80;
+  var startY = null, pulled = 0, ptr = null;
+  function scrolledInside(el) {
+    for (; el && el !== document.body; el = el.parentElement) if (el.scrollTop > 0) return true;
+    return false;
+  }
+  function indicator() {
+    if (!ptr) {
+      ptr = document.createElement("div");
+      ptr.className = "ptr";
+      ptr.setAttribute("aria-hidden", "true");
+      document.body.appendChild(ptr);
+    }
+    return ptr;
+  }
+  document.addEventListener("touchstart", function (e) {
+    startY = e.touches.length === 1 && window.scrollY <= 0 && !scrolledInside(e.target) ? e.touches[0].clientY : null;
+    pulled = 0;
+  }, { passive: true });
+  document.addEventListener("touchmove", function (e) {
+    if (startY === null) return;
+    pulled = Math.max(0, e.touches[0].clientY - startY);
+    if (!pulled) return;
+    var p = indicator(), ready = pulled >= THRESHOLD;
+    p.textContent = ready ? "Release to reload" : "Pull to reload";
+    p.classList.toggle("ready", ready);
+    p.style.transform = "translate(-50%, " + (Math.min(pulled, THRESHOLD * 1.5) - 80) + "px)";
+  }, { passive: true });
+  document.addEventListener("touchend", function () {
+    if (startY === null) return;
+    startY = null;
+    if (pulled >= THRESHOLD) {
+      indicator().textContent = "Reloading…";
+      location.reload();
+    } else if (ptr) {
+      ptr.style.transform = "";
+    }
+  });
+
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("/sw.js").catch(function () {});
