@@ -1,48 +1,79 @@
 @@SWORDfixture@@df@@
-Filesystem            1K-blocks     Used Available Use% Mounted on
-/dev/block/dm-1        11890252  4521300   7356568  38% /data
-/dev/fuse              11890252  4521300   7356568  38% /storage/emulated
+Filesystem                                             1K-blocks    Used Available Use% Mounted on
+/dev/block/mmcblk0p33                                   11656804 6333612   5175736  56% /data
+/mnt/expand/61c18954-04df-4c53-ba32-81dd1150fd1d/media  29555560  538608  29000568   2% /storage/emulated
 @@SWORDfixture@@thermal@@
-CPU-therm
-52000
-GPU-therm
-49500
-AO-therm
--274000
-Tboard_tegra
-cat: /sys/class/thermal/thermal_zone4/temp: Invalid argument
-Tdiode_tegra
-47250
-PLL-therm
-50000
+****** Dump of HardwarePropertiesManagerService ******
+CPU temperatures: [45.000004, 45.000004, 45.000004, 45.000004]
+CPU throttling temperatures: [89.00001, 89.00001, 89.00001, 89.00001]
+CPU shutdown temperatures: [102.50001, 102.50001, 102.50001, 102.50001]
+CPU vr throttling temperatures: [89.00001, 89.00001, 89.00001, 89.00001]
+GPU temperatures: [44.500004]
+GPU throttling temperatures: [90.50001]
+GPU shutdown temperatures: [103.00001]
+GPU vr throttling temperatures: [90.50001]
+Battery temperatures: []
+Battery throttling temperatures: []
+Battery shutdown temperatures: []
+Battery vr throttling temperatures: []
+Skin temperatures: []
+Skin throttling temperatures: []
+Skin shutdown temperatures: []
+Skin vr throttling temperatures: []
+Fan speed: [0.0]
+
+Cpu usage of core: 0, active = 1704869, total = 50199334
 @@SWORDfixture@@activity@@
-ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
-Display #0 (activities from top to bottom):
-  Stack #1: type=home mode=fullscreen
-    Task id #8
-      * TaskRecord{4f1a2b0 #8 A=com.google.android.tvlauncher U=0 StackId=1 sz=1}
-  mLastPausedActivity: ActivityRecord{c3d4e5f u0 com.teamsmart.videomanager.tv/.ui.activity.SplashActivity t12}
-  mResumedActivity: ActivityRecord{9a8b7c6 u0 com.teamsmart.videomanager.tv/com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity t12}
-  mFocusedActivity: ActivityRecord{9a8b7c6 u0 com.teamsmart.videomanager.tv/com.liskovsoft.smartyoutubetv2.tv.ui.main.SplashActivity t12}
+  ResumedActivity: ActivityRecord{c3bbf u0 com.edde746.plezy/.MainActivity t209}
 @@SWORDfixture@@uptime@@
-284523.41 1068312.77
-0.52 0.61 0.58 2/712 18433
+1765685.15 7000178.11
 @@SWORDfixture@@meminfo@@
-MemTotal:        3141208 kB
-MemFree:          214332 kB
-MemAvailable:    1523440 kB
-Buffers:           68244 kB
-Cached:          1243800 kB
-SwapCached:            0 kB
+MemTotal:        3020740 kB
+MemFree:          166052 kB
+MemAvailable:    1245336 kB
+Buffers:           37136 kB
+Cached:          1028380 kB
+SwapCached:         6716 kB
+Active:          1055628 kB
+Inactive:         823192 kB
+Active(anon):     511128 kB
+Inactive(anon):   309144 kB
+Active(file):     544500 kB
+Inactive(file):   514048 kB
+Unevictable:        3064 kB
+Mlocked:            3064 kB
+SwapTotal:        524284 kB
+SwapFree:         149848 kB
+Dirty:                32 kB
+Writeback:             0 kB
+AnonPages:        811964 kB
+Mapped:           560628 kB
+Shmem:              4472 kB
+Slab:             137828 kB
+SReclaimable:      49284 kB
+SUnreclaim:        88544 kB
+KernelStack:       25184 kB
+PageTables:        41480 kB
+NFS_Unstable:          0 kB
+Bounce:                0 kB
+WritebackTmp:          0 kB
+CommitLimit:     2034652 kB
+Committed_AS:   63365952 kB
+VmallocTotal:   263061440 kB
+VmallocUsed:           0 kB
+VmallocChunk:          0 kB
+AnonHugePages:         0 kB
+ShmemHugePages:        0 kB
+ShmemPmdMapped:        0 kB
+NvMapMemFree:      40828 kB
+NvMapMemUsed:     526388 kB
+CmaTotal:         475136 kB
+CmaFree:           44240 kB
 @@SWORDfixture@@ip@@
 1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
 1: lo    inet6 ::1/128 scope host \       valid_lft forever preferred_lft forever
-2: eth0    inet 192.0.2.149/24 brd 192.0.2.255 scope global eth0\       valid_lft forever preferred_lft forever
-2: eth0    inet6 fe80::21a:11ff:fe22:3344/64 scope link \       valid_lft forever preferred_lft forever
+6: wlan0    inet 192.0.2.58/24 brd 192.0.2.255 scope global wlan0\       valid_lft forever preferred_lft forever
 @@SWORDfixture@@wifi@@
-Wi-Fi is disabled
-mWifiInfo SSID: <unknown ssid>, BSSID: <none>, MAC: 02:00:00:00:00:00, Supplicant state: DISCONNECTED, RSSI: -127, Link speed: -1Mbps, Frequency: -1MHz, Net ID: -1
+mWifiInfo SSID: Home Network 5G, BSSID: 02:00:00:00:00:00, MAC: 02:00:00:00:00:00, Supplicant state: COMPLETED, RSSI: -62, Link speed: 526Mbps, Frequency: 5240MHz, Net ID: 3, Metered hint: false, score: 60
 @@SWORDfixture@@power@@
-Power Manager State:
-  mWakefulness=Awake
-  mWakefulnessChanging=false
+  mWakefulness=Asleep

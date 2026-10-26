@@ -1,0 +1,3 @@
+Filesystem                                             1K-blocks    Used Available Use% Mounted on
+/dev/block/mmcblk0p33                                   11656804 6333612   5175736  56% /data
+/mnt/expand/61c18954-04df-4c53-ba32-81dd1150fd1d/media  29555560  538608  29000568   2% /storage/emulated

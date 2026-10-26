@@ -1,0 +1,3 @@
+Wi-Fi is enabled
+mWifiInfo SSID: Home Network 5G, BSSID: 02:00:00:00:00:00, MAC: 02:00:00:00:00:00, Supplicant state: COMPLETED, RSSI: -62, Link speed: 526Mbps, Frequency: 5240MHz, Net ID: 3, Metered hint: false, score: 60
+mNetworkInfo [type: WIFI[], state: CONNECTED/CONNECTED, reason: (unspecified), extra: (none), failover: false, available: true, roaming: false]

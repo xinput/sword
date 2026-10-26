@@ -1,0 +1,300 @@
+ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+Display #0 (activities from top to bottom):
+
+  Stack #61: type=standard mode=fullscreen
+  isSleeping=true
+  mBounds=Rect(0, 0 - 0, 0)
+    Task id #397
+    mBounds=Rect(0, 0 - 0, 0)
+    mMinWidth=-1
+    mMinHeight=-1
+    mLastNonFullscreenBounds=null
+    * TaskRecord{c5b382f #397 I=com.edde746.plezy/.PlezyActivity U=0 StackId=61 sz=1}
+      userId=0 effectiveUid=u0a80 mCallingUid=u0a145 mUserSetupComplete=true mCallingPackage=com.spocky.projengmenu
+      intent={act=android.intent.action.MAIN cat=[android.intent.category.LEANBACK_LAUNCHER] flg=0x10000000 pkg=com.edde746.plezy cmp=com.edde746.plezy/.PlezyActivity}
+      origActivity=com.edde746.plezy/.MainActivity
+      realActivity=com.edde746.plezy/.PlezyActivity
+      autoRemoveRecents=false isPersistable=true numFullscreen=1 activityType=1
+      rootWasReset=false mNeverRelinquishIdentity=true mReuseTask=false mLockTaskAuth=LOCK_TASK_AUTH_PINNABLE
+      Activities=[ActivityRecord{143885d u0 com.edde746.plezy/.MainActivity t397}]
+      askedCompatMode=false inRecents=true isAvailable=true
+      mRootProcess=ProcessRecord{d90793d 27709:com.edde746.plezy/u0a80}
+      stackId=61
+      hasBeenVisible=true mResizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION mSupportsPictureInPicture=true isResizeable=true lastActiveTime=507196303 (inactive for 0s)
+      NV isLauncher=false windowState=STATE_STANDARD CachedState=STATE_MINIMIZED CachedBounds=Rect(0, 0 - 0, 0)
+      * Hist #0: ActivityRecord{143885d u0 com.edde746.plezy/.MainActivity t397}
+          packageName=com.edde746.plezy processName=com.edde746.plezy
+          launchedFromUid=10145 launchedFromPackage=com.spocky.projengmenu userId=0
+          app=ProcessRecord{d90793d 27709:com.edde746.plezy/u0a80}
+          Intent { act=android.intent.action.MAIN cat=[android.intent.category.LEANBACK_LAUNCHER] flg=0x10000000 pkg=com.edde746.plezy cmp=com.edde746.plezy/.MainActivity }
+          frontOfTask=true task=TaskRecord{c5b382f #397 I=com.edde746.plezy/.PlezyActivity U=0 StackId=61 sz=1}
+          taskAffinity=null
+          realActivity=com.edde746.plezy/.PlezyActivity
+          baseDir=/data/app/com.edde746.plezy-i1si8y_tj3G4CcJWA0DFEA==/base.apk
+          dataDir=/data/user/0/com.edde746.plezy
+          stateNotNeeded=false componentSpecified=true mActivityType=standard
+          compat={320dpi always-compat} labelRes=0x0 icon=0x7f0e0000 theme=0x7f1200c2
+          mLastReportedConfigurations:
+           mGlobalConfig={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 0, 0) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=undefined} s.12}
+           mOverrideConfig={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=standard} s.12}
+          CurrentConfiguration={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=standard} s.12}
+          taskDescription: label="Plezy" icon=null iconResource=0 iconFilename=null primaryColor=ff111111
+           backgroundColor=ffffffff
+           statusBarColor=ff000000
+           navigationBarColor=ff000000
+          launchFailed=false launchCount=0 lastLaunchTime=-22h6m46s761ms
+          haveState=false icicle=null
+          state=STOPPED stopped=true delayedResume=false finishing=false
+          keysPaused=false inHistory=true visible=true sleeping=true idle=true mStartingWindowState=STARTING_WINDOW_REMOVED
+          fullscreen=true noDisplay=false immersive=false launchMode=1
+          frozenBeforeDestroy=false forceNewConfig=false
+          mActivityType=standard
+          waitingVisible=false nowVisible=true lastVisibleTime=-10h27m37s493ms
+          resizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION
+          mLastReportedMultiWindowMode=false mLastReportedPictureInPictureMode=false
+          supportsPictureInPicture=true
+          supportsEnterPipOnTaskSwitch: true
+
+    Running activities (most recent first):
+      TaskRecord{c5b382f #397 I=com.edde746.plezy/.PlezyActivity U=0 StackId=61 sz=1}
+        Run #0: ActivityRecord{143885d u0 com.edde746.plezy/.MainActivity t397}
+
+    mLastPausedActivity: ActivityRecord{143885d u0 com.edde746.plezy/.MainActivity t397}
+
+  Stack #0: type=home mode=fullscreen
+  isSleeping=true
+  mBounds=Rect(0, 0 - 0, 0)
+
+    Task id #2
+    mBounds=Rect(0, 0 - 0, 0)
+    mMinWidth=-1
+    mMinHeight=-1
+    mLastNonFullscreenBounds=null
+    * TaskRecord{47d379f #2 I=com.spocky.projengmenu/.ui.home.MainActivity U=0 StackId=0 sz=1}
+      userId=0 effectiveUid=u0a145 mCallingUid=1000 mUserSetupComplete=true mCallingPackage=android
+      intent={act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10800100 cmp=com.spocky.projengmenu/.ui.home.MainActivity}
+      realActivity=com.spocky.projengmenu/.ui.home.MainActivity
+      autoRemoveRecents=true isPersistable=false numFullscreen=1 activityType=2
+      rootWasReset=false mNeverRelinquishIdentity=true mReuseTask=false mLockTaskAuth=LOCK_TASK_AUTH_PINNABLE
+      Activities=[ActivityRecord{cbc17ea u0 com.spocky.projengmenu/.ui.home.MainActivity t2}]
+      askedCompatMode=false inRecents=true isAvailable=true
+      stackId=0
+      hasBeenVisible=true mResizeMode=RESIZE_MODE_RESIZEABLE mSupportsPictureInPicture=false isResizeable=true lastActiveTime=453123268 (inactive for 54073s)
+      NV isLauncher=false windowState=STATE_STANDARD CachedState=STATE_MINIMIZED CachedBounds=Rect(0, 0 - 0, 0)
+      * Hist #0: ActivityRecord{cbc17ea u0 com.spocky.projengmenu/.ui.home.MainActivity t2}
+          packageName=com.spocky.projengmenu processName=com.spocky.projengmenu
+          launchedFromUid=0 launchedFromPackage=null userId=0
+          app=ProcessRecord{5790f15 1298:com.spocky.projengmenu/u0a145}
+          Intent { act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10800100 cmp=com.spocky.projengmenu/.ui.home.MainActivity }
+          frontOfTask=true task=TaskRecord{47d379f #2 I=com.spocky.projengmenu/.ui.home.MainActivity U=0 StackId=0 sz=1}
+          taskAffinity=null
+          realActivity=com.spocky.projengmenu/.ui.home.MainActivity
+          baseDir=/data/app/com.spocky.projengmenu-7FEZeBdNCfxa3qQgdhg2oQ==/base.apk
+          dataDir=/data/user/0/com.spocky.projengmenu
+          splitDir=[/data/app/com.spocky.projengmenu-7FEZeBdNCfxa3qQgdhg2oQ==/split_config.arm64_v8a.apk, /data/app/com.spocky.projengmenu-7FEZeBdNCfxa3qQgdhg2oQ==/split_config.xhdpi.apk]
+          stateNotNeeded=true componentSpecified=false mActivityType=home
+          compat={320dpi always-compat} labelRes=0x7f15006b icon=0x7f110003 theme=0x7f160260
+          mLastReportedConfigurations:
+           mGlobalConfig={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 0, 0) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=undefined} s.10}
+           mOverrideConfig={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=home} s.10}
+          CurrentConfiguration={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=home} s.12}
+          OverrideConfiguration={0.0 ?mcc?mnc ?localeList ?layoutDir ?swdp ?wdp ?hdp ?density ?lsize ?long ?ldr ?wideColorGamut ?orien ?uimode ?night ?touch ?keyb/?/? ?nav/? winConfig={ mBounds=Rect(0, 0 - 0, 0) mAppBounds=null mWindowingMode=undefined mActivityType=home}}
+          taskDescription: label="null" icon=null iconResource=0 iconFilename=null primaryColor=fff5f5f5
+           backgroundColor=ff141218
+           statusBarColor=ff263238
+           navigationBarColor=ff000000
+          launchFailed=false launchCount=0 lastLaunchTime=-4d14h9m12s688ms
+          haveState=true icicle=Bundle[mParcelledData.dataSize=11232]
+          state=STOPPED stopped=true delayedResume=false finishing=false
+          keysPaused=false inHistory=true visible=false sleeping=true idle=true mStartingWindowState=STARTING_WINDOW_REMOVED
+          fullscreen=true noDisplay=false immersive=false launchMode=2
+          frozenBeforeDestroy=false forceNewConfig=false
+          mActivityType=home
+          waitingVisible=false nowVisible=false lastVisibleTime=-15h1m16s588ms
+          resizeMode=RESIZE_MODE_RESIZEABLE
+          mLastReportedMultiWindowMode=false mLastReportedPictureInPictureMode=false
+
+    Running activities (most recent first):
+      TaskRecord{47d379f #2 I=com.spocky.projengmenu/.ui.home.MainActivity U=0 StackId=0 sz=1}
+        Run #0: ActivityRecord{cbc17ea u0 com.spocky.projengmenu/.ui.home.MainActivity t2}
+
+    mLastPausedActivity: ActivityRecord{cbc17ea u0 com.spocky.projengmenu/.ui.home.MainActivity t2}
+
+  Stack #27: type=standard mode=fullscreen
+  isSleeping=true
+  mBounds=Rect(0, 0 - 0, 0)
+
+    Task id #363
+    mBounds=Rect(0, 0 - 0, 0)
+    mMinWidth=-1
+    mMinHeight=-1
+    mLastNonFullscreenBounds=null
+    * TaskRecord{c4156ac #363 A=com.phlox.tvwebbrowser U=0 StackId=27 sz=1}
+      userId=0 effectiveUid=u0a86 mCallingUid=u0a145 mUserSetupComplete=true mCallingPackage=com.spocky.projengmenu
+      affinity=com.phlox.tvwebbrowser
+      intent={act=android.intent.action.MAIN cat=[android.intent.category.LEANBACK_LAUNCHER] flg=0x10000000 pkg=com.phlox.tvwebbrowser cmp=com.phlox.tvwebbrowser/.activity.main.MainActivity}
+      realActivity=com.phlox.tvwebbrowser/.activity.main.MainActivity
+      autoRemoveRecents=false isPersistable=true numFullscreen=1 activityType=1
+      rootWasReset=false mNeverRelinquishIdentity=true mReuseTask=false mLockTaskAuth=LOCK_TASK_AUTH_PINNABLE
+      Activities=[ActivityRecord{dcf7595 u0 com.phlox.tvwebbrowser/.activity.main.MainActivity t363}]
+      askedCompatMode=false inRecents=false isAvailable=true
+      stackId=27
+      hasBeenVisible=true mResizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION mSupportsPictureInPicture=false isResizeable=true lastActiveTime=29319748 (inactive for 477877s)
+      NV isLauncher=false windowState=STATE_STANDARD CachedState=STATE_MINIMIZED CachedBounds=Rect(0, 0 - 0, 0)
+      * Hist #0: ActivityRecord{dcf7595 u0 com.phlox.tvwebbrowser/.activity.main.MainActivity t363}
+          packageName=com.phlox.tvwebbrowser processName=com.phlox.tvwebbrowser
+          launchedFromUid=10145 launchedFromPackage=com.spocky.projengmenu userId=0
+          app=null
+          Intent { act=android.intent.action.MAIN cat=[android.intent.category.LEANBACK_LAUNCHER] flg=0x10000000 pkg=com.phlox.tvwebbrowser cmp=com.phlox.tvwebbrowser/.activity.main.MainActivity }
+          frontOfTask=true task=TaskRecord{c4156ac #363 A=com.phlox.tvwebbrowser U=0 StackId=27 sz=1}
+          taskAffinity=com.phlox.tvwebbrowser
+          realActivity=com.phlox.tvwebbrowser/.activity.main.MainActivity
+          baseDir=/data/app/com.phlox.tvwebbrowser-UjboasWPuJz5moJfgQ92Ew==/base.apk
+          dataDir=/data/user/0/com.phlox.tvwebbrowser
+          stateNotNeeded=false componentSpecified=true mActivityType=standard
+          compat={320dpi always-compat} labelRes=0x7f0e0021 icon=0x7f08008c theme=0x7f0f0005
+          mLastReportedConfigurations:
+           mGlobalConfig={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 0, 0) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=undefined} s.8}
+           mOverrideConfig={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=standard} s.8}
+          CurrentConfiguration={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=standard} s.12}
+          taskDescription: label="null" icon=null iconResource=0 iconFilename=null primaryColor=fff5f5f5
+           backgroundColor=fffafafa
+           statusBarColor=ff757575
+           navigationBarColor=ff000000
+          launchFailed=false launchCount=0 lastLaunchTime=-5d12h47m20s78ms
+          haveState=true icicle=Bundle[mParcelledData.dataSize=4948]
+          state=DESTROYED stopped=true delayedResume=false finishing=false
+          keysPaused=false inHistory=true visible=false sleeping=true idle=true mStartingWindowState=STARTING_WINDOW_REMOVED
+          fullscreen=true noDisplay=false immersive=false launchMode=2
+          frozenBeforeDestroy=false forceNewConfig=false
+          mActivityType=standard
+          waitingVisible=false nowVisible=false lastVisibleTime=-5d12h47m19s374ms
+          resizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION
+          mLastReportedMultiWindowMode=false mLastReportedPictureInPictureMode=false
+
+  Stack #8: type=standard mode=fullscreen
+  isSleeping=true
+  mBounds=Rect(0, 0 - 0, 0)
+
+    Task id #344
+    mBounds=Rect(0, 0 - 0, 0)
+    mMinWidth=-1
+    mMinHeight=-1
+    mLastNonFullscreenBounds=null
+    * TaskRecord{ab8282d #344 A=org.jellyfin.androidtv U=0 StackId=8 sz=1}
+      userId=0 effectiveUid=u0a82 mCallingUid=u0a82 mUserSetupComplete=true mCallingPackage=org.jellyfin.androidtv
+      affinity=org.jellyfin.androidtv
+      intent={act=android.intent.action.MAIN cat=[android.intent.category.LEANBACK_LAUNCHER] flg=0x10000000 pkg=org.jellyfin.androidtv cmp=org.jellyfin.androidtv/.ui.startup.StartupActivity}
+      realActivity=org.jellyfin.androidtv/.ui.startup.StartupActivity
+      autoRemoveRecents=false isPersistable=true numFullscreen=1 activityType=1
+      rootWasReset=false mNeverRelinquishIdentity=true mReuseTask=false mLockTaskAuth=LOCK_TASK_AUTH_PINNABLE
+      Activities=[ActivityRecord{f436091 u0 org.jellyfin.androidtv/.ui.browsing.MainActivity t344}]
+      askedCompatMode=false inRecents=false isAvailable=true
+      stackId=8
+      hasBeenVisible=true mResizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION mSupportsPictureInPicture=false isResizeable=true lastActiveTime=628873 (inactive for 506567s)
+      NV isLauncher=false windowState=STATE_STANDARD CachedState=STATE_MINIMIZED CachedBounds=Rect(0, 0 - 0, 0)
+      * Hist #0: ActivityRecord{f436091 u0 org.jellyfin.androidtv/.ui.browsing.MainActivity t344}
+          packageName=org.jellyfin.androidtv processName=org.jellyfin.androidtv
+          launchedFromUid=10082 launchedFromPackage=org.jellyfin.androidtv userId=0
+          app=null
+          Intent { flg=0x10004000 cmp=org.jellyfin.androidtv/.ui.browsing.MainActivity }
+          frontOfTask=true task=TaskRecord{ab8282d #344 A=org.jellyfin.androidtv U=0 StackId=8 sz=1}
+          taskAffinity=org.jellyfin.androidtv
+          realActivity=org.jellyfin.androidtv/.ui.browsing.MainActivity
+          baseDir=/mnt/expand/f1036d2d-b3f1-4933-9606-42e8e497acd6/app/org.jellyfin.androidtv-GZzD_zPSoX-qWXOMAsVYuA==/base.apk
+          dataDir=/mnt/expand/f1036d2d-b3f1-4933-9606-42e8e497acd6/user/0/org.jellyfin.androidtv
+          splitDir=[/mnt/expand/f1036d2d-b3f1-4933-9606-42e8e497acd6/app/org.jellyfin.androidtv-GZzD_zPSoX-qWXOMAsVYuA==/split_config.arm64_v8a.apk, /mnt/expand/f1036d2d-b3f1-4933-9606-42e8e497acd6/app/org.jellyfin.androidtv-GZzD_zPSoX-qWXOMAsVYuA==/split_config.en.apk, /mnt/expand/f1036d2d-b3f1-4933-9606-42e8e497acd6/app/org.jellyfin.androidtv-GZzD_zPSoX-qWXOMAsVYuA==/split_config.xhdpi.apk]
+          stateNotNeeded=false componentSpecified=true mActivityType=standard
+          compat={320dpi always-compat} labelRes=0x7f12002a icon=0x7f0f0001 theme=0x7f130199
+          mLastReportedConfigurations:
+           mGlobalConfig={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 0, 0) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=undefined} s.6}
+           mOverrideConfig={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=standard} s.6}
+          CurrentConfiguration={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=standard} s.12}
+          taskDescription: label="null" icon=null iconResource=0 iconFilename=null primaryColor=ff303030
+           backgroundColor=ff303030
+           statusBarColor=ff303030
+           navigationBarColor=ff000000
+          launchFailed=false launchCount=0 lastLaunchTime=-5d20h42m50s700ms
+          haveState=true icicle=Bundle[mParcelledData.dataSize=16948]
+          state=DESTROYED stopped=true delayedResume=false finishing=false
+          keysPaused=false inHistory=true visible=false sleeping=true idle=true mStartingWindowState=STARTING_WINDOW_NOT_SHOWN
+          fullscreen=true noDisplay=false immersive=false launchMode=2
+          frozenBeforeDestroy=false forceNewConfig=false
+          mActivityType=standard
+          waitingVisible=false nowVisible=false lastVisibleTime=-5d20h42m50s53ms
+          resizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION
+          mLastReportedMultiWindowMode=false mLastReportedPictureInPictureMode=false
+
+  Stack #4: type=standard mode=fullscreen
+  isSleeping=true
+  mBounds=Rect(0, 0 - 0, 0)
+
+    Task id #340
+    mBounds=Rect(0, 0 - 0, 0)
+    mMinWidth=-1
+    mMinHeight=-1
+    mLastNonFullscreenBounds=null
+    * TaskRecord{414512b #340 A=com.plexapp.android U=0 StackId=4 sz=1}
+      userId=0 effectiveUid=u0a114 mCallingUid=u0a145 mUserSetupComplete=true mCallingPackage=com.spocky.projengmenu
+      affinity=com.plexapp.android
+      intent={act=android.intent.action.MAIN cat=[android.intent.category.LEANBACK_LAUNCHER] flg=0x10000000 pkg=com.plexapp.android cmp=com.plexapp.android/tv.plex.app.MainActivity}
+      realActivity=com.plexapp.android/tv.plex.app.MainActivity
+      autoRemoveRecents=false isPersistable=true numFullscreen=1 activityType=1
+      rootWasReset=false mNeverRelinquishIdentity=true mReuseTask=false mLockTaskAuth=LOCK_TASK_AUTH_PINNABLE
+      Activities=[ActivityRecord{6d63126 u0 com.plexapp.android/tv.plex.app.MainActivity t340}]
+      askedCompatMode=false inRecents=false isAvailable=true
+      stackId=4
+      hasBeenVisible=true mResizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION mSupportsPictureInPicture=true isResizeable=true lastActiveTime=74985 (inactive for 507121s)
+      NV isLauncher=false windowState=STATE_STANDARD CachedState=STATE_MINIMIZED CachedBounds=Rect(0, 0 - 0, 0)
+      * Hist #0: ActivityRecord{6d63126 u0 com.plexapp.android/tv.plex.app.MainActivity t340}
+          packageName=com.plexapp.android processName=com.plexapp.android
+          launchedFromUid=10145 launchedFromPackage=com.spocky.projengmenu userId=0
+          app=null
+          Intent { act=android.intent.action.MAIN cat=[android.intent.category.LEANBACK_LAUNCHER] flg=0x10000000 pkg=com.plexapp.android cmp=com.plexapp.android/tv.plex.app.MainActivity }
+          frontOfTask=true task=TaskRecord{414512b #340 A=com.plexapp.android U=0 StackId=4 sz=1}
+          taskAffinity=com.plexapp.android
+          realActivity=com.plexapp.android/tv.plex.app.MainActivity
+          baseDir=/data/app/com.plexapp.android-j1k6c6C2IHkDN7R_5ZkRwA==/base.apk
+          dataDir=/data/user/0/com.plexapp.android
+          splitDir=[/data/app/com.plexapp.android-j1k6c6C2IHkDN7R_5ZkRwA==/split_config.arm64_v8a.apk, /data/app/com.plexapp.android-j1k6c6C2IHkDN7R_5ZkRwA==/split_config.en.apk, /data/app/com.plexapp.android-j1k6c6C2IHkDN7R_5ZkRwA==/split_config.xhdpi.apk]
+          stateNotNeeded=false componentSpecified=true mActivityType=standard
+          compat={320dpi always-compat} labelRes=0x7f140021 icon=0x7f110000 theme=0x7f15000d
+          mLastReportedConfigurations:
+           mGlobalConfig={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 0, 0) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=undefined} s.6}
+           mOverrideConfig={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=standard} s.6}
+          CurrentConfiguration={1.0 ?mcc?mnc [en_US] ldltr sw540dp w960dp h540dp 320dpi lrg long hdr widecg land television -touch qwerty/v/v dpad/v winConfig={ mBounds=Rect(0, 0 - 1920, 1080) mAppBounds=Rect(0, 0 - 1920, 1080) mWindowingMode=fullscreen mActivityType=standard} s.12}
+          taskDescription: label="null" icon=null iconResource=0 iconFilename=null primaryColor=fff5f5f5
+           backgroundColor=fffafafa
+           statusBarColor=0
+           navigationBarColor=0
+          launchFailed=false launchCount=0 lastLaunchTime=-5d20h52m3s921ms
+          haveState=true icicle=Bundle[mParcelledData.dataSize=2284]
+          state=DESTROYED stopped=true delayedResume=false finishing=false
+          keysPaused=false inHistory=true visible=false sleeping=true idle=true mStartingWindowState=STARTING_WINDOW_REMOVED
+          fullscreen=true noDisplay=false immersive=false launchMode=2
+          frozenBeforeDestroy=false forceNewConfig=false
+          mActivityType=standard
+          waitingVisible=false nowVisible=false lastVisibleTime=-5d20h52m3s372ms
+          resizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION
+          mLastReportedMultiWindowMode=false mLastReportedPictureInPictureMode=false
+          supportsPictureInPicture=true
+          supportsEnterPipOnTaskSwitch: true
+
+  ResumedActivity: ActivityRecord{143885d u0 com.edde746.plezy/.MainActivity t397}
+  mFocusedStack=ActivityStack{2d2fb70 stackId=61 type=standard mode=fullscreen visible=true translucent=false, 1 tasks} mLastFocusedStack=ActivityStack{2d2fb70 stackId=61 type=standard mode=fullscreen visible=true translucent=false, 1 tasks}
+  mCurTaskIdForUser={0=415}
+  mUserStackInFront={}
+  displayId=0 stacks=5
+   mHomeStack=ActivityStack{3804926 stackId=0 type=home mode=fullscreen visible=false translucent=true, 1 tasks}
+  isHomeRecentsComponent=false  KeyguardController:
+    mKeyguardShowing=false
+    mAodShowing=false
+    mKeyguardGoingAway=false
+    mOccluded=false
+    mDismissingKeyguardActivity=null
+    mDismissalRequested=false
+    mVisibilityTransactionDepth=0
+  LockTaskController
+    mLockTaskModeState=NONE
+    mLockTaskModeTasks=
+    mLockTaskPackages (userId:packages)=

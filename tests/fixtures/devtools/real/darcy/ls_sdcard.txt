@@ -1,0 +1,8 @@
+total 52
+drwxrwx--x 13 root sdcard_rw 4096 2026-07-09 13:52:33.640979696 +0200 .
+drwx--x--x  4 root sdcard_rw 4096 2022-05-22 13:55:12.936999761 +0200 ..
+drwxrwx--x  2 root sdcard_rw 4096 2022-05-22 13:55:14.348999761 +0200 Alarms
+drwxrwx--x  5 root sdcard_rw 4096 2026-01-05 08:26:00.893924950 +0100 Android
+drwxrwx--x  2 root sdcard_rw 4096 2022-05-22 13:55:14.332999761 +0200 DCIM
+drwxrwx--x  3 root sdcard_rw 4096 2026-07-09 13:57:54.687999900 +0200 Download
+drwxrwx--x  2 root sdcard_rw 4096 2022-05-22 13:55:14.344999761 +0200 Movies

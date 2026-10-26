@@ -1,0 +1,199 @@
+POWER MANAGER (dumpsys power)
+
+Power Manager State:
+  Settings power_manager_constants:
+    no_cached_wake_locks=true
+  mDirty=0x0
+  mWakefulness=Asleep
+  mWakefulnessChanging=false
+  mIsPowered=true
+  mPlugType=1
+  mBatteryLevel=100
+  mBatteryLevelWhenDreamStarted=100
+  mDockState=0
+  mStayOn=false
+  mProximityPositive=false
+  mBootCompleted=true
+  mSystemReady=true
+  mHalAutoSuspendModeEnabled=true
+  mHalInteractiveModeEnabled=false
+  mWakeLockSummary=0x0
+  mNotifyLongScheduled=(none)
+  mNotifyLongDispatched=-3m2s946ms
+  mNotifyLongNextCheck=(none)
+  mUserActivitySummary=0x0
+  mRequestWaitForNegativeProximity=false
+  mSandmanScheduled=false
+  mSandmanSummoned=false
+  mBatteryLevelLow=false
+  mLightDeviceIdleMode=false
+  mDeviceIdleMode=false
+  mDeviceIdleWhitelist=[1000, 2000, 10006, 10009, 10011, 10015, 10029, 10108]
+  mDeviceIdleTempWhitelist=[]
+  mLastWakeTime=473206462 (33991040 ms ago)
+  mLastSleepTime=475379393 (31818109 ms ago)
+  mLastUserActivityTime=474957632 (32239870 ms ago)
+  mLastUserActivityTimeNoChangeLights=474957508 (32239994 ms ago)
+  mLastUserActivityTimeElapsed=474957635 (32239867 ms ago)
+  mLastInteractivePowerHintTime=475380047 (31817455 ms ago)
+  mLastScreenBrightnessBoostTime=0 (507197502 ms ago)
+  mScreenBrightnessBoostInProgress=false
+  mDisplayReady=true
+  mHoldingWakeLockSuspendBlocker=false
+  mHoldingDisplaySuspendBlocker=false
+
+Settings and Configuration:
+  mDecoupleHalAutoSuspendModeFromDisplayConfig=false
+  mDecoupleHalInteractiveModeFromDisplayConfig=false
+  mWakeUpWhenPluggedOrUnpluggedConfig=true
+  mWakeUpWhenPluggedOrUnpluggedInTheaterModeConfig=false
+  mTheaterModeEnabled=false
+  mSuspendWhenScreenOffDueToProximityConfig=false
+  mDreamsSupportedConfig=true
+  mDreamsEnabledByDefaultConfig=true
+  mDreamsActivatedOnSleepByDefaultConfig=false
+  mDreamsActivatedOnDockByDefaultConfig=true
+  mDreamsEnabledOnBatteryConfig=false
+  mDreamsBatteryLevelMinimumWhenPoweredConfig=-1
+  mDreamsBatteryLevelMinimumWhenNotPoweredConfig=15
+  mDreamsBatteryLevelDrainCutoffConfig=5
+  mDreamsEnabledSetting=true
+  mDreamsActivateOnSleepSetting=true
+  mDreamsActivateOnDockSetting=true
+  mDozeAfterScreenOff=false
+  mMinimumScreenOffTimeoutConfig=10000
+  mMaximumScreenDimDurationConfig=7000
+  mMaximumScreenDimRatioConfig=0.20000005
+  mScreenOffTimeoutSetting=300000
+  mSleepTimeoutSetting=1200000
+  mMaximumScreenOffTimeoutFromDeviceAdmin=9223372036854775807 (enforced=false)
+  mStayOnWhilePluggedInSetting=0
+  mScreenBrightnessSetting=0
+  mScreenBrightnessModeSetting=1
+  mScreenBrightnessOverrideFromWindowManager=-1
+  mUserActivityTimeoutOverrideFromWindowManager=-1
+  mUserInactiveOverrideFromWindowManager=false
+  mDozeScreenStateOverrideFromDreamManager=0
+  mDrawWakeLockOverrideFromSidekick=false
+  mDozeScreenBrightnessOverrideFromDreamManager=-1
+  mScreenBrightnessSettingMinimum=10
+  mScreenBrightnessSettingMaximum=255
+  mScreenBrightnessSettingDefault=102
+  mDoubleTapWakeEnabled=false
+  mIsVrModeEnabled=false
+  mForegroundProfile=0
+
+Sleep timeout: 1200000 ms
+Screen off timeout: 300000 ms
+Screen dim duration: 7000 ms
+
+UID states (changing=false changed=false):
+  UID 1000:   ACTIVE  count=0 state=0
+  UID 1002:   ACTIVE  count=0 state=0
+  UID 1068:   ACTIVE  count=0 state=0
+  UID u0a3:   ACTIVE  count=0 state=3
+  UID u0a9: INACTIVE  count=0 state=9
+  UID u0a11:   ACTIVE  count=0 state=3
+  UID u0a29:   ACTIVE  count=0 state=0
+  UID u0a30:   ACTIVE  count=0 state=5
+  UID u0a32: INACTIVE  count=0 state=18
+  UID u0a41:   ACTIVE  count=0 state=0
+  UID u0a55:   ACTIVE  count=0 state=0
+  UID u0a62:   ACTIVE  count=0 state=0
+  UID u0a72:   ACTIVE  count=0 state=0
+  UID u0a76:   ACTIVE  count=0 state=0
+  UID u0a77:   ACTIVE  count=0 state=0
+  UID u0a78: INACTIVE  count=0 state=18
+  UID u0a80: INACTIVE  count=0 state=11
+  UID u0a82: INACTIVE  count=0 state=18
+  UID u0a84:   ACTIVE  count=0 state=6
+  UID u0a116:   ACTIVE  count=0 state=5
+  UID u0a124:   ACTIVE  count=0 state=3
+  UID u0a140: INACTIVE  count=0 state=18
+  UID u0a145: INACTIVE  count=0 state=13
+
+Looper state:
+  Looper (PowerManagerService, tid 29) {dfdc7bd}
+    (Total messages: 0, polling=true, quitting=false)
+
+Wake Locks: size=0
+
+Suspend Blockers: size=4
+  PowerManagerService.WakeLocks: ref count=0
+  PowerManagerService.Display: ref count=0
+  PowerManagerService.Broadcasts: ref count=0
+  PowerManagerService.WirelessChargerDetector: ref count=0
+
+Display Power: state=OFF
+
+Battery saving stats:
+  Battery Saver is currently: OFF
+    Last OFF time: 2026-10-20 11:17:28.764 -5d20h52m58s785ms
+    Times enabled: 0
+
+  Drain stats:
+                     Battery saver OFF                          ON
+  NonDoze NonIntr:      0m      0mAh(  0%)      0.0mAh/h          0m      0mAh(  0%)      0.0mAh/h
+             Intr:      0m      0mAh(  0%)      0.0mAh/h          0m      0mAh(  0%)      0.0mAh/h
+  Deep    NonIntr:      0m      0mAh(  0%)      0.0mAh/h          0m      0mAh(  0%)      0.0mAh/h
+             Intr:      0m      0mAh(  0%)      0.0mAh/h          0m      0mAh(  0%)      0.0mAh/h
+  Light   NonIntr:      0m      0mAh(  0%)      0.0mAh/h          0m      0mAh(  0%)      0.0mAh/h
+             Intr:      0m      0mAh(  0%)      0.0mAh/h          0m      0mAh(  0%)      0.0mAh/h
+
+Battery saver policy (*NOTE* they only apply when battery saver is ON):
+  Settings: battery_saver_constants
+    value: null
+  Settings: (overlay)
+    value: 
+
+  mAccessibilityEnabled=true
+  vibration_disabled:config=true
+  vibration_disabled:effective=false
+  animation_disabled=false
+  fullbackup_deferred=true
+  keyvaluebackup_deferred=true
+  firewall_disabled=false
+  datasaver_disabled=true
+  launch_boost_disabled=true
+  adjust_brightness_disabled=true
+  adjust_brightness_factor=0.5
+  gps_mode=2
+  force_all_apps_standby=true
+  force_background_check=true
+  optional_sensors_disabled=true
+  aod_disabled=true
+  send_tron_log=false
+
+  Interactive File values:
+
+  Noninteractive File values:
+
+Battery saver state machine:
+  Enabled=false
+  mLastChangedIntReason=0
+  mLastChangedStrReason=null
+  mBootCompleted=true
+  mSettingsLoaded=true
+  mBatteryStatusSet=true
+  mBatterySaverSnoozing=false
+  mIsPowered=true
+  mBatteryLevel=100
+  mIsBatteryLevelLow=false
+  mSettingBatterySaverEnabled=false
+  mSettingBatterySaverEnabledSticky=false
+  mSettingBatterySaverTriggerThreshold=0
+
+Profile power states: size=0
+
+Wireless Charger Detector State:
+  mGravitySensor=null
+  mPoweredWirelessly=false
+  mAtRest=false
+  mRestX=0.0, mRestY=0.0, mRestZ=0.0
+  mDetectionInProgress=false
+  mDetectionStartTime=0 (never)
+  mMustUpdateRestPosition=false
+  mTotalSamples=0
+  mMovingSamples=0
+  mFirstSampleX=0.0, mFirstSampleY=0.0, mFirstSampleZ=0.0
+  mLastSampleX=0.0, mLastSampleY=0.0, mLastSampleZ=0.0

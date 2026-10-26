@@ -40,7 +40,7 @@ REAL = "/storage/emulated/0"
 LS_DOT = "drwxrwx--x 2 root sdcard_rw 4096 2026-10-20 12:34:56.000000000 +0200 .\n"
 # what the device prints for the sectioned reads of the Dashboard and Packages tabs
 READS = {
-    SECTIONS["thermal"]: "CPU-therm\n52000\nGPU-therm\n49500\n",
+    SECTIONS["thermal"]: "CPU temperatures: [52.0, 51.0]\nGPU temperatures: [49.5]\n",
     LIST_SECTIONS["full"]: f"package:/system/app/TvRecommendations/TvRecommendations.apk={BLOAT} uid:10012\n",
     LIST_SECTIONS["installed"]: f"package:{BLOAT}\n",
     LIST_SECTIONS["system"]: f"package:{BLOAT}\n",
@@ -66,8 +66,8 @@ class DeviceAdb(FakeAdb):
         if cmd in READS:
             return READS[cmd]
         words = shlex.split(cmd)
-        if words[:2] == ["readlink", "-f"] and len(words) == 3:
-            return self._real(words[2]) + "\n"
+        if words[:1] == ["realpath"] and len(words) == 3 and words[2] == "2>/dev/null":
+            return self._real(words[1]) + "\n"
         if cmd.startswith("test -d "):
             return "dir\n" if self._real(shlex.split(cmd)[2]) == REAL else ""
         if words[:3] == ["ls", "-la", "--full-time"]:

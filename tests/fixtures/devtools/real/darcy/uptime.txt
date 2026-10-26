@@ -1,0 +1,2 @@
+1765685.15 7000178.11
+cat: /proc/loadavg: Permission denied
