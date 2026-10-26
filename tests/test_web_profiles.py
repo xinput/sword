@@ -69,15 +69,15 @@ def test_unknown_profile_404(make_client) -> None:
 
 def test_profile_redirects(make_client) -> None:
     client = make_client(CFG)
-    for old, new in (
-        ("/debloat?profile=kid&device=D", "/profiles/kid/debloat?device=D"),
-        ("/debloat", "/profiles/shield/debloat"),
-        ("/settings?profile=shield", "/profiles/shield/settings"),
-        ("/settings", "/profiles/shield/settings"),
-        ("/profiles/shield", "/profiles/shield/debloat"),
+    for old, new, code in (
+        ("/debloat?profile=kid&device=D", "/profiles/kid/debloat?device=D", 301),
+        ("/debloat", "/profiles/shield/debloat", 302),  # computed from the config: not permanent
+        ("/settings?profile=shield", "/profiles/shield/settings", 301),
+        ("/settings", "/profiles/shield/settings", 302),
+        ("/profiles/shield", "/profiles/shield/debloat", 301),
     ):
         r = client.get(old)
-        assert r.status_code == 301 and r.headers["location"] == new, old
+        assert r.status_code == code and r.headers["location"] == new, old
 
 
 def test_profile_tabs_and_header(make_client) -> None:

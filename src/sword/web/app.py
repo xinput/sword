@@ -4,7 +4,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
 from sword import config as cfg
@@ -31,7 +32,7 @@ from sword.web import (
     routes_runs,
     routes_settings,
 )
-from sword.web.deps import WEB_DIR, AppState
+from sword.web.deps import WEB_DIR, AppState, ConfigInvalid, render
 
 log = logging.getLogger(__name__)
 
@@ -118,6 +119,10 @@ def create_app(
         routes_nav,
     ):
         app.include_router(module.router)
+
+    @app.exception_handler(ConfigInvalid)
+    def config_invalid(request: Request, exc: ConfigInvalid) -> Response:
+        return render(request, "config_invalid.html")
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

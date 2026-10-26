@@ -121,3 +121,39 @@ def test_run_detail_plain_labels_and_no_inline_script(client):
     assert "Set keyboard to LeanKey" in t and '<code class="mono muted">set_ime</code>' in t
     assert f'data-events="/runs/{run_id}/events"' in t
     assert re.search(r"<script(?![^>]*\bsrc=)[^>]*>", t) is None
+
+
+# -- final review fixes ------------------------------------------------------------
+
+INVALID = "devices:\n  - {name: A, host: h, profile: missing}\n"
+
+
+@pytest.mark.parametrize("path", ["/profiles/kid/apps", "/devices/A", "/devices/A/live", "/debloat", "/settings"])
+def test_invalid_config_pages_show_banner(make_client, path):
+    r = make_client(INVALID).get(path)
+    assert r.status_code == 200 and "config.yaml is invalid" in r.text, path
+
+
+def test_computed_redirects_are_temporary(client):
+    assert client.get("/debloat").status_code == 302
+    assert client.get("/debloat?device=Lounge").status_code == 302
+    assert client.get("/settings").status_code == 302
+    assert client.get("/debloat?profile=shield").status_code == 301
+    assert client.get("/settings?profile=shield").status_code == 301
+
+
+def test_static_assets_are_versioned(client):
+    from sword.web.routes_pwa import APP_VERSION
+
+    t = client.get("/devices").text
+    for asset in ("sword.css", "sword.js", "htmx.min.js"):
+        assert f'/static/{asset}?v={APP_VERSION}"' in t
+    sw = client.get("/sw.js").text
+    assert f'"/static/sword.css?v={APP_VERSION}"' in sw
+    assert "skipWaiting()" in sw and "clients.claim()" in sw and 'cache: "reload"' in sw
+
+
+def test_live_polls_only_visible_tabs(client):
+    vis = "every 30s [document.visibilityState === 'visible']"
+    assert vis in client.get("/").text
+    assert vis in client.get("/devices/Lounge").text

@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
@@ -23,6 +24,7 @@ from sword.settings import Settings
 from sword.web import labels
 
 WEB_DIR = Path(__file__).parent
+APP_VERSION = version("sword")  # versions the static URLs and the service worker cache
 templates = Jinja2Templates(directory=WEB_DIR / "templates")
 FLASH = "flash"
 
@@ -32,6 +34,7 @@ def _ts(value: Any) -> str:
 
 
 templates.env.filters["ts"] = _ts
+templates.env.globals["app_version"] = APP_VERSION
 
 
 def _when(value: Any) -> str:
@@ -111,6 +114,10 @@ class AppState:
                 self.scheduler.reload()
             else:  # the app started with an invalid config, so the scheduler never ran
                 self.scheduler.start()
+
+
+class ConfigInvalid(Exception):
+    """A page that needs the config while config.yaml is invalid: shown as the banner page, not a 404."""
 
 
 def get_state(request: Request) -> AppState:

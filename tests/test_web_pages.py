@@ -228,7 +228,7 @@ def test_debloat_validates_input(make_client) -> None:
 def test_debloat_post_409_on_invalid_config(make_client) -> None:
     client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
     assert client.post("/debloat", data={"profile": "p", **picks()}).status_code == 409
-    assert client.get("/debloat").status_code == 301
+    assert client.get("/debloat").status_code == 200  # the config-invalid banner page
 
 
 def test_debloat_save_on_child_writes_delta(make_client) -> None:
@@ -964,3 +964,14 @@ def test_on_devices_summary(make_client) -> None:
     t = client.get("/profiles/shield/debloat?device=Lounge").text
     assert "Disabled on 2 of 2" in t
     assert "Removed on Study" in t
+
+
+def test_protected_row_with_non_keep_choice_posts_nothing(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    # the device's current keyboard is a package the profile disables: protected at runtime
+    fake_device(client, [KATNISS, PKG_A], [KATNISS, PKG_A], [], ime=f"{KATNISS}/.Ime")
+    page = client.get(f"/profiles/{d.profile}/debloat?device={d.name}").text
+    assert f'name="r:{KATNISS}"' not in page
+    client.post("/debloat", data=form_values(page))
+    assert KATNISS in profile_of(client).disable

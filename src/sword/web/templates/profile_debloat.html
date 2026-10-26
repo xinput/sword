@@ -40,7 +40,8 @@
     <td class="nolabel">
     {% if r.protected %}
       <span class="lock" title="{{ r.protected }}">{{ icon("lock", 16) }}{{ r.protected }}</span>
-      <input type="hidden" name="r:{{ r.pkg }}" value="keep">
+      {#- only a kept protected package posts its choice: one protected at runtime keeps its list membership #}
+      {%- if r.choice == "keep" %}<input type="hidden" name="r:{{ r.pkg }}" value="keep">{% endif %}
     {% else %}
       <span class="tag-changed">changed</span>
       <fieldset class="seg" data-initial="{{ r.choice }}">

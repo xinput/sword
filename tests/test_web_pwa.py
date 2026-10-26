@@ -49,7 +49,7 @@ def test_service_worker(client):
     assert r.headers["cache-control"] == "no-cache"
     assert r.headers["service-worker-allowed"] == "/"
     assert f"sword-shell-{APP_VERSION}" in r.text
-    assert '"/offline"' in r.text and '"/static/sword.css"' in r.text
+    assert '"/offline"' in r.text and f'"/static/sword.css?v={APP_VERSION}"' in r.text
     precache = r.text.split("PRECACHE")[1].split("]")[0]
     assert '"/"' not in precache  # no page HTML in the precache list
     assert "/events" in r.text  # explicitly bypassed

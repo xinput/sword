@@ -26,7 +26,7 @@
 
 <section class="card" aria-labelledby="live">
   <div class="card-head"><h2 id="live">Live</h2><a class="hint" href="{{ dev_url }}/live">Details</a></div>
-  <div id="tiles" hx-get="{{ dev_url }}/live/tiles" hx-trigger="load, every 30s" hx-swap="innerHTML">
+  <div id="tiles" hx-get="{{ dev_url }}/live/tiles" hx-trigger="load, every 30s [document.visibilityState === 'visible']" hx-swap="innerHTML">
     <p class="hint">Reading the device&hellip;</p>
   </div>
 </section>

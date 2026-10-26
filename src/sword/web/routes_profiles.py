@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import Response
 
 from sword.config import Config, ConfigError, children_of, copy_profile, is_child, profile_rows, resolve_profile
-from sword.web.deps import get_state, moved, redirect, render, require_config
+from sword.web.deps import ConfigInvalid, get_state, moved, redirect, render, require_config
 
 router = APIRouter()
 
@@ -28,7 +28,9 @@ def _list_page(request: Request, status_code: int = 200, errors: list[str] | Non
 
 def profile_frame(cfg: Config | None, name: str) -> dict:
     """Context of the profile header and tabs, shared by every profile tab; 404 for an unknown profile."""
-    if cfg is None or name not in cfg.profiles:
+    if cfg is None:
+        raise ConfigInvalid
+    if name not in cfg.profiles:
         raise HTTPException(404, "unknown profile")
     p = cfg.profiles[name]
     prof = resolve_profile(cfg, name)

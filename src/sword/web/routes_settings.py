@@ -21,7 +21,7 @@ from sword.config import (
     revert_setting,
 )
 from sword.db import Snapshot
-from sword.web.deps import get_state, redirect, render, require_config
+from sword.web.deps import ConfigInvalid, get_state, redirect, render, require_config
 from sword.web.routes_profiles import profile_frame
 
 router = APIRouter()
@@ -71,9 +71,12 @@ def _page(request: Request, profile: str, status_code: int = 200, errors: list[s
 @router.get("/settings")
 def settings_moved(request: Request, profile: str = "") -> Response:
     config = get_state(request).config
-    if not profile and config is not None:
-        profile = config.devices[0].profile if config.devices else next(iter(config.profiles), "")
-    return RedirectResponse(f"/profiles/{quote(profile, safe='')}/settings", status_code=301)
+    if config is None:
+        raise ConfigInvalid
+    # a target computed from the config can change, so only an explicit profile is a permanent move
+    status = 301 if profile else 302
+    profile = profile or (config.devices[0].profile if config.devices else next(iter(config.profiles), ""))
+    return RedirectResponse(f"/profiles/{quote(profile, safe='')}/settings", status_code=status)
 
 
 @router.get("/profiles/{profile}/settings")

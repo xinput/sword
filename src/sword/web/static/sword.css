@@ -19,6 +19,7 @@
   --r-control: 10px; --r-tile: 12px; --r-card: 16px; --touch: 44px;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--ground); color: var(--text); font: 15px/1.5 var(--font); }
 a { color: var(--accent); text-decoration: none; }

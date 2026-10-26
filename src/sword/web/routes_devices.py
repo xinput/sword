@@ -12,7 +12,7 @@ from sword.db import DeviceStatus, Run, Snapshot, StepRow
 from sword.executor import RunRequest
 from sword.runs import RunBusy
 from sword.web import labels
-from sword.web.deps import AppState, get_state, redirect, render, require_config
+from sword.web.deps import AppState, ConfigInvalid, get_state, redirect, render, require_config
 
 router = APIRouter()
 RunKind = Literal["plan", "apply", "backup", "check"]
@@ -191,7 +191,7 @@ def _snapshot_and_runs(st: AppState, name: str):
 
 def _device_or_404(st: AppState, name: str) -> Device:
     if st.config is None:
-        raise HTTPException(404, "unknown device")
+        raise ConfigInvalid
     try:
         return st.config.device(name)
     except KeyError:

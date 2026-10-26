@@ -28,7 +28,7 @@
       </div>
       {% with b=c.badge %}{% include "partials/badge.html" %}{% endwith %}
     </div>
-    <dl class="mini" hx-get="{{ dev_url }}/card/live" hx-trigger="load, every 30s" hx-swap="outerHTML">
+    <dl class="mini" hx-get="{{ dev_url }}/card/live" hx-trigger="load, every 30s [document.visibilityState === 'visible']" hx-swap="outerHTML">
       <div><dt>Foreground</dt><dd>&hellip;</dd></div>
       <div><dt>CPU / GPU</dt><dd>&hellip;</dd></div>
       <div><dt>Storage</dt><dd>&hellip;</dd></div>

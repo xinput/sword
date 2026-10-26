@@ -43,3 +43,12 @@ def test_phone_debloat_is_compact(page: Page, live_url: str) -> None:
     rows = page.locator("form#debloat tbody tr").count()
     height = page.evaluate("document.body.scrollHeight")
     assert height / max(rows, 1) < 140, (height, rows)  # one compact block per package
+
+
+def test_phone_debloat_filter_hides_rows(page: Page, live_url: str) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{live_url}/profiles/shield/debloat?device=Lounge")
+    row = page.locator("form#debloat tbody tr[data-group='disabled']").first
+    expect(row).to_be_visible(timeout=10000)
+    page.locator(".chip[data-filter='removed']").click()
+    expect(row).to_be_hidden()

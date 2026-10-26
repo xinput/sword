@@ -27,7 +27,7 @@ from sword.config import (
 )
 from sword.db import Snapshot
 from sword.state import DeviceState, read_state
-from sword.web.deps import AppState, get_state, redirect, render, require_config
+from sword.web.deps import AppState, ConfigInvalid, get_state, redirect, render, require_config
 from sword.web.protection import component_package, profile_roles, protection_reason, snapshot_live
 from sword.web.routes_profiles import profile_frame
 
@@ -224,10 +224,13 @@ def default_profile(config: Config) -> str:
 @router.get("/debloat")
 def debloat_moved(request: Request, profile: str = "", device: str = "") -> Response:
     config = get_state(request).config
-    if not profile and config is not None:
-        profile = default_profile(config)
+    if config is None:
+        raise ConfigInvalid
+    # a target computed from the config can change, so only an explicit profile is a permanent move
+    status = 301 if profile else 302
+    profile = profile or default_profile(config)
     url = f"/profiles/{quote(profile, safe='')}/debloat"
-    return RedirectResponse(f"{url}?{urlencode({'device': device})}" if device else url, status_code=301)
+    return RedirectResponse(f"{url}?{urlencode({'device': device})}" if device else url, status_code=status)
 
 
 @router.get("/profiles/{profile}/debloat")

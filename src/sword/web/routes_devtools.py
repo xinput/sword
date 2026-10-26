@@ -24,7 +24,7 @@ from sword.devtools import dashboard as dash
 from sword.devtools import files as fs
 from sword.devtools import packages as pk
 from sword.devtools.live import DeviceOffline, audit, open_device
-from sword.web.deps import AppState, get_state, moved, redirect, render, templates
+from sword.web.deps import AppState, ConfigInvalid, get_state, moved, redirect, render, templates
 from sword.web.protection import component_package, profile_roles, protection_reason, snapshot_live
 from sword.web.routes_devices import device_frame
 
@@ -39,7 +39,7 @@ templates.env.tests["search"] = lambda value, pattern: re.search(pattern, value 
 
 def _device(st: AppState, name: str) -> Device:
     if st.config is None:
-        raise HTTPException(404, "unknown device")
+        raise ConfigInvalid
     try:
         return st.config.device(name)
     except KeyError:

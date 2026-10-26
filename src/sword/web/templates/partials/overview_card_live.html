@@ -1,4 +1,4 @@
-<dl class="mini" hx-get="/devices/{{ device.name|urlencode }}/card/live" hx-trigger="every 30s" hx-swap="outerHTML">
+<dl class="mini" hx-get="/devices/{{ device.name|urlencode }}/card/live" hx-trigger="every 30s [document.visibilityState === 'visible']" hx-swap="outerHTML">
 {% if offline is not none %}
   <div><dt>Foreground</dt><dd>unreachable</dd></div>
   <div><dt>CPU / GPU</dt><dd>–</dd></div>

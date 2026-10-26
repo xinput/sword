@@ -1,20 +1,17 @@
 """PWA: web app manifest, service worker (app shell only) and the offline page."""
 
-from importlib.metadata import version
-
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-from sword.web.deps import WEB_DIR, templates
+from sword.web.deps import APP_VERSION, WEB_DIR, templates
 
 router = APIRouter()
-APP_VERSION = version("sword")
 FONTS = ["inter-400", "inter-500", "inter-600", "space-grotesk-600", "jetbrains-mono-400"]
 ICONS = ["icon-192.png", "icon-512.png", "icon-512-maskable.png", "apple-touch-icon.png", "favicon-32.png"]
 PRECACHE = [
-    "/static/sword.css",
-    "/static/sword.js",
-    "/static/htmx.min.js",
+    f"/static/sword.css?v={APP_VERSION}",
+    f"/static/sword.js?v={APP_VERSION}",
+    f"/static/htmx.min.js?v={APP_VERSION}",
     *(f"/static/fonts/{f}.woff2" for f in FONTS),
     *(f"/static/icons/{i}" for i in [*ICONS, "logo-emblem.png", "wordmark.png"]),
     "/offline",

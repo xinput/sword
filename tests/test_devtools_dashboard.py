@@ -244,7 +244,7 @@ def test_device_overview_loads_tiles_lazily(make_client):
     client.app.state.sword.manager.adb = adb = DeviceAdb("mdarcy")
     name = _device(client)
     t = client.get(f"/devices/{name}").text
-    assert f'hx-get="/devices/{name}/live/tiles"' in t and 'hx-trigger="load, every 30s"' in t
+    assert f'hx-get="/devices/{name}/live/tiles"' in t and 'hx-trigger="load, every 30s [' in t
     assert adb.calls == []  # the overview never waits for the device
 
 

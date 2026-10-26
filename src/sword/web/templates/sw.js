@@ -5,15 +5,20 @@ const PRECACHE = [
 {% endfor %}];
 
 self.addEventListener("install", (event) => {
-  // no skipWaiting(): a new worker takes over on the next load
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(PRECACHE)));
+  // cache: "reload" bypasses the browser's HTTP cache, so a release never stores an older file
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then((c) => c.addAll(PRECACHE.map((u) => new Request(u, { cache: "reload" }))))
+      .then(() => self.skipWaiting()) // only static files are cached, so taking over at once is safe
+  );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(keys.filter((k) => k.startsWith("sword-shell-") && k !== CACHE).map((k) => caches.delete(k)))
-    )
+    ).then(() => self.clients.claim())
   );
 });
 

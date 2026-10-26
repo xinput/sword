@@ -8,9 +8,9 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png">
 <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
-<link rel="stylesheet" href="/static/sword.css">
-<script src="/static/htmx.min.js" defer></script>
-<script src="/static/sword.js" defer></script>
+<link rel="stylesheet" href="/static/sword.css?v={{ app_version }}">
+<script src="/static/htmx.min.js?v={{ app_version }}" defer></script>
+<script src="/static/sword.js?v={{ app_version }}" defer></script>
 </head>
 <body{% block body_attrs %}{% endblock %}>
 <div class="app">
