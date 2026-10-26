@@ -1,8 +1,6 @@
-{% extends "base.html" %}
-{% block title %}Dashboard - {{ device.name }} - S.W.O.R.D.{% endblock %}
+{% extends "device_frame.html" %}
+{% block title %}Live - {{ device.name }} - S.W.O.R.D.{% endblock %}
 {% block content %}
-<h1>{{ device.name }}</h1>
-{% with tab="dashboard" %}{% include "partials/device_tabs.html" %}{% endwith %}
 <div id="live" hx-get="/devices/{{ device.name|urlencode }}/dashboard/live" hx-trigger="load, every 10s" hx-swap="outerHTML">
   <p class="lock">Reading the device&hellip;</p>
 </div>

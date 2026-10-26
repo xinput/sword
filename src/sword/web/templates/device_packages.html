@@ -1,8 +1,6 @@
-{% extends "base.html" %}
+{% extends "device_frame.html" %}
 {% block title %}Packages - {{ device.name }} - S.W.O.R.D.{% endblock %}
 {% block content %}
-<h1>{{ device.name }}</h1>
-{% with tab="packages" %}{% include "partials/device_tabs.html" %}{% endwith %}
 {# without htmx the form reloads this page with the filters; with htmx it re-renders only the list #}
 <form class="toolbar" method="get" action="/devices/{{ device.name|urlencode }}/packages"
   hx-get="/devices/{{ device.name|urlencode }}/packages/live" hx-target="#packages" hx-swap="outerHTML"

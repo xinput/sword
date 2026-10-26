@@ -1,0 +1,1 @@
+{% from "partials/pill.html" import run_kind %}<li><span class="dot dot-{{ run_kind(r.status) }}" aria-hidden="true"></span><a class="grow" href="/runs/{{ r.id }}"><span>{{ r.kind|capitalize }} · {{ r.summary or r.status }}</span></a><span class="sub">{{ r.status }}</span><span class="when">{{ r.started_at|ts }}</span></li>

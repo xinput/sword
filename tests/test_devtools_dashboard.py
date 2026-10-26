@@ -158,7 +158,7 @@ def _device(client) -> str:
 def test_dashboard_page_renders(make_client):
     client = make_client()
     client.app.state.sword.manager.adb = adb = DeviceAdb("mdarcy")
-    r = client.get(f"/devices/{_device(client)}/dashboard")
+    r = client.get(f"/devices/{_device(client)}/live")
     assert r.status_code == 200
     assert 'hx-get="/devices/' in r.text and 'hx-trigger="load, every 10s"' in r.text
     assert 'aria-current="page"' in r.text
@@ -178,7 +178,7 @@ def test_dashboard_live_partial_renders(make_client):
 
 
 def test_dashboard_unknown_device_404(make_client):
-    assert make_client().get("/devices/nope/dashboard").status_code == 404
+    assert make_client().get("/devices/nope/live").status_code == 404
     assert make_client().get("/devices/nope/dashboard/live").status_code == 404
 
 

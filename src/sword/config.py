@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 import yaml
 from apscheduler.triggers.cron import CronTrigger
-from pydantic import BaseModel, ConfigDict, Discriminator, HttpUrl, Tag, ValidationError
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, HttpUrl, Tag, ValidationError, field_validator
 
 PROTECTED_FLOOR: tuple[str, ...] = (
     "android",
@@ -137,6 +137,15 @@ class Device(_Model):
     host: str
     port: int = 5555
     profile: str
+    room: str | None = Field(default=None, max_length=64)  # shown in the UI only
+
+    @field_validator("room", mode="before")
+    @classmethod
+    def _blank_room(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            v = v.strip()
+            return v or None
+        return v
 
 
 class Ntfy(_Model):

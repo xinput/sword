@@ -1,9 +1,13 @@
+import re
 from datetime import UTC, datetime
+from pathlib import Path
 
 from sqlalchemy import select
 
-from sword.config import Config
+from sword.config import Config, parse, to_data
 from sword.db import Run, Snapshot, StepRow
+
+EXAMPLE_TEXT = (Path(__file__).parent.parent / "examples/config.shield.yaml").read_text()
 
 
 def state(client):
@@ -231,7 +235,7 @@ def test_no_inline_handlers_and_urlencoded_links(make_client) -> None:
     for path in ("/devices", f"/devices/{name}", "/activity"):
         text = client.get(path).text.lower()
         assert "onsubmit=" not in text and "onclick=" not in text
-    assert 'data-confirm="Remove' in client.get(f"/devices/{name}").text
+    assert 'data-confirm="Remove' in client.get(f"/devices/{name}/settings").text
 
 
 def test_pending_changes_ignore_restore_plans(make_client) -> None:
@@ -330,7 +334,7 @@ def test_device_page_lists_drift_and_updates(make_client) -> None:
     name = first_device(client)
     put_status(client, name, drift=[item(target="com.drift.pkg")], updates=[item(target="com.update.pkg")])
     page = client.get(f"/devices/{name}").text
-    assert "com.drift.pkg" in page and "com.update.pkg" in page and "Check now" in page
+    assert "com.drift.pkg" in page and "com.update.pkg" in page and ">Check<" in page
 
 
 def test_status_of_removed_device_not_shown(make_client) -> None:
@@ -365,3 +369,93 @@ def test_device_page_drift_missing_values_dash(make_client) -> None:
     put_status(client, name, drift=[gone])
     page = client.get(f"/devices/{name}").text
     assert "com.x.y" in page and "None" not in page
+
+
+# -- device frame (UI redesign) ------------------------------------------------
+
+ROOM_CONFIG = EXAMPLE_TEXT.replace(
+    "  - {name: Lounge, host: 192.0.2.149, profile: shield}",
+    "  - {name: Living_Room, host: 192.0.2.149, profile: shield, room: living room}",
+)
+
+
+def add_plan(client, device, steps=1):
+    with state(client).sessions() as s:
+        run = Run(trigger="manual", kind="plan", device=device, status="ok", summary=f"{steps} planned")
+        s.add(run)
+        s.flush()
+        for i in range(steps):
+            s.add(StepRow(run_id=run.id, seq=i, action="disable_pkg", target=f"com.x.p{i}", status="planned"))
+        s.commit()
+        return run.id
+
+
+def test_device_room_roundtrip() -> None:
+    c = parse(ROOM_CONFIG)
+    assert c.device("Living_Room").room == "living room"
+    assert all("room" not in d for d in to_data(parse(EXAMPLE_TEXT))["devices"])
+
+
+def test_device_room_empty_is_none() -> None:
+    c = parse(ROOM_CONFIG.replace("room: living room", "room: ''"))
+    assert c.device("Living_Room").room is None
+
+
+def test_device_tabs_and_actions(make_client) -> None:
+    client = make_client(ROOM_CONFIG)
+    t = client.get("/devices/Living_Room").text
+    for tab in ["", "/live", "/packages", "/files", "/history", "/settings"]:
+        assert f'href="/devices/Living_Room{tab}"' in t
+    assert 'action="/devices/Living_Room/run?kind=check"' in t and 'class="menu"' in t
+    assert 'action="/devices/Living_Room/run?kind=backup"' in t
+    assert re.search(r'href="/devices/Living_Room"[^>]*aria-current="page"', t)
+    assert "living room" in t
+
+
+def test_apply_button_counts_pending(make_client) -> None:
+    client = make_client()
+    add_plan(client, "Study", steps=1)
+    assert "Apply 1 change<" in client.get("/devices/Study").text
+    add_plan(client, "Study", steps=3)
+    assert "Apply 3 changes<" in client.get("/devices/Study/history").text
+
+
+def test_dashboard_redirects_to_live(make_client) -> None:
+    client = make_client(ROOM_CONFIG)
+    r = client.get("/devices/Living_Room/dashboard")
+    assert r.status_code == 301 and r.headers["location"] == "/devices/Living_Room/live"
+    t = client.get("/devices/Living_Room/live").text
+    assert 'hx-get="/devices/Living_Room/dashboard/live"' in t
+
+
+def test_settings_tab_edits_room(make_client) -> None:
+    client = make_client(ROOM_CONFIG)
+    page = client.get("/devices/Living_Room/settings").text
+    assert 'name="room"' in page and 'id="remove"' in page
+    r = client.post(
+        "/devices/Living_Room/edit",
+        data={"name": "Living_Room", "host": "h", "port": 5555, "profile": "shield", "room": "attic"},
+    )
+    assert r.headers["location"] == "/devices/Living_Room/settings"
+    assert state(client).config.device("Living_Room").room == "attic"
+
+
+def test_settings_tab_validation_error_rerenders(make_client) -> None:
+    client = make_client(ROOM_CONFIG)
+    r = client.post(
+        "/devices/Living_Room/edit", data={"name": "Living_Room", "host": "h", "port": 5555, "profile": "nope"}
+    )
+    assert r.status_code == 400 and 'name="room"' in r.text and "unknown profile" in r.text
+
+
+def test_history_tab_lists_runs(make_client) -> None:
+    client = make_client()
+    run_id = add_plan(client, "Study")
+    t = client.get("/devices/Study/history").text
+    assert f'href="/runs/{run_id}"' in t and 'href="/activity?device=Study"' in t
+
+
+def test_add_device_with_room(make_client) -> None:
+    client = make_client()
+    client.post("/devices", data={"name": "Den", "host": "den.lan", "port": "5555", "profile": "shield", "room": "den"})
+    assert state(client).config.device("Den").room == "den"

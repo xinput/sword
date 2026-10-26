@@ -1,33 +1,39 @@
 {% extends "base.html" %}
 {% block title %}Devices - S.W.O.R.D.{% endblock %}
+{% block header %}
+<header class="page-head">
+  <div class="title"><h1>Devices</h1><p>{{ rows|length }} device{{ "" if rows|length == 1 else "s" }}</p></div>
+  <div class="actions head-actions">
+    <form class="inline" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
+    <form class="inline" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
+  </div>
+</header>
+{% endblock %}
 {% block content %}
-<h1>Devices</h1>
 {% include "partials/errors.html" %}
-<table class="cards">
-<thead><tr><th>Name</th><th>Host</th><th>Online</th><th>Drift</th><th>Model</th><th>Firmware</th><th>Last run</th><th>Pending changes</th></tr></thead>
+<div class="table-wrap">
+<table class="stack-sm">
+<thead><tr><th>Name</th><th>Status</th><th>Model</th><th>Room</th><th>Host</th><th>Firmware</th><th>Last run</th><th>Pending changes</th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr>
-  <td data-label="Name"><a href="/devices/{{ r.device.name|urlencode }}">{{ r.device.name }}</a></td>
-  <td data-label="Host">{{ r.device.host }}:{{ r.device.port }}</td>
-  <td data-label="Online">{{ r.online }}</td>
-  <td data-label="Drift">{% with b=r.badge %}{% include "partials/badge.html" %}{% endwith %}</td>
-  <td data-label="Model">{{ r.snapshot.model if r.snapshot else "–" }}</td>
-  <td data-label="Firmware">{{ r.snapshot.firmware if r.snapshot else "–" }}</td>
+  <td class="nolabel"><a href="/devices/{{ r.device.name|urlencode }}"><strong>{{ r.device.name }}</strong></a></td>
+  <td class="nolabel">{% with b=r.badge %}{% include "partials/badge.html" %}{% endwith %}</td>
+  <td data-label="Model">{{ r.snapshot.model if r.snapshot and r.snapshot.model else "–" }}</td>
+  <td data-label="Room">{{ r.device.room or "–" }}</td>
+  <td data-label="Host"><span class="mono">{{ r.device.host }}:{{ r.device.port }}</span></td>
+  <td data-label="Firmware">{{ r.snapshot.firmware if r.snapshot and r.snapshot.firmware else "–" }}</td>
   <td data-label="Last run">{% if r.last %}<a href="/runs/{{ r.last.id }}">{% with status=r.last.status %}{% include "partials/status.html" %}{% endwith %}</a>{% else %}–{% endif %}</td>
   <td data-label="Pending changes" data-pending="{{ r.pending if r.pending is not none else '' }}">{{ r.pending if r.pending is not none else "–" }}</td>
 </tr>
 {% else %}
-<tr><td>No devices yet.</td></tr>
+<tr><td colspan="8">No devices yet.</td></tr>
 {% endfor %}
 </tbody>
 </table>
-
-<div class="toolbar">
-  <form class="inline" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
-  <form class="inline" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
 </div>
 
+<section class="card">
 <h2>Add device</h2>
 <form class="stack" method="post" action="/devices">
   <label>Name <input name="name" required value="{{ form.get('name', '') }}"></label>
@@ -38,6 +44,8 @@
       {% for p in (config.profiles if config else {}) %}<option{% if form.get('profile') == p %} selected{% endif %}>{{ p }}</option>{% endfor %}
     </select>
   </label>
+  <label>Room (optional) <input name="room" maxlength="64" value="{{ form.get('room', '') }}"></label>
   <button class="primary">Add device</button>
 </form>
+</section>
 {% endblock %}

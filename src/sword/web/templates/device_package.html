@@ -1,8 +1,6 @@
-{% extends "base.html" %}
+{% extends "device_frame.html" %}
 {% block title %}{{ pkg }} - {{ device.name }} - S.W.O.R.D.{% endblock %}
 {% block content %}
-<h1>{{ device.name }}</h1>
-{% with tab="packages" %}{% include "partials/device_tabs.html" %}{% endwith %}
 {% set base = "/devices/" ~ device.name|urlencode ~ "/packages/" ~ pkg|urlencode %}
 <h2>{{ app_name or pkg }}</h2>
 {% if app_name %}<p><code>{{ pkg }}</code></p>{% endif %}

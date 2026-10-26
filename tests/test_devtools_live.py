@@ -168,5 +168,5 @@ def test_device_page_has_tabs(make_client):
     client = make_client()
     name = client.app.state.sword.config.devices[0].name
     html = client.get(f"/devices/{name}").text
-    for path in ("", "/dashboard", "/packages", "/files"):
+    for path in ("", "/live", "/packages", "/files", "/history", "/settings"):
         assert f'href="/devices/{name}{path}"' in html

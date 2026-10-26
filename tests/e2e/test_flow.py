@@ -41,7 +41,7 @@ def test_child_profile_and_check(page: Page, live_url: str) -> None:
     page.get_by_label("Profile").select_option("kid")
     page.get_by_role("button", name="Add device").click()
     page.get_by_role("link", name="Kid", exact=True).click()
-    page.get_by_role("button", name="Check now", exact=True).click()
+    page.get_by_role("button", name="Check", exact=True).click()
     expect(page).to_have_url(re.compile(r"/runs/\d+$"))
     expect(page.locator("#run-status")).to_contain_text("ok", timeout=10000)
 
@@ -57,7 +57,7 @@ def test_devtools_tabs(page: Page, live_url: str, tmp_path) -> None:
     page.get_by_label("Profile").select_option("shield")
     page.get_by_role("button", name="Add device").click()
 
-    page.goto(f"{live_url}/devices/Tools/dashboard")
+    page.goto(f"{live_url}/devices/Tools/live")
     expect(page.get_by_text("52.0 °C")).to_be_visible(timeout=10000)
 
     page.goto(f"{live_url}/devices/Tools/packages")

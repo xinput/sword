@@ -1,0 +1,11 @@
+{% extends "device_frame.html" %}
+{% block title %}History - {{ device.name }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+<section class="card">
+  <div class="card-head"><h2>History</h2><a href="/activity?device={{ device.name|urlencode }}">All</a></div>
+  <ol class="list compact">
+  {% for r in runs %}{% include "partials/run_row.html" %}
+  {% else %}<li>No runs yet.</li>{% endfor %}
+  </ol>
+</section>
+{% endblock %}

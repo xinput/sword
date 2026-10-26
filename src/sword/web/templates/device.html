@@ -1,17 +1,6 @@
-{% extends "base.html" %}
+{% extends "device_frame.html" %}
 {% block title %}{{ device.name }} - S.W.O.R.D.{% endblock %}
 {% block content %}
-<h1>{{ device.name }} {% with b=status.badge %}{% include "partials/badge.html" %}{% endwith %}</h1>
-{% include "partials/errors.html" %}
-{% with tab="overview" %}{% include "partials/device_tabs.html" %}{% endwith %}
-<div class="toolbar">
-  <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=check"><button>Check now</button></form>
-  <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=plan"><button>Plan</button></form>
-  <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=apply"><button class="primary">Apply</button></form>
-  <form class="inline" method="post" action="/devices/{{ device.name|urlencode }}/run?kind=backup"><button>Backup</button></form>
-  <a class="btn" href="/backups?device={{ device.name|urlencode }}">Restore</a>
-</div>
-
 {% if status.drift or status.updates %}
 <h2>Drift and updates{% if status.stale %} (stale: device unreachable){% endif %}</h2>
 {% for title, items in (("Drift", status.drift), ("Updates", status.updates)) %}{% if items %}
@@ -60,19 +49,4 @@
 </tbody>
 </table>
 
-<h2>Edit</h2>
-<form class="stack" method="post" action="/devices/{{ device.name|urlencode }}/edit">
-  <label>Name <input name="name" required value="{{ device.name }}"></label>
-  <label>Host <input name="host" required value="{{ device.host }}"></label>
-  <label>Port <input name="port" type="number" min="1" max="65535" value="{{ device.port }}"></label>
-  <label>Profile
-    <select name="profile">
-      {% for p in config.profiles %}<option{% if p == device.profile %} selected{% endif %}>{{ p }}</option>{% endfor %}
-    </select>
-  </label>
-  <button class="primary">Save</button>
-</form>
-<form method="post" action="/devices/{{ device.name|urlencode }}/delete" data-confirm="Remove {{ device.name }}?">
-  <p><button class="danger">Remove device</button></p>
-</form>
 {% endblock %}

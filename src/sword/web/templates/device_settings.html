@@ -1,0 +1,29 @@
+{% extends "device_frame.html" %}
+{% block title %}Settings - {{ device.name }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+{% include "partials/errors.html" %}
+<div class="grid">
+<section class="card">
+<h2>Device</h2>
+<form class="stack" method="post" action="/devices/{{ device.name|urlencode }}/edit">
+  <label>Name <input name="name" required value="{{ device.name }}"></label>
+  <label>Host <input name="host" required value="{{ device.host }}"></label>
+  <label>Port <input name="port" type="number" min="1" max="65535" value="{{ device.port }}"></label>
+  <label>Profile
+    <select name="profile">
+      {% for p in (config.profiles if config else {}) %}<option{% if p == device.profile %} selected{% endif %}>{{ p }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Room (optional) <input name="room" maxlength="64" value="{{ device.room or '' }}" placeholder="living room"></label>
+  <button class="primary">Save</button>
+</form>
+</section>
+<section class="card" id="remove">
+<h2>Remove</h2>
+<p class="hint">Removes {{ device.name }} from config.yaml. Runs, snapshots and backups stay.</p>
+<form method="post" action="/devices/{{ device.name|urlencode }}/delete" data-confirm="Remove {{ device.name }}?">
+  <button class="danger">Remove device</button>
+</form>
+</section>
+</div>
+{% endblock %}

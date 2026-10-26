@@ -23,8 +23,9 @@ from sword.devtools import dashboard as dash
 from sword.devtools import files as fs
 from sword.devtools import packages as pk
 from sword.devtools.live import DeviceOffline, audit, open_device
-from sword.web.deps import AppState, get_state, redirect, render, templates
+from sword.web.deps import AppState, get_state, moved, redirect, render, templates
 from sword.web.protection import component_package, profile_roles, protection_reason, snapshot_live
+from sword.web.routes_devices import device_frame
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -41,6 +42,12 @@ def _device(st: AppState, name: str) -> Device:
         return st.config.device(name)
     except KeyError:
         raise HTTPException(404, "unknown device") from None
+
+
+def _tab(request: Request, st: AppState, dev: Device, tab: str, template: str, **ctx: Any) -> Response:
+    """A full device tab page: the shared device header and tabs plus the tab's own context."""
+    ctx.pop("device", None)
+    return render(request, template, **device_frame(st, dev), tab=tab, **ctx)
 
 
 def _dashboard_ctx(st: AppState, device: Device) -> dict:
@@ -62,11 +69,16 @@ def _dashboard_ctx(st: AppState, device: Device) -> dict:
 
 
 @router.get("/devices/{name}/dashboard")
-def device_dashboard(request: Request, name: str) -> Response:
+def device_dashboard_moved(request: Request, name: str) -> Response:
+    return moved(request, f"/devices/{quote(name, safe='')}/live")
+
+
+@router.get("/devices/{name}/live")
+def device_live(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device(st, name)
     # the page itself never waits for the device: the partial loads on `load`
-    return render(request, "device_dashboard.html", device=device)
+    return _tab(request, st, device, "live", "device_live.html")
 
 
 @router.get("/devices/{name}/dashboard/live")
@@ -126,8 +138,16 @@ def device_packages(
     # the page itself never waits for the device: the list loads on `load`
     params = [("q", q)] if q else []
     query = urlencode(params + [("status", s) for s in pk.STATUSES if s in statuses])
-    return render(
-        request, "device_packages.html", device=device, q=q, statuses=statuses, all_statuses=pk.STATUSES, query=query
+    return _tab(
+        request,
+        st,
+        device,
+        "packages",
+        "device_packages.html",
+        q=q,
+        statuses=statuses,
+        all_statuses=pk.STATUSES,
+        query=query,
     )
 
 
@@ -174,10 +194,12 @@ def device_package(request: Request, name: str, package: str) -> Response:
         raise HTTPException(404, f"{pkg} is not on {device.name}")
     prof = resolve_profile(config, device.profile)
     choice = "uninstall" if pkg in prof.uninstall else "disable" if pkg in prof.disable else "keep"
-    return render(
+    return _tab(
         request,
+        st,
+        device,
+        "packages",
         "device_package.html",
-        device=device,
         pkg=pkg,
         info=info,
         offline=offline,
@@ -371,7 +393,7 @@ def device_files(request: Request, name: str, path: str = "") -> Response:
     device = _device(st, name)
     p = _path(path)
     # the page itself never waits for the device: the listing loads on `load`
-    return render(request, "device_files.html", device=device, query=urlencode({"path": p}))
+    return _tab(request, st, device, "files", "device_files.html", query=urlencode({"path": p}))
 
 
 @router.get("/devices/{name}/files/live")
@@ -417,8 +439,16 @@ def device_file_view(request: Request, name: str, path: str = "") -> Response:
     try:
         ser, info = _stat(st, device, p)
     except DeviceOffline as e:
-        return render(
-            request, "device_file_view.html", **ctx, file_name=posixpath.basename(p), offline=e.reason, error=None
+        return _tab(
+            request,
+            st,
+            device,
+            "files",
+            "device_file_view.html",
+            **ctx,
+            file_name=posixpath.basename(p),
+            offline=e.reason,
+            error=None,
         )
     text, error = None, None
     if info.size <= fs.VIEW_LIMIT:
@@ -434,8 +464,11 @@ def device_file_view(request: Request, name: str, path: str = "") -> Response:
                 pass
             finally:
                 local.unlink(missing_ok=True)
-    return render(
+    return _tab(
         request,
+        st,
+        device,
+        "files",
         "device_file_view.html",
         **ctx,
         file_name=posixpath.basename(p),
