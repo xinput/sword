@@ -52,3 +52,14 @@ def test_phone_debloat_filter_hides_rows(page: Page, live_url: str) -> None:
     expect(row).to_be_visible(timeout=10000)
     page.locator(".chip[data-filter='removed']").click()
     expect(row).to_be_hidden()
+
+
+@pytest.mark.parametrize("path", ["/devices/Lounge", "/profiles/shield/debloat"])
+def test_phone_menus_stay_on_screen(page: Page, live_url: str, path: str) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{live_url}{path}")
+    for summary in page.locator(".page-head details.menu > summary").all():
+        summary.click()
+        box = summary.locator("xpath=..").locator(".menu-body").bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390, (path, box)
+        summary.click()

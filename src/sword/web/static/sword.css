@@ -234,6 +234,10 @@ tr.changed .tag-changed { display: inline; }
   h1 { font-size: 22px; }
   .page-head .head-actions { display: none; }
   .page-head .actions { gap: 8px; }
+  /* actions can sit at either edge: open menus below the whole header, inside the content width */
+  .page-head { position: relative; }
+  .page-head details.menu { position: static; }
+  .page-head details.menu > .menu-body { left: 0; right: auto; max-width: 100%; }
   .grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .card { padding: 16px; }
   dl.facts { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }
