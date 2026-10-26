@@ -289,6 +289,9 @@ def _save(request: Request, config: Config, profile: str, items: list[tuple[str,
         raise HTTPException(404, "unknown profile")
     picks: dict[str, str] = {}
     for pkg, what in items:
+        # the device can list dotless system packages such as "android"; config cannot hold them, so keep is a no-op
+        if what == "keep" and not PACKAGE_RE.fullmatch(pkg):
+            continue
         if not PACKAGE_RE.fullmatch(pkg):
             raise HTTPException(400, f"{pkg!r} is not a valid package name")
         if what not in CHOICES:

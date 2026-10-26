@@ -225,6 +225,16 @@ def test_debloat_validates_input(make_client) -> None:
     assert client.get("/profiles/nope/debloat").status_code == 404
 
 
+def test_debloat_save_ignores_keep_for_dotless_packages(make_client) -> None:
+    # the device lists the framework as plain "android"; the form posts a keep choice for every row
+    client = make_client()
+    d = dev(client)
+    r = client.post("/debloat", data={"profile": d.profile, **picks(f"{PKG_A}|disable", "android|keep")})
+    assert r.status_code == 303
+    assert PKG_A in profile_of(client).disable
+    assert client.post("/debloat", data={"profile": d.profile, **picks("android|disable")}).status_code == 400
+
+
 def test_debloat_post_409_on_invalid_config(make_client) -> None:
     client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
     assert client.post("/debloat", data={"profile": "p", **picks()}).status_code == 409
