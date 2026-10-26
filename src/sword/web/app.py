@@ -25,6 +25,7 @@ from sword.web import (
     routes_devices,
     routes_devtools,
     routes_logs,
+    routes_nav,
     routes_profiles,
     routes_pwa,
     routes_runs,
@@ -114,6 +115,7 @@ def create_app(
         routes_logs,
         routes_config,
         routes_pwa,
+        routes_nav,
     ):
         app.include_router(module.router)
 

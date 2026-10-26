@@ -1,0 +1,5 @@
+<nav class="tabs" aria-label="Activity views">
+{% for key, label, href in (("runs", "Runs", "/activity"), ("logs", "Logs", "/activity/logs")) %}
+  <a href="{{ href }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
+</nav>

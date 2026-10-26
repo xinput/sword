@@ -515,7 +515,7 @@ def rollback_submit(
     msg = f"rolling {app_id} back to {chosen['version']} on {len(ids)} device(s)"
     if busy:
         msg += f"; busy, skipped: {', '.join(busy)}"
-    return redirect("/runs", msg)
+    return redirect("/activity", msg)
 
 
 def _add_skip(c: Config, app_id: str, versions: list[str]) -> Config:

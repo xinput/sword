@@ -1,33 +1,40 @@
 {% extends "base.html" %}
-{% block title %}Runs - S.W.O.R.D.{% endblock %}
+{% block title %}Activity - S.W.O.R.D.{% endblock %}
+{% block header %}
+<header class="page-head">
+  <div class="title"><h1>Activity</h1><p>Runs of all devices, newest first</p></div>
+  <div class="actions head-actions">
+    <form class="inline" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
+    <form class="inline" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
+  </div>
+</header>
+{% endblock %}
+{% block tabs %}{% with tab="runs" %}{% include "partials/activity_tabs.html" %}{% endwith %}{% endblock %}
 {% block content %}
-<h1>Runs</h1>
-<div class="toolbar">
-  <form class="inline" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
-  <form class="inline" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
-</div>
-<form class="toolbar" method="get" action="/runs">
+<form class="toolbar" method="get" action="/activity">
   <label>Device <select name="device"><option value="">all</option>{% for d in devices %}<option{% if f.device == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
   <label>Status <select name="status"><option value="">all</option>{% for x in statuses %}<option{% if f.status == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
   <label>Trigger <select name="trigger"><option value="">all</option>{% for x in triggers %}<option{% if f.trigger == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
   <label>Kind <select name="kind"><option value="">all</option>{% for x in kinds %}<option{% if f.kind == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
-  <label><input type="checkbox" name="show_checks" value="1"{% if f.show_checks %} checked{% endif %}> Show empty checks</label>
+  <label class="check"><input type="checkbox" name="show_checks" value="1"{% if f.show_checks %} checked{% endif %}> Show empty checks</label>
   <button>Filter</button>
 </form>
-<table class="cards">
+<div class="table-wrap">
+<table class="stack-sm">
 <thead><tr><th>Run</th><th>Device</th><th>Kind</th><th>Trigger</th><th>Status</th><th>Started</th><th>Summary</th></tr></thead>
 <tbody>
 {% for r in runs %}
 <tr>
-  <td data-label="Run"><a href="/runs/{{ r.id }}">#{{ r.id }}</a></td>
+  <td class="nolabel"><a href="/runs/{{ r.id }}">#{{ r.id }}</a></td>
   <td data-label="Device">{{ r.device }}</td>
   <td data-label="Kind">{{ r.kind }}</td>
   <td data-label="Trigger">{{ r.trigger }}</td>
-  <td data-label="Status">{% with status=r.status %}{% include "partials/status.html" %}{% endwith %}</td>
+  <td class="nolabel">{% with status=r.status %}{% include "partials/status.html" %}{% endwith %}</td>
   <td data-label="Started">{{ r.started_at|ts }}</td>
   <td data-label="Summary">{{ r.summary }}</td>
 </tr>
-{% else %}<tr><td>No runs.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="7">No runs.</td></tr>{% endfor %}
 </tbody>
 </table>
+</div>
 {% endblock %}

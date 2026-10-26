@@ -24,7 +24,7 @@ def test_devices_list_shows_example_devices(make_client) -> None:
     assert r.status_code == 200
     for n in names:
         assert n in r.text
-    assert "Devices" in r.text and "Config" in r.text  # nav
+    assert "Devices" in r.text and 'href="/system"' in r.text  # nav
 
 
 def test_missing_config_is_created_empty(tmp_settings, make_client) -> None:
@@ -172,7 +172,7 @@ def test_busy_device_flashes(make_client) -> None:
 def test_invalid_config_banner_and_409(make_client) -> None:
     client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
     assert state(client).config is None
-    for path in ("/devices", "/runs"):
+    for path in ("/devices", "/activity"):
         r = client.get(path)
         assert r.status_code == 200
         assert "unknown profile" in r.text
@@ -228,7 +228,7 @@ def test_hostile_device_name_rejected(make_client) -> None:
 def test_no_inline_handlers_and_urlencoded_links(make_client) -> None:
     client = make_client()
     name = state(client).config.devices[0].name
-    for path in ("/devices", f"/devices/{name}", "/runs"):
+    for path in ("/devices", f"/devices/{name}", "/activity"):
         text = client.get(path).text.lower()
         assert "onsubmit=" not in text and "onclick=" not in text
     assert 'data-confirm="Remove' in client.get(f"/devices/{name}").text

@@ -1,32 +1,49 @@
-<!doctype html>
+{% from "partials/icons.html" import icon %}<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0E13">
 <title>{% block title %}S.W.O.R.D.{% endblock %}</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/sword.css">
 <script src="/static/htmx.min.js" defer></script>
+<script src="/static/sword.js" defer></script>
 </head>
-<body>
-<nav>
-  <span class="brand">S.W.O.R.D.</span>
-  {% for href, label in [("/devices","Devices"),("/profiles","Profiles"),("/apps","Apps"),("/debloat","Debloat"),("/settings","Settings"),("/runs","Runs"),("/backups","Backups"),("/logs","Logs"),("/config","Config")] %}
-  <a href="{{ href }}"{% if path == href or path.startswith(href ~ "/") %} class="active"{% endif %}>{{ label }}</a>
+<body{% block body_attrs %}{% endblock %}>
+<div class="app">
+<nav class="sidebar" aria-label="Main">
+  <a class="brand" href="/"><img class="emblem" src="/static/icons/logo-emblem.png" alt=""><img class="wordmark" src="/static/icons/wordmark.png" alt="S.W.O.R.D."></a>
+  {% for key, href, label in [("overview", "/", "Overview"), ("devices", "/devices", "Devices"), ("profiles", "/profiles", "Profiles"), ("apps", "/apps", "Apps"), ("activity", "/activity", "Activity"), ("backups", "/backups", "Backups")] %}
+  <a class="nav" href="{{ href }}"{% if nav == key %} aria-current="page"{% endif %}>{{ icon(key if key != "devices" else "device") }}{{ label }}{% if key == "devices" and config %}<span class="count">{{ config.devices|length }}</span>{% endif %}</a>
   {% endfor %}
+  <div class="sep"></div>
+  <a class="nav" href="/system"{% if nav == "system" %} aria-current="page"{% endif %}>{{ icon("system") }}System</a>
+  <div class="foot">
+    <strong>Next apply</strong>
+    <span>{{ next_apply.strftime("%a, %-d %b · %H:%M") if next_apply else "not scheduled" }}</span>
+    <span>Drift checks: {{ ("next " ~ next_check.strftime("%a %H:%M")) if next_check else "off" }}</span>
+  </div>
 </nav>
-<main>
+<main id="main">
 {% if config_error %}
 <div class="banner" role="alert"><strong>config.yaml is invalid. Fix it and restart; runs and edits are disabled.</strong>
 <ul>{% for e in config_error %}<li>{{ e }}</li>{% endfor %}</ul></div>
 {% endif %}
-{% if flash %}<div class="flash" role="status">{{ flash }}</div>{% endif %}
+{% block crumbs %}{% endblock %}
+{% block header %}{% endblock %}
+{% if flash %}<div class="flash" role="status">{{ icon("info", 18) }}<span>{{ flash }}</span></div>{% endif %}
+{% block tabs %}{% endblock %}
 {% block content %}{% endblock %}
 </main>
-<script>
-document.addEventListener("submit", function (e) {
-  var m = e.target.dataset && e.target.dataset.confirm;
-  if (m && !confirm(m)) e.preventDefault();
-});
-</script>
+</div>
+{% block actionbar %}{% endblock %}
+<nav class="bottombar" aria-label="Main (phone)">
+  {% for key, href, label, ic in [("overview", "/", "Overview", "overview"), ("devices", "/devices", "Devices", "device"), ("activity", "/activity", "Activity", "activity"), ("more", "/more", "More", "more")] %}
+  <a href="{{ href }}"{% if nav == key or (key == "more" and nav in ("profiles", "apps", "backups", "system")) %} aria-current="page"{% endif %}>{{ icon(ic, 22) }}{{ label }}</a>
+  {% endfor %}
+</nav>
 </body>
 </html>

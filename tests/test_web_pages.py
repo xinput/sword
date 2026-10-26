@@ -13,7 +13,7 @@ from sword.executor import Event
 from sword.runs import _Bus
 from sword.web import protection, routes_debloat
 
-NAV = ["/devices", "/apps", "/debloat", "/settings", "/runs", "/backups", "/logs", "/config"]
+NAV = ["/devices", "/profiles", "/apps", "/activity", "/backups", "/system"]
 PKG_A = "com.example.alpha"
 PKG_B = "com.example.beta"
 BACKUP = "20260101-120000.txt"
@@ -155,7 +155,7 @@ def test_debloat_unreachable_without_snapshot_shows_message(make_client, monkeyp
     r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
     assert r.status_code == 200
     assert "no snapshot" in r.text.lower()
-    assert "<table" not in r.text.split("<main>")[1].split("</main>")[0] or PKG_A not in r.text
+    assert "<table" not in r.text.split('<main id="main">')[1].split("</main>")[0] or PKG_A not in r.text
 
 
 def test_debloat_active_run_uses_snapshot_without_connecting(make_client) -> None:
@@ -563,32 +563,32 @@ def test_logs_newest_first_and_filters(make_client) -> None:
             (t + timedelta(seconds=2), "info", "Other", "third-msg"),
         ],
     )
-    text = client.get("/logs").text
+    text = client.get("/activity/logs").text
     assert text.index("third-msg") < text.index("second-msg") < text.index("first-msg")
-    text = client.get("/logs?level=error").text
+    text = client.get("/activity/logs?level=error").text
     assert "second-msg" in text and "first-msg" not in text
-    text = client.get("/logs?device=Other").text
+    text = client.get("/activity/logs?device=Other").text
     assert "third-msg" in text and "second-msg" not in text
-    assert client.get("/logs?level=bogus").status_code == 400
+    assert client.get("/activity/logs?level=bogus").status_code == 400
 
 
 def test_logs_paginated_200(make_client) -> None:
     client = make_client()
     t = datetime(2026, 1, 1, tzinfo=UTC)
     add_logs(client, [(t + timedelta(seconds=i), "info", "Lounge", f"msg-{i:04d}") for i in range(250)])
-    p1 = client.get("/logs").text
+    p1 = client.get("/activity/logs").text
     assert p1.count("msg-") == 200 and "msg-0249" in p1 and "msg-0050" in p1 and "msg-0049" not in p1
     assert "page=2" in p1
-    p2 = client.get("/logs?page=2").text
+    p2 = client.get("/activity/logs?page=2").text
     assert p2.count("msg-") == 50 and "msg-0049" in p2 and "msg-0000" in p2
     assert "page=3" not in p2
-    assert client.get("/logs?page=0").status_code == 422
+    assert client.get("/activity/logs?page=0").status_code == 422
 
 
 def test_logs_escape_messages(make_client) -> None:
     client = make_client()
     add_logs(client, [(datetime.now(UTC), "info", "Lounge", "<script>alert(1)</script>")])
-    assert "<script>alert(1)</script>" not in client.get("/logs").text
+    assert "<script>alert(1)</script>" not in client.get("/activity/logs").text
 
 
 def test_run_events_are_written_to_log_rows(make_client) -> None:
@@ -634,7 +634,7 @@ def config_text(client):
 
 def test_config_page_shows_schedule_and_next_run(make_client) -> None:
     client = make_client()
-    r = client.get("/config")
+    r = client.get("/system")
     assert r.status_code == 200
     assert "0 4 * * 0" in r.text
     assert "next run" in r.text.lower()
@@ -651,11 +651,11 @@ def test_schedule_save_updates_next_run(make_client) -> None:
     assert st.config.schedule == "30 5 * * *"
     after = st.scheduler.next_run()
     assert after != before and (after.hour, after.minute) == (5, 30)
-    page = client.get("/config").text
+    page = client.get("/system").text
     assert after.strftime("%Y-%m-%d %H:%M") in page
     client.post("/config/schedule", data={"schedule": ""})
     assert st.config.schedule is None and st.scheduler.next_run() is None
-    assert "off" in client.get("/config").text
+    assert "off" in client.get("/system").text
 
 
 def test_schedule_invalid_is_400_and_unchanged(make_client) -> None:
@@ -673,7 +673,7 @@ def test_ntfy_save_and_token_never_shown(make_client, monkeypatch) -> None:
     assert r.status_code == 303
     assert str(state(client).config.ntfy.url) == "https://ntfy.example/topic"
     assert state(client).config.ntfy.token_env == "TOPSECRET_ENV"
-    page = client.get("/config").text
+    page = client.get("/system").text
     assert "TOPSECRET_ENV" in page and "tok-value-123" not in page
     assert "tok-value-123" not in config_text(client).decode()
     assert client.post("/config/ntfy", data={"url": "not a url", "token_env": "X"}).status_code == 400
@@ -699,18 +699,18 @@ def test_ntfy_test_sends_low_priority(make_client) -> None:
     r = client.post("/config/ntfy/test")
     assert r.status_code == 303
     assert stub.sent and stub.sent[0][2] == "low"
-    assert "sent" in client.get("/config").text
+    assert "sent" in client.get("/system").text
     bad = StubNotifier(ok=False)
     state(client).manager.notifier_factory = lambda c: bad
     client.post("/config/ntfy/test")
-    assert "failed" in client.get("/config").text
+    assert "failed" in client.get("/system").text
 
 
 def test_ntfy_test_without_ntfy(make_client) -> None:
     client = make_client()
     state(client).manager.notifier_factory = lambda c: None
     client.post("/config/ntfy/test")
-    assert "not configured" in client.get("/config").text
+    assert "not configured" in client.get("/system").text
 
 
 def test_protected_save(make_client) -> None:
@@ -769,7 +769,7 @@ def test_import_size_limit(make_client) -> None:
 
 def test_config_mutations_409_when_invalid(make_client) -> None:
     client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
-    assert client.get("/config").status_code == 200
+    assert client.get("/system").status_code == 200
     assert client.get("/config/export").status_code == 200
     for path, data in (
         ("/config/schedule", {"schedule": ""}),
@@ -854,7 +854,7 @@ def test_save_drift_schedule(make_client) -> None:
     assert st.config.drift_schedule == "15 */6 * * *" and st.config.notify_updates is True
     nxt = st.scheduler.next_check()
     assert nxt is not None and nxt.minute == 15
-    assert "next check" in client.get("/config").text.lower()
+    assert "next check" in client.get("/system").text.lower()
     client.post("/config/drift", data={"drift_schedule": ""})
     assert st.config.drift_schedule is None and st.config.notify_updates is False
     assert st.scheduler.next_check() is None

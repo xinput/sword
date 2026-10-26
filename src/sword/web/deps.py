@@ -115,10 +115,47 @@ def redirect(url: str, flash: str | None = None) -> RedirectResponse:
     return resp
 
 
+def moved(request: Request, to: str) -> RedirectResponse:
+    """301 for a renamed GET page; the query string travels along (bookmarks keep their filters)."""
+    query = request.url.query
+    return RedirectResponse(f"{to}?{query}" if query else to, status_code=301)
+
+
+NAV_PREFIXES = (
+    ("/devices", "devices"),
+    ("/profiles", "profiles"),
+    ("/debloat", "profiles"),
+    ("/settings", "profiles"),
+    ("/apps", "apps"),
+    ("/activity", "activity"),
+    ("/runs", "activity"),
+    ("/backups", "backups"),
+    ("/system", "system"),
+    ("/more", "more"),
+)
+
+
+def nav_for(path: str) -> str:
+    """The navigation section a page belongs to, from its path."""
+    if path == "/":
+        return "overview"
+    return next((key for prefix, key in NAV_PREFIXES if path == prefix or path.startswith(prefix + "/")), "")
+
+
+def _next_fire(fn: Callable[[], Any]) -> Any:
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001 - the footer must never break a page
+        return None
+
+
 def render(request: Request, name: str, status_code: int = 200, **ctx: Any) -> Response:
     st = get_state(request)
     raw = request.cookies.get(FLASH)
+    ctx.setdefault("nav", nav_for(request.url.path))
     ctx.update(
+        next_apply=_next_fire(st.scheduler.next_run),
+        next_check=_next_fire(st.scheduler.next_check),
         state=st,
         config=st.config,
         config_error=st.config_error,

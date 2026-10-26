@@ -7,7 +7,7 @@ from fastapi.responses import Response
 from sqlalchemy import select
 
 from sword.db import LogRow
-from sword.web.deps import get_state, render
+from sword.web.deps import get_state, moved, render
 
 router = APIRouter()
 PAGE_SIZE = 200
@@ -15,6 +15,11 @@ LEVELS = ("info", "warn", "error")
 
 
 @router.get("/logs")
+def logs_moved(request: Request) -> Response:
+    return moved(request, "/activity/logs")
+
+
+@router.get("/activity/logs")
 def logs(
     request: Request,
     level: str = "",
@@ -35,7 +40,7 @@ def logs(
     names = sorted(set(names) | {d.name for d in (st.config.devices if st.config else [])})
     return render(
         request,
-        "logs.html",
+        "activity_logs.html",
         rows=rows[:PAGE_SIZE],
         has_next=len(rows) > PAGE_SIZE,
         page=page,
