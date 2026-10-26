@@ -18,7 +18,7 @@ def test_add_device_plan_apply(page: Page, live_url: str) -> None:
     page.get_by_role("button", name="Plan", exact=True).click()
     expect(page).to_have_url(re.compile(r"/runs/\d+$"))
     expect(page.locator("#run-status")).to_contain_text("ok", timeout=10000)
-    expect(page.get_by_role("cell", name="put_setting", exact=True).first).to_be_visible()
+    expect(page.get_by_text("put_setting", exact=True).first).to_be_visible()
 
     page.go_back()
     page.get_by_role("button", name="Apply", exact=True).click()

@@ -12,7 +12,8 @@
       <button>Revert to parent</button>
     </form>
 {%- endmacro %}
-<table class="cards">
+<div class="table-wrap">
+<table class="stack-sm">
 <thead><tr><th>Namespace</th><th>Key</th><th>Wanted value</th>{% for d in devices %}<th>On {{ d }}</th>{% endfor %}<th></th></tr></thead>
 <tbody>
 {% for r in rows %}
@@ -46,9 +47,10 @@
   </td>
   {% endif %}
 </tr>
-{% else %}<tr><td>No settings in this profile.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="9">No settings in this profile.</td></tr>{% endfor %}
 </tbody>
 </table>
+</div>
 <p><small>Device values come from each device's latest snapshot.</small></p>
 
 <h2>Add setting</h2>

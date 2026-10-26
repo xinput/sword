@@ -1,24 +1,26 @@
 {% extends "base.html" %}
 {% block title %}Backups - S.W.O.R.D.{% endblock %}
+{% block header %}<header class="page-head"><div class="title"><h1>Backups</h1><p>Saved device states; a restore first runs a plan you review on the run page</p></div></header>{% endblock %}
 {% block content %}
-<h1>Backups</h1>
 <form class="toolbar" method="get" action="/backups">
   <label>Device
     <select name="device"><option value="">all</option>{% for d in devices %}<option{% if selected == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
   </label>
   <button>Show</button>
 </form>
-<p><small>A restore first runs a plan. Review it on the run page, then choose "Apply this restore".</small></p>
+<p class="hint">A restore first runs a plan. Review it on the run page, then choose "Apply this restore".</p>
 {% for g in groups %}
+<section class="card">
 <h2>{{ g.device }}</h2>
 {% if g.configured %}
-<form class="inline" method="post" action="/devices/{{ g.device|urlencode }}/restore">
+<form class="inline-row" method="post" action="/devices/{{ g.device|urlencode }}/restore">
   <input type="hidden" name="source" value="profile">
   <label class="check"><input type="checkbox" name="include_ota" value="1"> include com.nvidia.ota</label>
   <button>Plan restore to profile defaults</button>
 </form>
 {% endif %}
-<table class="cards">
+<div class="table-wrap">
+<table class="stack-sm">
 <thead><tr><th>Backup</th><th>Taken</th><th>Size</th><th></th></tr></thead>
 <tbody>
 {% for f in g.files %}
@@ -27,14 +29,16 @@
   <td data-label="Taken">{{ f.when }}</td>
   <td data-label="Size">{{ f.size }} B</td>
   <td data-label="Actions">{% if g.configured %}
-    <form class="inline" method="post" action="/backups/{{ g.device|urlencode }}/{{ f.name|urlencode }}/restore">
+    <form class="inline-row" method="post" action="/backups/{{ g.device|urlencode }}/{{ f.name|urlencode }}/restore">
       <label class="check"><input type="checkbox" name="include_ota" value="1"> include com.nvidia.ota</label>
       <button>Plan restore</button>
     </form>{% endif %}
   </td>
 </tr>
-{% else %}<tr><td>No backups.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="9">No backups.</td></tr>{% endfor %}
 </tbody>
 </table>
+</div>
+</section>
 {% else %}<p>No devices.</p>{% endfor %}
 {% endblock %}

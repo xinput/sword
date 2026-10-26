@@ -19,7 +19,8 @@
 </dl>
 <h2>Storage</h2>
 {% if dash.mounts %}
-<table class="cards">
+<div class="table-wrap">
+<table class="stack-sm">
 <thead><tr><th>Mount</th><th>Used</th><th>Free</th><th>Total</th><th></th></tr></thead>
 <tbody>
 {% for m in dash.mounts %}
@@ -33,16 +34,19 @@
 {% endfor %}
 </tbody>
 </table>
+</div>
 {% else %}<p>{{ unavailable }}</p>{% endif %}
 <h2>Temperatures</h2>
 {% if dash.thermals %}
-<table class="cards">
+<div class="table-wrap">
+<table class="stack-sm">
 <thead><tr><th>Zone</th><th>Temperature</th></tr></thead>
 <tbody>
 {% for t in dash.thermals %}<tr><td data-label="Zone">{{ t.zone_type }}</td><td data-label="Temperature">{{ t.celsius|celsius }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
+</div>
 {% else %}<p>{{ unavailable }}</p>{% endif %}
 {% endif %}
 </div>

@@ -200,6 +200,9 @@ pre.file { max-height: none; }
 .device-card .who a { color: var(--text); font-family: var(--display); font-size: 20px; font-weight: 600; }
 .device-card .who span { color: var(--muted); font-size: 13px; }
 
+fieldset { border: 1px solid var(--border); border-radius: var(--r-tile); padding: 12px 16px; margin: 0; display: grid; gap: 4px; min-width: 0; }
+legend { color: var(--muted); padding: 0 6px; font-size: 14px; }
+
 /* debloat */
 fieldset.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r-control); padding: 2px; margin: 0; background: var(--ground); gap: 2px; }
 fieldset.seg legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -249,4 +252,12 @@ tr.changed .tag-changed { display: inline; }
   table.stack-sm td { padding: 0; border: 0; }
   table.stack-sm td[data-label]::before { content: attr(data-label) " "; color: var(--muted); font-size: 12px; }
   table.stack-sm td.nolabel::before { content: none; }
+  form#debloat table.stack-sm tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 10px 12px; gap: 6px 10px; }
+  form#debloat table.stack-sm tr > td:first-child { grid-column: 1 / -1; }
+  form#debloat table.stack-sm tr > td[colspan] { grid-column: 1 / -1; }
+  form#debloat .pkg .note-text, form#debloat td .muted { font-size: 12px; }
+  fieldset.seg label { min-height: 36px; padding: 0 12px; }
+  .inline-row, .toolbar { align-items: stretch; }
+  button, .btn { white-space: normal; text-align: center; }
+  .toolbar > label, .toolbar > form { max-width: 100%; }
 }

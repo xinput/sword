@@ -66,6 +66,21 @@
   var form = document.getElementById("debloat");
   if (form) debloat(form);
 
+  // run page: live output over SSE, reload when the run ends
+  var live = document.getElementById("live");
+  if (live && live.dataset.events && "EventSource" in window) {
+    var es = new EventSource(live.dataset.events);
+    es.onmessage = function (e) {
+      var ev = JSON.parse(e.data), line = document.createElement("div");
+      line.className = "lvl-" + ev.level;
+      line.textContent = ev.ts.slice(11, 19) + " " + ev.message;
+      live.appendChild(line);
+      live.scrollTop = live.scrollHeight;
+    };
+    es.addEventListener("end", function () { es.close(); location.reload(); });
+    es.onerror = function () { es.close(); };
+  }
+
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("/sw.js").catch(function () {});

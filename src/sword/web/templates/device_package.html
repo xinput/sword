@@ -25,7 +25,8 @@
   <form method="post" action="{{ base }}/force-stop" data-confirm="Force-stop {{ pkg }} on {{ device.name }}?"><button>Force-stop</button></form>
 </div>
 <h3>Permissions</h3>
-<table class="cards">
+<div class="table-wrap">
+<table class="stack-sm">
 <thead><tr><th>Requested</th><th>Granted</th></tr></thead>
 <tbody>
 {% for perm in info.requested_permissions %}
@@ -33,6 +34,7 @@
 {% else %}<tr><td>None requested.</td></tr>{% endfor %}
 </tbody>
 </table>
+</div>
 {% endif %}
 <h3>Profile {{ device.profile }}</h3>
 {% if locked %}<p class="lock">&#128274; {{ locked }}: only Keep is possible.</p>{% endif %}
