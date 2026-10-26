@@ -144,10 +144,22 @@ class Ntfy(_Model):
     token_env: str = "NTFY_TOKEN"
 
 
+# Input methods Android switches to on its own and that stay active for a while, e.g. the bridge the Google TV
+# remote app uses when someone types on the TV from a phone. A check does not count them as drift.
+DEFAULT_TEMPORARY_IMES = ["com.google.android.tv.remote.service/.ImeBridgeService"]
+
+
+def full_component(component: str) -> str:
+    """`pkg/.Cls` -> `pkg/pkg.Cls`, so short and long forms compare equal."""
+    pkg, _, cls = component.partition("/")
+    return f"{pkg}/{pkg}{cls}" if cls.startswith(".") else component
+
+
 class Config(_Model):
     schedule: str | None = None
     drift_schedule: str | None = None
     notify_updates: bool = False
+    temporary_imes: list[str] = list(DEFAULT_TEMPORARY_IMES)
     ntfy: Ntfy | None = None
     protected: list[str] = []
     apps: dict[str, App] = {}
@@ -446,6 +458,9 @@ def _validate_structure(cfg: Config, pname: str, p: Profile) -> list[str] | None
 
 def _validate(cfg: Config) -> list[str]:
     errors: list[str] = []
+    for ime in cfg.temporary_imes:
+        if not ACTIVITY_RE.fullmatch(ime) or ime.startswith("/"):
+            errors.append(f"temporary_imes: {ime!r} is not package/class")
     for label, expr in (("schedule", cfg.schedule), ("drift_schedule", cfg.drift_schedule)):
         if expr:
             try:
@@ -556,6 +571,8 @@ def to_data(config: Config) -> dict[str, Any]:
     data = config.model_dump(mode="json", exclude_none=True)
     if not config.notify_updates:
         data.pop("notify_updates", None)
+    if config.temporary_imes == DEFAULT_TEMPORARY_IMES:
+        data.pop("temporary_imes", None)
     for app_id, a in config.apps.items():
         if not a.skip:
             data["apps"][app_id].pop("skip", None)

@@ -1474,3 +1474,16 @@ def test_rollback_wrap_up_db_error_keeps_message(env, tmp_path, monkeypatch, cap
     assert run.status == "failed"
     assert run.summary == "SmartTube is now uninstalled; the next apply reinstalls the newest unblocked version"
     assert "cannot re-read tv after the failed rollback" in caplog.text
+
+
+def test_check_with_temporary_ime_active_is_in_sync(env, tmp_path):
+    # Someone typed from a phone: the remote's IME bridge is active, everything else matches the profile.
+    bridge = "com.google.android.tv.remote.service/.ImeBridgeService"
+    adb = up_to_date_adb()
+    adb.replies["settings get secure default_input_method"] = f"{bridge}\n"
+    status, _ = go(env, adb, default_sources(tmp_path), kind="check")
+    assert status == "ok"
+    assert [r.action for r in steps(env[1]).values()] == ["set_ime"]
+    row = status_row(env[1])
+    assert json.loads(row.drift) == [] and row.drift_fp == ""
+    assert any("temporary keyboard" in w for w in json.loads(row.warnings))
