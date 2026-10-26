@@ -58,7 +58,7 @@ def test_sidebar_footer_next_apply(client):
 def test_status_pill_has_text_and_icon(client):
     add_run(client, status="failed")
     t = client.get("/activity").text
-    assert re.search(r'class="pill pill-error"><svg[^>]*aria-hidden="true"[^>]*>.*?</svg>failed</span>', t, re.S)
+    assert re.search(r'class="pill pill-error"><svg[^>]*aria-hidden="true"[^>]*>.*?</svg>failed</span>', t, re.DOTALL)
 
 
 def test_more_page_lists_secondary_sections(client):
