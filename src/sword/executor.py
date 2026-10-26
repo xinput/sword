@@ -696,7 +696,9 @@ def run_device(
         elif runner.final is not None:
             # set by a run that went through, or by a rollback that failed after changing the device
             p, state = runner.final
-            _write_status(session_factory, req.device, lambda s: drift.record(s, req.device, p, state, rid))
+            _write_status(
+                session_factory, req.device, lambda s: drift.record(s, req.device, p, state, rid, config.temporary_imes)
+            )
         # finalize the row first; events (guarded in runner.event) come after
         run.status = status
         run.summary = summary

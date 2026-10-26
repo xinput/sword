@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from sword import config as cfgmod
-from sword.config import Config, ConfigError, is_protected, load, parse, save
+from sword.config import Config, ConfigError, is_protected, load, parse, save, to_data
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "config.shield.yaml"
 
@@ -293,3 +293,26 @@ def test_skip_validation(skip, playstore, msg):
     with pytest.raises(ConfigError) as e:
         parse(_skip_doc(skip, playstore))
     assert msg in "\n".join(e.value.errors)
+
+
+TEMP_BRIDGE = "com.google.android.tv.remote.service/.ImeBridgeService"
+
+
+def test_temporary_imes_default_and_not_written():
+    cfg = parse("devices: []\n")
+    assert cfg.temporary_imes == [TEMP_BRIDGE]
+    assert "temporary_imes" not in to_data(cfg)
+
+
+def test_temporary_imes_empty_list_is_written_and_kept():
+    cfg = parse("temporary_imes: []\n")
+    assert cfg.temporary_imes == []
+    assert to_data(cfg)["temporary_imes"] == []
+    assert parse(yaml.safe_dump(to_data(cfg))).temporary_imes == []
+
+
+@pytest.mark.parametrize("bad", ["com.x", "a b/.C", "/.Only", "com.x/.C;rm"])
+def test_temporary_imes_validation(bad):
+    with pytest.raises(ConfigError) as e:
+        parse(f"temporary_imes: [{bad!r}]\n")
+    assert any("temporary_imes" in m for m in e.value.errors)

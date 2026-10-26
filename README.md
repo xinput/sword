@@ -126,6 +126,15 @@ notify_updates: false            # default false
 - Each device shows one badge: in sync, N drifted, N updates, unreachable or not checked. Drift wins over updates.
   The badge links to the run that wrote the status.
 - The runs page hides empty check runs. Use the toggle to show them.
+- Some keyboards are only temporary. Android switches to the Google TV remote's input bridge when someone types on
+  the TV from a phone, and it often stays active. While a keyboard from `temporary_imes` is active, the switch back
+  to the profile keyboard is not drift: the device stays in sync, no message is sent, and the device page shows a
+  note. Plans and applies still switch back. Default list, written only when you change it; `[]` turns this off:
+
+  ```yaml
+  temporary_imes:
+    - com.google.android.tv.remote.service/.ImeBridgeService
+  ```
 
 ntfy messages (needs `ntfy` in the config) are sent from checks and from the re-plan after a scheduled apply. Manual
 plans send nothing. Each message goes out once per change:

@@ -197,3 +197,45 @@ def test_failed_send_not_marked(session):
 
 def test_send_notices_without_row_is_noop(session):
     send_notices(session, "tv", FakeNotifier(), True)
+
+
+BRIDGE = "com.google.android.tv.remote.service/.ImeBridgeService"
+
+
+def _ime_state(ime: str | None) -> DeviceState:
+    return _state().__class__(**{**_state().__dict__, "default_ime": ime})
+
+
+@pytest.mark.parametrize(
+    "ime",
+    [BRIDGE, "com.google.android.tv.remote.service/com.google.android.tv.remote.service.ImeBridgeService"],
+)
+def test_classify_set_ime_while_temporary_ime_active(ime):
+    step = _step("set_ime", "leankey", before=ime, after="org.liskovsoft.androidtv.rukeyboard")
+    assert classify(step, _ime_state(ime), [BRIDGE]) == "temporary"
+
+
+def test_classify_set_ime_other_ime_or_feature_off_is_drift():
+    step = _step("set_ime", "leankey")
+    assert classify(step, _ime_state("com.google.android.inputmethod.latin/.LatinIME"), [BRIDGE]) == "drift"
+    assert classify(step, _ime_state(BRIDGE), []) == "drift"
+    assert classify(step, _ime_state(None), [BRIDGE]) == "drift"
+
+
+def test_classify_other_steps_ignore_temporary_ime():
+    assert classify(_step("disable_pkg"), _ime_state(BRIDGE), [BRIDGE]) == "drift"
+
+
+def test_record_temporary_ime_is_not_drift_and_sends_no_notice(session):
+    ime_step = _step("set_ime", "leankey", before=BRIDGE, after="org.liskovsoft.androidtv.rukeyboard")
+    row = record(session, "dev", Plan(steps=[ime_step]), _ime_state(BRIDGE), 1, [BRIDGE])
+    assert json.loads(row.drift) == []
+    assert row.drift_fp == ""
+    assert any("temporary keyboard" in w and BRIDGE in w for w in json.loads(row.warnings))
+    assert notices(row, notify_updates=True) == []
+
+
+def test_record_without_temporary_list_keeps_drift(session):
+    ime_step = _step("set_ime", "leankey", before=BRIDGE)
+    row = record(session, "dev", Plan(steps=[ime_step]), _ime_state(BRIDGE), 1)
+    assert [e["action"] for e in json.loads(row.drift)] == ["set_ime"]

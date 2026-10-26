@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
+from sword.config import full_component
 from sword.db import DeviceStatus, _now
 from sword.notify import Notifier, Priority
 from sword.planner import Plan, Step
@@ -15,11 +17,22 @@ from sword.state import DeviceState
 _MAX_LINES = 5
 
 
-def classify(step: Step, state: DeviceState) -> Literal["drift", "update"]:
-    """An install of an app that is already on the device is an update; everything else is drift."""
+def classify(
+    step: Step, state: DeviceState, temporary_imes: Collection[str] = ()
+) -> Literal["drift", "update", "temporary"]:
+    """An install of an app that is already on the device is an update; everything else is drift.
+
+    Switching back from a temporary input method (`temporary_imes`) is neither: the next apply does it anyway.
+    """
     if step.action == "install_apk" and step.data.get("package") in state.installed:
         return "update"
+    if step.action == "set_ime" and state.default_ime and _is_temporary(state.default_ime, temporary_imes):
+        return "temporary"
     return "drift"
+
+
+def _is_temporary(ime: str, temporary_imes: Collection[str]) -> bool:
+    return full_component(ime) in {full_component(t) for t in temporary_imes}
 
 
 def fingerprint(steps: list[Step]) -> str:
@@ -38,15 +51,24 @@ def _entry(step: Step) -> dict[str, Any]:
     }
 
 
-def record(session: Session, device: str, plan: Plan, state: DeviceState, run_id: int) -> DeviceStatus:
-    drift = [s for s in plan.steps if classify(s, state) == "drift"]
-    updates = [s for s in plan.steps if classify(s, state) == "update"]
+def record(
+    session: Session, device: str, plan: Plan, state: DeviceState, run_id: int, temporary_imes: Collection[str] = ()
+) -> DeviceStatus:
+    kinds = {s.id: classify(s, state, temporary_imes) for s in plan.steps}
+    drift = [s for s in plan.steps if kinds[s.id] == "drift"]
+    updates = [s for s in plan.steps if kinds[s.id] == "update"]
+    warnings = list(plan.warnings)
+    warnings += [
+        f"temporary keyboard {state.default_ime} active; the next apply sets {s.after or s.target}"
+        for s in plan.steps
+        if kinds[s.id] == "temporary"
+    ]
     row = session.get(DeviceStatus, device) or DeviceStatus(device=device)
     row.checked_at = _now()
     row.reachable = True
     row.drift = json.dumps([_entry(s) for s in drift])
     row.updates = json.dumps([_entry(s) for s in updates])
-    row.warnings = json.dumps(plan.warnings)
+    row.warnings = json.dumps(warnings)
     row.drift_fp = fingerprint(drift)
     row.update_fp = fingerprint(updates)
     row.last_run_id = run_id
