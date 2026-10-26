@@ -24,7 +24,8 @@
   {% if here != "/sdcard" %}<option value="{{ here.rsplit('/', 1)[0] }}">{% endif %}
   {% for f in folders %}<option value="{{ f }}">{% endfor %}
 </datalist>
-<table class="cards">
+<div class="table-wrap">
+<table class="stack-sm">
 <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr></thead>
 <tbody>
 {% for e in entries %}
@@ -61,8 +62,9 @@
     </details>
   </td>
 </tr>
-{% else %}<tr><td>Empty folder.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="9">Empty folder.</td></tr>{% endfor %}
 </tbody>
 </table>
+</div>
 {% endif %}
 </div>

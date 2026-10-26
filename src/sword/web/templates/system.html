@@ -1,9 +1,11 @@
 {% extends "base.html" %}
-{% block title %}Config - S.W.O.R.D.{% endblock %}
+{% block title %}System - S.W.O.R.D.{% endblock %}
+{% block header %}<header class="page-head"><div class="title"><h1>System</h1><p>Schedule, drift checks, notifications, protected packages, import and export</p></div></header>{% endblock %}
 {% block content %}
-<h1>Config</h1>
 {% include "partials/errors.html" %}
+<div class="grid">
 {% if config %}
+<section class="card">
 <h2>Schedule</h2>
 <form class="stack" method="post" action="/config/schedule">
   <label>Cron expression (empty = off)
@@ -12,17 +14,21 @@
   <p>Next run: <strong>{{ next_run.strftime("%Y-%m-%d %H:%M %Z") if next_run else "off" }}</strong></p>
   <button class="primary">Save schedule</button>
 </form>
+</section>
 
+<section class="card">
 <h2>Drift check</h2>
 <form class="stack" method="post" action="/config/drift">
   <label>Cron expression (empty = off)
     <input name="drift_schedule" value="{{ form.drift_schedule if form.drift_schedule is defined else (config.drift_schedule or '') }}" placeholder="0 */6 * * *">
   </label>
-  <label><input type="checkbox" name="notify_updates" value="1"{% if (form.notify_updates if form.notify_updates is defined else config.notify_updates) %} checked{% endif %}> Notify about available updates</label>
+  <label class="check"><input type="checkbox" name="notify_updates" value="1"{% if (form.notify_updates if form.notify_updates is defined else config.notify_updates) %} checked{% endif %}> Notify about available updates</label>
   <p>Next check: <strong>{{ next_check.strftime("%Y-%m-%d %H:%M %Z") if next_check else "off" }}</strong></p>
   <button class="primary">Save drift check</button>
 </form>
+</section>
 
+<section class="card">
 <h2>Notifications (ntfy)</h2>
 <form class="stack" method="post" action="/config/ntfy">
   <label>Topic URL (empty = off)
@@ -34,18 +40,28 @@
   <small>The token itself is never stored or shown.</small>
   <button class="primary">Save ntfy</button>
 </form>
-<form class="inline" method="post" action="/config/ntfy/test"><p><button>Send test notification</button></p></form>
+<form class="inline" method="post" action="/config/ntfy/test"><button>Send test notification</button></form>
+</section>
 
+<section class="card">
+<h2>Temporary keyboards</h2>
+<p class="hint">Input methods a remote or app switches to for a moment. Drift checks ignore them; Apply switches back.</p>
+<ul>{% for ime in config.temporary_imes %}<li><code>{{ ime }}</code></li>{% else %}<li>none</li>{% endfor %}</ul>
+</section>
+
+<section class="card wide">
 <h2>Protected packages</h2>
-<p>These are never disabled or uninstalled. Built in: {% for p in floor %}<code>{{ p }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+<p class="hint">These are never disabled or uninstalled. Built in: {% for p in floor %}<code>{{ p }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
 <form class="stack wide" method="post" action="/config/protected">
-  <label>One package per line (a trailing <code>.*</code> matches a prefix)
+  <label>One package per line (a trailing <code class="nowrap">.*</code> matches a prefix)
     <textarea name="protected" rows="8">{{ form.protected if form.protected is defined else config.protected|join("\n") }}</textarea>
   </label>
   <button class="primary">Save protected list</button>
 </form>
+</section>
 {% endif %}
 
+<section class="card">
 <h2>Export and import</h2>
 <p><a class="btn" href="/config/export">Download config.yaml</a></p>
 <form class="stack" method="post" action="/config/import" enctype="multipart/form-data" data-confirm="Replace the current config with the uploaded file?">
@@ -54,4 +70,6 @@
   </label>
   <button class="danger">Import</button>
 </form>
+</section>
+</div>
 {% endblock %}

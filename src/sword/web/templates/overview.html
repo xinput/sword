@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/pill.html" import run_kind %}
+{% block title %}Overview - S.W.O.R.D.{% endblock %}
+{% block header %}
+<header class="page-head">
+  <div class="title">
+    <h1>Overview</h1>
+    <p>{{ cards|length }} device{{ "" if cards|length == 1 else "s" }}{% if profiles %} · profile {{ profiles|map(attribute="name")|join(", ") }}{% endif %} · last check {{ last_check|when if last_check else "never" }}</p>
+  </div>
+  <div class="actions">
+    <form class="inline" method="post" action="/runs/all?kind=check"><button>Check all</button></form>
+    <form class="inline head-actions" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
+    <form class="inline head-actions" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
+  </div>
+</header>
+{% endblock %}
+{% block content %}
+{% if next_apply %}<p class="note info">{{ icon("calendar", 18) }}<span>Next apply <strong>{{ next_apply.strftime("%a, %-d %b · %H:%M") }}</strong></span></p>{% endif %}
+<section aria-label="Devices" class="grid">
+{% for c in cards %}{% set dev_url = "/devices/" ~ c.device.name|urlencode %}
+  <article class="card device-card">
+    <div class="head">
+      <div class="avatar">{{ icon("device", 26) }}</div>
+      <div class="who">
+        <a href="{{ dev_url }}">{{ c.device.name }}</a>
+        <span>{{ [c.snapshot.model if c.snapshot and c.snapshot.model else None, c.device.room]|select|join(" · ") or c.device.host }}</span>
+      </div>
+      {% with b=c.badge %}{% include "partials/badge.html" %}{% endwith %}
+    </div>
+    <dl class="mini" hx-get="{{ dev_url }}/card/live" hx-trigger="load, every 30s [document.visibilityState === 'visible']" hx-swap="outerHTML">
+      <div><dt>Foreground</dt><dd>&hellip;</dd></div>
+      <div><dt>CPU / GPU</dt><dd>&hellip;</dd></div>
+      <div><dt>Storage</dt><dd>&hellip;</dd></div>
+      <div><dt>Network</dt><dd>&hellip;</dd></div>
+    </dl>
+    <dl class="mini">
+      <div><dt>Firmware</dt><dd>{{ c.snapshot.firmware if c.snapshot and c.snapshot.firmware else "–" }}</dd></div>
+      <div><dt>Last run</dt><dd>{% if c.last %}<a href="/runs/{{ c.last.id }}">{{ c.last.kind|capitalize }} · {{ c.last.started_at|when }}</a>{% else %}–{% endif %}</dd></div>
+    </dl>
+    {% if c.reason %}<p class="note">{{ icon("warn", 18) }}<span>{{ c.reason }}</span></p>{% endif %}
+    <div class="actions fill">
+      <form method="post" action="{{ dev_url }}/run?kind=check"><button>Check</button></form>
+      <form method="post" action="{{ dev_url }}/run?kind=plan"><button>Plan</button></form>
+      <form method="post" action="{{ dev_url }}/run?kind=apply"><button class="primary">Apply</button></form>
+    </div>
+  </article>
+{% else %}
+  <div class="card"><p>No devices yet. <a href="/devices">Add a device</a>.</p></div>
+{% endfor %}
+</section>
+
+<div class="grid">
+<section class="card" aria-labelledby="act">
+  <div class="card-head"><h2 id="act">Recent activity</h2><a href="/activity">All runs</a></div>
+  <ol class="list">
+  {% for a in recent %}{% set kind = run_kind(a.run.status) %}
+    <li>
+      <span class="icon-box {{ kind if kind != 'muted' else '' }}">{{ icon({"plan": "plan", "check": "check", "backup": "backup", "restore": "backups"}.get(a.run.kind, "ok"), 16) }}</span>
+      <a class="grow" href="/runs/{{ a.run.id }}"><span>{{ a.run.kind|capitalize }} on {{ a.run.device }}</span><span class="sub">{{ a.summary }}</span></a>
+      <span class="when">{{ a.run.started_at|when }}</span>
+    </li>
+  {% else %}<li>No runs yet.</li>{% endfor %}
+  </ol>
+</section>
+{% for p in profiles %}{% set purl = "/profiles/" ~ p.name|urlencode %}
+<section class="card">
+  <h2>Profile {{ p.name }}</h2>
+  <div class="tile-grid">
+    <a class="tile" href="{{ purl }}/debloat"><span class="value">{{ p.disabled }}</span><span class="label">disabled</span></a>
+    <a class="tile" href="{{ purl }}/debloat"><span class="value">{{ p.removed }}</span><span class="label">removed</span></a>
+    <a class="tile" href="{{ purl }}/apps"><span class="value">{{ p.apps }}</span><span class="label">apps</span></a>
+    <a class="tile" href="{{ purl }}/settings"><span class="value">{{ p.settings }}</span><span class="label">settings</span></a>
+  </div>
+</section>
+{% endfor %}
+</div>
+{% endblock %}

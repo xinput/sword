@@ -1,36 +1,29 @@
 {% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
 {% block title %}Run #{{ run.id }} - S.W.O.R.D.{% endblock %}
+{% set names = names_for(config) %}
+{% block crumbs %}<nav class="crumbs" aria-label="Breadcrumb"><a href="/activity">Activity</a> <span aria-hidden="true">/</span> Run #{{ run.id }}</nav>{% endblock %}
+{% block header %}
+<header class="page-head">
+  <div class="title">
+    <div class="title-row"><h1>{{ run.kind|capitalize }} on <a href="/devices/{{ run.device|urlencode }}">{{ run.device }}</a></h1>
+      <span id="run-status">{% with status=run.status %}{% include "partials/status.html" %}{% endwith %}</span></div>
+    <p>Run #{{ run.id }} · {{ run.trigger }} · started {{ run.started_at|ts }}{% if run.finished_at %} · finished {{ run.finished_at|ts }}{% endif %}</p>
+  </div>
+</header>
+{% endblock %}
 {% block content %}
-<h1>Run #{{ run.id }}: {{ run.kind }} on <a href="/devices/{{ run.device|urlencode }}">{{ run.device }}</a></h1>
-<dl class="facts">
-  <dt>Status</dt><dd id="run-status">{% with status=run.status %}{% include "partials/status.html" %}{% endwith %}</dd>
-  <dt>Trigger</dt><dd>{{ run.trigger }}</dd>
-  <dt>Started</dt><dd>{{ run.started_at|ts }}</dd>
-  <dt>Finished</dt><dd>{{ run.finished_at|ts }}</dd>
-  <dt>Summary</dt><dd>{{ run.summary or "–" }}</dd>
-</dl>
+{% if run.summary %}<p>{{ run.summary }}</p>{% endif %}
 
 {% if run.status == "running" %}
+<section class="card">
 <h2>Live output</h2>
-<pre class="log" id="live" aria-live="polite"></pre>
-<script>
-(function () {
-  var live = document.getElementById("live");
-  var es = new EventSource("/runs/{{ run.id }}/events");
-  es.onmessage = function (e) {
-    var ev = JSON.parse(e.data), line = document.createElement("div");
-    line.className = "lvl-" + ev.level;
-    line.textContent = ev.ts.slice(11, 19) + " " + ev.message;
-    live.appendChild(line);
-    live.scrollTop = live.scrollHeight;
-  };
-  es.addEventListener("end", function () { es.close(); location.reload(); });
-  es.onerror = function () { es.close(); };
-})();
-</script>
+<pre class="log" id="live" aria-live="polite" data-events="/runs/{{ run.id }}/events"></pre>
+</section>
 {% endif %}
 
 {% if restore %}
+<section class="card">
 <h2>Apply this restore</h2>
 <form class="stack" method="post" action="/devices/{{ run.device|urlencode }}/restore" data-confirm="Apply this restore to {{ run.device }}?">
   <input type="hidden" name="source" value="{{ restore.source }}">
@@ -40,24 +33,27 @@
   <p>Source: {{ restore.source }}{% if restore.backup %} ({{ restore.backup }}){% endif %}{% if restore.include_ota %}, including com.nvidia.ota{% endif %}</p>
   <button class="primary">Apply this restore</button>
 </form>
+</section>
 {% endif %}
 
+<section class="card">
 <h2>Steps</h2>
-<table class="cards">
-<thead><tr><th>#</th><th>Action</th><th>Target</th><th>Before</th><th>After</th><th>Status</th><th>ms</th></tr></thead>
+<div class="table-wrap">
+<table class="stack-sm">
+<thead><tr><th>#</th><th>Step</th><th>Before → after</th><th>Status</th><th>ms</th></tr></thead>
 <tbody>
 {% for s in steps %}
 <tr>
   <td data-label="#">{{ s.seq }}</td>
-  <td data-label="Action">{{ s.action }}</td>
-  <td data-label="Target">{{ s.target }}</td>
-  <td data-label="Before">{{ s.before or "–" }}</td>
-  <td data-label="After">{{ s.after or "–" }}</td>
-  <td data-label="Status">{% with status=s.status %}{% include "partials/status.html" %}{% endwith %}</td>
+  <td class="nolabel"><div class="pkg"><span>{{ describe_step(s.action, s.target, s.after, names) }}</span><code class="mono muted">{{ s.action }}</code> <code class="mono muted">{{ s.target }}</code></div></td>
+  <td class="nolabel"><span class="fromto"><code class="chip-from">{{ display_value(s.before, names) }}</code> {{ icon("arrow", 14) }} <code class="chip-to">{{ display_value(s.after, names) }}</code></span></td>
+  <td class="nolabel">{% with status=s.status %}{% include "partials/status.html" %}{% endwith %}</td>
   <td data-label="ms">{{ s.duration_ms }}</td>
 </tr>
-{% if s.output %}<tr><td colspan="7"><pre class="log">{{ s.output }}</pre></td></tr>{% endif %}
-{% else %}<tr><td>No steps recorded.</td></tr>{% endfor %}
+{% if s.output %}<tr><td colspan="5"><pre class="log">{{ s.output }}</pre></td></tr>{% endif %}
+{% else %}<tr><td colspan="5">No steps recorded.</td></tr>{% endfor %}
 </tbody>
 </table>
+</div>
+</section>
 {% endblock %}

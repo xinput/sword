@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% set purl = "/profiles/" ~ pname|urlencode %}
+{% macro marker(r) %}{% if r.marker %} <span class="marker {{ r.marker }}">{{ r.marker }}</span>{% endif %}{% endmacro %}
+{% block crumbs %}<nav class="crumbs" aria-label="Breadcrumb"><a href="/profiles">Profiles</a> <span aria-hidden="true">/</span> {{ pname }}</nav>{% endblock %}
+{% block header %}
+<header class="page-head">
+  <div class="title">
+    <h1>{{ pname }}</h1>
+    <p>{% if child %}Extends <a href="/profiles/{{ parent|urlencode }}">{{ parent }}</a>{% else %}Base profile{% endif %} · {% if used_by %}used by {{ used_by|join(" and ") if used_by|length < 3 else used_by|join(", ") }}{% else %}not used by any device{% endif %}</p>
+  </div>
+  <div class="actions">
+    <details class="menu">
+      <summary class="btn">Copy profile</summary>
+      <div class="menu-body wide">
+        <form class="stack" method="post" action="{{ purl }}/copy">
+          <label>New name <input name="new_name" required></label>
+          <label>Mode
+            <select name="mode">
+              <option value="independent">independent (full copy)</option>
+              {% if not child %}<option value="extends">extends (inherit from {{ pname }})</option>{% endif %}
+            </select>
+          </label>
+          <button class="primary">Copy</button>
+        </form>
+      </div>
+    </details>
+    <details class="menu">
+      <summary class="btn btn-icon" aria-label="More actions: delete profile">{{ icon("dots") }}</summary>
+      <div class="menu-body">
+        <form method="post" action="{{ purl }}/delete" data-confirm="Delete profile {{ pname }}?"><button class="danger">Delete profile</button></form>
+      </div>
+    </details>
+  </div>
+</header>
+{% endblock %}
+{% block tabs %}
+<nav class="tabs" aria-label="Profile sections">
+{% for key, label in (("debloat", "Debloat"), ("apps", "Apps"), ("settings", "Settings"), ("keyboard", "Keyboard & launcher")) %}
+  <a href="{{ purl }}/{{ key }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}{% if key in counts %} <span class="count">{{ counts[key] }}</span>{% endif %}</a>
+{% endfor %}
+</nav>
+{% endblock %}

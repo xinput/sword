@@ -1,0 +1,32 @@
+# One-line notes per package, shown on the Debloat tab (config.yaml comments do not survive a web save).
+# Seeded from the comments in examples/config.shield.yaml.
+android.autoinstalls.config.nvidia: Promo apps that NVIDIA installs after updates
+com.android.dreams.basic: Basic screensaver; the Jellyfin screensaver is used
+com.android.gallery3d: Galerie
+com.android.hotwordenrollment: Voice search / Assistant (the remote's mic button stops working)
+com.android.printspooler: Printing
+com.google.android.apps.mediashell: Chromecast built-in
+com.google.android.backdrop: Google Ambient mode screensaver
+com.google.android.feedback: Telemetry, diagnostics, feedback
+com.google.android.katniss: Voice search / Assistant (the remote's mic button stops working)
+com.google.android.leanbacklauncher.recommendations: Ads and recommendations
+com.google.android.tv: Live Channels (no tuner or channel source is used)
+com.google.android.tv.bugreportsender: Telemetry, diagnostics, feedback
+com.google.android.tvrecommendations: Sponsored/recommended rows
+com.google.android.youtube.tv: Official YouTube; SmartTube replaces it, but YouTube casting needs it
+com.nvidia.SHIELD.Platform.Analyzer: Telemetry, diagnostics, feedback
+com.nvidia.diagtools: Telemetry, diagnostics, feedback
+com.nvidia.enhancedlogging: Telemetry, diagnostics, feedback
+com.nvidia.factorybundling: Promo apps that NVIDIA installs after updates
+com.nvidia.feedback: Telemetry, diagnostics, feedback
+com.nvidia.hotwordsetup: Voice search / Assistant (the remote's mic button stops working)
+com.nvidia.nvgamecast: NVIDIA Games / GeForce NOW, GameStream casting
+com.nvidia.osc: NVIDIA performance overlay (quick settings tile, starts at boot)
+com.nvidia.ota: 'Firmware updates: the Shields stay on 8.2.3 on purpose (no update prompts, no accidental update)'
+com.nvidia.shield.ask: Voice search / Assistant (the remote's mic button stops working)
+com.nvidia.shield.remotediagnostic: Telemetry, diagnostics, feedback
+com.nvidia.shield.welcome: Promo apps that NVIDIA installs after updates
+com.nvidia.shieldbeta: Telemetry, diagnostics, feedback
+com.nvidia.stats: Telemetry, diagnostics, feedback
+com.nvidia.tegrazone3: NVIDIA Games / GeForce NOW, GameStream casting
+org.mozilla.tv.firefox: 'Firefox for Fire TV, unmaintained; TV Bro replaces it. Not a system app: restore cannot bring it back'

@@ -33,13 +33,13 @@ def test_runs_list_and_filters(make_client) -> None:
     client = make_client()
     a, b = seed(client)
     link_a, link_b = f'href="/runs/{a}"', f'href="/runs/{b}"'
-    r = client.get("/runs")
+    r = client.get("/activity")
     assert link_a in r.text and link_b in r.text
-    r = client.get("/runs?device=Lounge")
+    r = client.get("/activity?device=Lounge")
     assert link_a in r.text and link_b not in r.text
-    r = client.get("/runs?status=failed")
+    r = client.get("/activity?status=failed")
     assert link_b in r.text and link_a not in r.text
-    r = client.get("/runs?trigger=schedule")
+    r = client.get("/activity?trigger=schedule")
     assert link_b in r.text and link_a not in r.text
     assert "Plan all" in r.text and "Apply all" in r.text
 
@@ -56,7 +56,7 @@ def test_run_detail_shows_steps(make_client) -> None:
 def test_run_all_starts_one_run_per_device(make_client) -> None:
     client = make_client()
     r = client.post("/runs/all?kind=plan")
-    assert r.status_code == 303 and r.headers["location"] == "/runs"
+    assert r.status_code == 303 and r.headers["location"] == "/activity"
     with state(client).sessions() as s:
         from sqlalchemy import select
 
@@ -109,14 +109,14 @@ def seed_checks(client):
 def test_runs_hides_empty_checks_by_default(make_client) -> None:
     client = make_client()
     empty, full = seed_checks(client)
-    r = client.get("/runs")
+    r = client.get("/activity")
     assert f'href="/runs/{full}"' in r.text and f'href="/runs/{empty}"' not in r.text
 
 
 def test_runs_show_checks_toggle(make_client) -> None:
     client = make_client()
     empty, full = seed_checks(client)
-    r = client.get("/runs?show_checks=1")
+    r = client.get("/activity?show_checks=1")
     assert f'href="/runs/{full}"' in r.text and f'href="/runs/{empty}"' in r.text
     assert "Show empty checks" in r.text
 
@@ -124,7 +124,7 @@ def test_runs_show_checks_toggle(make_client) -> None:
 def test_runs_kind_filter(make_client) -> None:
     client = make_client()
     a, b = seed(client)
-    r = client.get("/runs?kind=apply")
+    r = client.get("/activity?kind=apply")
     assert f'href="/runs/{b}"' in r.text and f'href="/runs/{a}"' not in r.text
 
 
@@ -136,12 +136,12 @@ def test_failed_empty_check_stays_visible(make_client) -> None:
         s.add(failed)
         s.commit()
         failed = failed.id
-    r = client.get("/runs")
+    r = client.get("/activity")
     assert f'href="/runs/{failed}"' in r.text and f'href="/runs/{empty}"' not in r.text
 
 
 def test_kind_check_filter_shows_empty_checks(make_client) -> None:
     client = make_client()
     empty, full = seed_checks(client)
-    r = client.get("/runs?kind=check")
+    r = client.get("/activity?kind=check")
     assert f'href="/runs/{empty}"' in r.text and f'href="/runs/{full}"' in r.text

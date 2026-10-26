@@ -517,7 +517,7 @@ def test_rollback_submit_blocks_then_starts_runs(rb) -> None:
         "/apps/smarttube/rollback",
         data={"target": "29.0", "device": ["Lounge", "Study"], "block": "1", "allow_data_loss": "1"},
     )
-    assert r.status_code == 303 and r.headers["location"] == "/runs"
+    assert r.status_code == 303 and r.headers["location"] == "/activity"
     assert yaml.safe_load(state(rb).settings.config_path.read_text())["apps"]["smarttube"]["skip"] == ["30.0"]
     (reqs,) = calls
     assert [(q.kind, q.device, q.trigger) for q in reqs] == [
@@ -547,7 +547,7 @@ def test_rollback_submit_busy_device_reported(rb) -> None:
     patch_start(rb, busy={"Study"})
     r = rb.post("/apps/smarttube/rollback", data={"target": "29.0", "device": ["Lounge", "Study"]})
     assert r.status_code == 303
-    page = rb.get("/runs")
+    page = rb.get("/activity")
     assert "Study" in page.text and "busy" in page.text
 
 

@@ -4,13 +4,15 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
+from sqlalchemy.orm import Session
 
-from sword.config import Config, ConfigError, Device
+from sword.config import Config, ConfigError, Device, full_component, resolve_profile
 from sword.db import DeviceStatus, Run, Snapshot, StepRow
 from sword.executor import RunRequest
 from sword.runs import RunBusy
-from sword.web.deps import AppState, get_state, redirect, render, require_config
+from sword.web import labels
+from sword.web.deps import AppState, ConfigInvalid, get_state, redirect, render, require_config
 
 router = APIRouter()
 RunKind = Literal["plan", "apply", "backup", "check"]
@@ -36,8 +38,85 @@ def _badge_ctx(row: DeviceStatus | None) -> dict:
 
 
 @router.get("/")
-def index() -> Response:
-    return redirect("/devices")
+def overview(request: Request) -> Response:
+    st = get_state(request)
+    config = st.config
+    if config is None:
+        return render(request, "overview.html", cards=[], recent=[], profiles=[], last_check=None)
+    names = labels.names_for(config)
+    cards = []
+    with st.sessions() as s:
+        for d in config.devices:
+            status = s.get(DeviceStatus, d.name)
+            last = s.scalars(select(Run).where(Run.device == d.name).order_by(Run.id.desc())).first()
+            plan, steps = pending_steps(s, st, d.name)
+            cards.append(
+                {
+                    "device": d,
+                    "badge": _badge_ctx(status),
+                    "snapshot": latest_snapshot(s, d.name),
+                    "last": last,
+                    "pending": None if plan is None else len(steps),
+                    "reason": labels.drift_reason(json.loads(status.drift) if status else [], names),
+                }
+            )
+        q = select(Run).order_by(Run.id.desc()).limit(8)
+        # same rule as Activity: checks that found nothing would drown the feed
+        q = q.where((Run.kind != "check") | (Run.status != "ok") | exists().where(StepRow.run_id == Run.id))
+        recent = []
+        for r in s.scalars(q):
+            planned = list(s.scalars(select(StepRow).where(StepRow.run_id == r.id, StepRow.status == "planned")))
+            recent.append({"run": r, "summary": labels.run_summary(r, planned, names)})
+        last_check = s.scalar(select(func.max(DeviceStatus.checked_at)))
+    profiles = []
+    for pname in dict.fromkeys(d.profile for d in config.devices):
+        prof = resolve_profile(config, pname)
+        counts = {"disabled": len(prof.disable), "removed": len(prof.uninstall), "apps": len(prof.apps)}
+        profiles.append({"name": pname, **counts, "settings": len(prof.settings)})
+    return render(request, "overview.html", cards=cards, recent=recent, profiles=profiles, last_check=last_check)
+
+
+def latest_snapshot(s: Session, name: str) -> Snapshot | None:
+    return s.scalars(
+        select(Snapshot).where(Snapshot.device == name).order_by(Snapshot.taken_at.desc(), Snapshot.id.desc())
+    ).first()
+
+
+def pending_steps(s: Session, st: AppState, name: str) -> tuple[Run | None, list[StepRow]]:
+    """The latest normal plan of a device and its still planned steps.
+
+    A restore plan lists the way back, not changes the profile still needs, so it is skipped.
+    """
+    plan = next(
+        (
+            r
+            for r in s.scalars(select(Run).where(Run.device == name, Run.kind == "plan").order_by(Run.id.desc()))
+            if st.manager.restore_spec(r.id) is None
+        ),
+        None,
+    )
+    if plan is None:
+        return None, []
+    steps = s.scalars(
+        select(StepRow).where(StepRow.run_id == plan.id, StepRow.status == "planned").order_by(StepRow.seq)
+    )
+    return plan, list(steps)
+
+
+def device_frame(st: AppState, device: Device) -> dict:
+    """Context of the device header and tabs, shared by every device tab."""
+    with st.sessions() as s:
+        snap = latest_snapshot(s, device.name)
+        last = s.scalars(select(Run).where(Run.device == device.name).order_by(Run.id.desc())).first()
+        plan, steps = pending_steps(s, st, device.name)
+        badge_ctx = _badge_ctx(s.get(DeviceStatus, device.name))
+    return {
+        "device": device,
+        "badge": badge_ctx,
+        "online": None if last is None else last.status != "unreachable",
+        "snapshot": snap,
+        "pending": None if plan is None else len(steps),
+    }
 
 
 def _device_rows(st: AppState) -> list[dict]:
@@ -46,28 +125,10 @@ def _device_rows(st: AppState) -> list[dict]:
         return rows
     with st.sessions() as s:
         for d in st.config.devices:
-            snap = s.scalars(
-                select(Snapshot).where(Snapshot.device == d.name).order_by(Snapshot.taken_at.desc(), Snapshot.id.desc())
-            ).first()
+            snap = latest_snapshot(s, d.name)
             last = s.scalars(select(Run).where(Run.device == d.name).order_by(Run.id.desc())).first()
-            # the latest normal plan: a restore plan lists the way back, not changes the profile still needs
-            plan = next(
-                (
-                    r
-                    for r in s.scalars(
-                        select(Run).where(Run.device == d.name, Run.kind == "plan").order_by(Run.id.desc())
-                    )
-                    if st.manager.restore_spec(r.id) is None
-                ),
-                None,
-            )
-            pending = None
-            if plan is not None:
-                pending = s.scalar(
-                    select(func.count())
-                    .select_from(StepRow)
-                    .where(StepRow.run_id == plan.id, StepRow.status == "planned")
-                )
+            plan, steps = pending_steps(s, st, d.name)
+            pending = None if plan is None else len(steps)
             online = "–" if last is None else ("no" if last.status == "unreachable" else "yes")
             # only configured devices are listed, so a removed device's status row never shows
             badge_ctx = _badge_ctx(s.get(DeviceStatus, d.name))
@@ -95,14 +156,17 @@ def add_device(
     profile: Annotated[str, Form()],
     _: Annotated[Config, Depends(require_config)],
     port: Annotated[int, Form()] = 5555,
+    room: Annotated[str, Form()] = "",
 ) -> Response:
     st = get_state(request)
     try:
         st.update_config(
-            lambda c: _with(c, lambda c: c.devices.append(Device(name=name, host=host, port=port, profile=profile)))
+            lambda c: _with(
+                c, lambda c: c.devices.append(Device(name=name, host=host, port=port, profile=profile, room=room))
+            )
         )
     except ConfigError as e:
-        form = {"name": name, "host": host, "port": port, "profile": profile}
+        form = {"name": name, "host": host, "port": port, "profile": profile, "room": room}
         return _list_page(request, 400, e.errors, form)
     return redirect("/devices", f"added device {name}")
 
@@ -114,9 +178,7 @@ def _with(c: Config, fn) -> Config:
 
 def _snapshot_and_runs(st: AppState, name: str):
     with st.sessions() as s:
-        snap = s.scalars(
-            select(Snapshot).where(Snapshot.device == name).order_by(Snapshot.taken_at.desc(), Snapshot.id.desc())
-        ).first()
+        snap = latest_snapshot(s, name)
         runs = list(s.scalars(select(Run).where(Run.device == name).order_by(Run.id.desc()).limit(20)))
         status = s.get(DeviceStatus, name)
         drift = json.loads(status.drift) if status else []
@@ -127,23 +189,62 @@ def _snapshot_and_runs(st: AppState, name: str):
         return snap, runs, ctx
 
 
-def _detail_page(request: Request, name: str, status_code: int = 200, errors: list[str] | None = None):
-    st = get_state(request)
+def _device_or_404(st: AppState, name: str) -> Device:
     if st.config is None:
-        raise HTTPException(404, "unknown device")
+        raise ConfigInvalid
     try:
-        device = st.config.device(name)
+        return st.config.device(name)
     except KeyError:
         raise HTTPException(404, "unknown device") from None
-    snap, runs, status = _snapshot_and_runs(st, name)
-    return render(
-        request, "device.html", status_code, device=device, snapshot=snap, runs=runs, status=status, errors=errors or []
-    )
 
 
 @router.get("/devices/{name}")
 def device_detail(request: Request, name: str) -> Response:
-    return _detail_page(request, name)
+    st = get_state(request)
+    device = _device_or_404(st, name)
+    snap, runs, status = _snapshot_and_runs(st, name)
+    with st.sessions() as s:
+        plan, steps = pending_steps(s, st, name)
+    config = st.config
+    assert config is not None
+    prof = resolve_profile(config, device.profile)
+    return render(
+        request,
+        "device.html",
+        **device_frame(st, device),
+        tab="overview",
+        runs=runs[:5],
+        status=status,
+        plan=plan,
+        steps=steps,
+        names=labels.names_for(config),
+        temporary_ime=bool(
+            snap and snap.ime and full_component(snap.ime) in {full_component(i) for i in config.temporary_imes}
+        ),
+        profile_apps=[config.apps[a].name for a in prof.apps if a in config.apps],
+    )
+
+
+@router.get("/devices/{name}/history")
+def device_history(request: Request, name: str) -> Response:
+    st = get_state(request)
+    device = _device_or_404(st, name)
+    with st.sessions() as s:
+        runs = list(s.scalars(select(Run).where(Run.device == name).order_by(Run.id.desc()).limit(50)))
+    return render(request, "device_history.html", **device_frame(st, device), tab="history", runs=runs)
+
+
+def _settings_page(request: Request, name: str, status_code: int = 200, errors: list[str] | None = None):
+    st = get_state(request)
+    device = _device_or_404(st, name)
+    return render(
+        request, "device_settings.html", status_code, **device_frame(st, device), tab="settings", errors=errors or []
+    )
+
+
+@router.get("/devices/{name}/settings")
+def device_settings(request: Request, name: str) -> Response:
+    return _settings_page(request, name)
 
 
 @router.post("/devices/{name}/edit")
@@ -155,6 +256,7 @@ def edit_device(
     profile: Annotated[str, Form()],
     cfgd: Annotated[Config, Depends(require_config)],
     port: Annotated[int, Form()] = 5555,
+    room: Annotated[str, Form()] = "",
 ) -> Response:
     st = get_state(request)
     try:
@@ -164,15 +266,16 @@ def edit_device(
 
     def edit(c: Config) -> Config:
         c.devices = [
-            Device(name=new_name, host=host, port=port, profile=profile) if d.name == name else d for d in c.devices
+            Device(name=new_name, host=host, port=port, profile=profile, room=room) if d.name == name else d
+            for d in c.devices
         ]
         return c
 
     try:
         st.update_config(edit)
     except ConfigError as e:
-        return _detail_page(request, name, 400, e.errors)
-    return redirect(f"/devices/{quote(new_name, safe='')}", "device saved")
+        return _settings_page(request, name, 400, e.errors)
+    return redirect(f"/devices/{quote(new_name, safe='')}/settings", "device saved")
 
 
 @router.post("/devices/{name}/delete")

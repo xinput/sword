@@ -1,0 +1,78 @@
+from typing import get_args
+
+from sword import planner
+from sword.web.labels import ACTION_LABELS, describe, display, run_summary
+
+NAMES = {"org.liskovsoft.androidtv.rukeyboard": "LeanKey", "org.smarttube.stable": "SmartTube"}
+LEANKEY = "org.liskovsoft.androidtv.rukeyboard/.ime.LeanbackImeService"
+
+
+def test_labels_cover_every_planner_action():
+    assert set(ACTION_LABELS) == set(get_args(planner.Action))
+
+
+def test_describe_set_ime_uses_app_name():
+    assert describe("set_ime", "ime", LEANKEY, NAMES) == "Set keyboard to LeanKey"
+
+
+def test_describe_install_with_version():
+    assert describe("install_apk", "org.smarttube.stable", "29.27", NAMES) == "Install/Update SmartTube to 29.27"
+
+
+def test_describe_unknown_package_falls_back_to_package():
+    assert describe("disable_pkg", "com.nvidia.stats", None, NAMES) == "Disable com.nvidia.stats"
+
+
+def test_describe_setting():
+    assert describe("put_setting", "global/window_animation_scale", "0.5", {}) == (
+        "Set global/window_animation_scale to 0.5"
+    )
+
+
+def test_display_values():
+    assert display(None, NAMES) == "not set"
+    assert display("com.google.android.tv.remote.service/.ImeBridgeService", NAMES) == (
+        "com.google.android.tv.remote.service"
+    )
+    assert display(LEANKEY, NAMES) == "LeanKey"
+
+
+def test_unknown_action_code_is_shown_raw():
+    assert ACTION_LABELS.get("frobnicate", "frobnicate") == "frobnicate"
+    assert describe("frobnicate", "x", None, {}) == "frobnicate x"
+
+
+def _run(kind, status="ok", summary="", started=None):
+    from datetime import UTC, datetime
+
+    from sword.db import Run
+
+    return Run(
+        device="Deck",
+        kind=kind,
+        trigger="manual",
+        status=status,
+        summary=summary,
+        started_at=started or datetime.now(UTC),
+    )
+
+
+def _step(action, target, after=None):
+    from sword.db import StepRow
+
+    return StepRow(seq=0, action=action, target=target, after=after, status="planned")
+
+
+def test_run_summary_plan_with_steps():
+    steps = [_step("set_ime", "leankey", "org.liskovsoft.androidtv.rukeyboard"), _step("disable_pkg", "com.a")]
+    assert run_summary(_run("plan"), steps, NAMES) == "2 changes planned: set keyboard to LeanKey"
+
+
+def test_run_summary_in_sync():
+    assert run_summary(_run("check"), [], NAMES) == "In sync, nothing to change"
+
+
+def test_run_summary_backup_and_failure():
+    assert run_summary(_run("backup"), [], NAMES) == "Packages, settings, launcher and keyboard saved"
+    assert run_summary(_run("plan", "unreachable", "device offline"), [], NAMES) == "device offline"
+    assert run_summary(_run("apply", "changed", "3 changed"), [], NAMES) == "3 changed"

@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from sword import config as cfg
 from sword.config import PROTECTED_FLOOR, Config, ConfigError, Ntfy
-from sword.web.deps import get_state, redirect, render, require_config
+from sword.web.deps import get_state, moved, redirect, render, require_config
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -28,7 +28,7 @@ def _page(
     nxt_check = st.scheduler.next_check() if config is not None and config.drift_schedule else None
     return render(
         request,
-        "config.html",
+        "system.html",
         status_code,
         errors=errors or [],
         form=form or {},
@@ -43,6 +43,11 @@ def _messages(e: ValidationError) -> list[str]:
 
 
 @router.get("/config")
+def config_moved(request: Request) -> Response:
+    return moved(request, "/system")
+
+
+@router.get("/system")
 def config_page(request: Request) -> Response:
     return _page(request)
 
@@ -61,7 +66,7 @@ def save_schedule(
         get_state(request).update_config(apply)
     except ConfigError as e:
         return _page(request, 400, e.errors, {"schedule": schedule})
-    return redirect("/config", "schedule saved" if value else "schedule turned off")
+    return redirect("/system", "schedule saved" if value else "schedule turned off")
 
 
 @router.post("/config/drift")
@@ -83,7 +88,7 @@ def save_drift(
         get_state(request).update_config(apply)
     except ConfigError as e:
         return _page(request, 400, e.errors, {"drift_schedule": drift_schedule, "notify_updates": notify})
-    return redirect("/config", "drift check saved" if value else "drift check turned off")
+    return redirect("/system", "drift check saved" if value else "drift check turned off")
 
 
 @router.post("/config/ntfy")
@@ -110,14 +115,14 @@ def save_ntfy(
         return _page(request, 400, _messages(e), form)
     except ConfigError as e:
         return _page(request, 400, e.errors, form)
-    return redirect("/config", "ntfy saved" if url else "ntfy turned off")
+    return redirect("/system", "ntfy saved" if url else "ntfy turned off")
 
 
 @router.post("/config/ntfy/test")
 def test_ntfy(request: Request, config: Annotated[Config, Depends(require_config)]) -> Response:
     notifier = get_state(request).manager.notifier_factory(config)
     if notifier is None:
-        return redirect("/config", "ntfy is not configured")
+        return redirect("/system", "ntfy is not configured")
     try:
         ok = notifier.send("S.W.O.R.D. test", "This is a test notification from S.W.O.R.D.", "low")
     except Exception:
@@ -127,7 +132,7 @@ def test_ntfy(request: Request, config: Annotated[Config, Depends(require_config
         close = getattr(getattr(notifier, "client", None), "close", None)
         if close:
             close()
-    return redirect("/config", "test notification sent" if ok else "test notification failed, see the logs")
+    return redirect("/system", "test notification sent" if ok else "test notification failed, see the logs")
 
 
 @router.post("/config/protected")
@@ -144,7 +149,7 @@ def save_protected(
         get_state(request).update_config(apply)
     except ConfigError as e:
         return _page(request, 400, e.errors, {"protected": protected})
-    return redirect("/config", "protected list saved")
+    return redirect("/system", "protected list saved")
 
 
 @router.get("/config/export")
@@ -170,4 +175,4 @@ def import_config(request: Request, file: Annotated[UploadFile, File()]) -> Resp
     except ConfigError as e:
         return _page(request, 400, e.errors)
     get_state(request).replace_config(new)
-    return redirect("/config", "config imported")
+    return redirect("/system", "config imported")

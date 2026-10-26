@@ -1,0 +1,67 @@
+{% extends "profile_frame.html" %}
+{% from "partials/icons.html" import icon %}
+{% block title %}Debloat - {{ pname }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+{% if devices|length > 1 %}
+<form class="toolbar" method="get" action="{{ purl }}/debloat">
+  <label>Read packages from
+    <select name="device">{% for d in devices %}<option{% if device and d.name == device.name %} selected{% endif %}>{{ d.name }}</option>{% endfor %}</select>
+  </label>
+  <button>Show</button>
+</form>
+{% endif %}
+{% if parent %}<p class="hint">Profile {{ profile }} extends <a href="/profiles/{{ parent|urlencode }}">{{ parent }}</a>; saving writes only the differences.</p>{% endif %}
+{% if note %}<div class="note" role="status">{{ note }}</div>{% endif %}
+{% if device is none and profile %}<p class="hint">No device uses the profile {{ profile }}.</p>{% endif %}
+{% if has_source or rows %}
+{% set counts = {"all": rows|length, "disabled": rows|selectattr("group", "equalto", "disabled")|list|length, "removed": rows|selectattr("group", "equalto", "removed")|list|length, "kept": rows|selectattr("group", "equalto", "kept")|list|length, "protected": rows|selectattr("group", "equalto", "protected")|list|length} %}
+<div class="toolbar">
+  <label class="search">{{ icon("search", 18) }}<span class="visually-hidden">Search packages</span>
+    <input type="search" id="pkg-search" placeholder="Search package or note" autocomplete="off">
+  </label>
+  <div class="filters" role="group" aria-label="Filter">
+    {% for key, label in (("all", "All"), ("disabled", "Disabled"), ("removed", "Removed"), ("kept", "Kept"), ("protected", "Protected")) %}
+    <button type="button" class="chip" data-filter="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">{{ label }} {{ counts[key] }}</button>
+    {% endfor %}
+  </div>
+</div>
+<form id="debloat" method="post" action="/debloat">
+  <input type="hidden" name="profile" value="{{ profile }}">
+  <div class="table-wrap">
+  <table class="stack-sm">
+  <caption>Packages of profile {{ profile }}{% if device %}, read from {{ device.name }}{% endif %}</caption>
+  <thead><tr><th scope="col">Package</th><th scope="col">On devices</th><th scope="col">In profile</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr data-group="{{ r.group }}" data-search="{{ (r.pkg ~ ' ' ~ (r.note or ''))|lower }}">
+    <td class="nolabel"><div class="pkg"><code>{{ r.pkg }}</code>{% if r.note %}<span class="note-text">{{ r.note }}</span>{% endif %}
+      {%- if r.marks %}<span>{% for field, m in r.marks %}<span class="marker {{ m }}">{{ m }} ({{ field }})</span>{% endfor %}</span>{% endif %}</div></td>
+    <td class="nolabel"><span class="muted" title="state on {{ device.name if device else 'device' }}: {{ r.status }}">{{ r.on_devices if r.on_devices != "–" else r.status }}</span></td>
+    <td class="nolabel">
+    {% if r.protected %}
+      <span class="lock" title="{{ r.protected }}">{{ icon("lock", 16) }}{{ r.protected }}</span>
+      {#- only a kept protected package posts its choice: one protected at runtime keeps its list membership #}
+      {%- if r.choice == "keep" %}<input type="hidden" name="r:{{ r.pkg }}" value="keep">{% endif %}
+    {% else %}
+      <span class="tag-changed">changed</span>
+      <fieldset class="seg" data-initial="{{ r.choice }}">
+        <legend>{{ r.pkg }}</legend>
+        {% for value, label in (("keep", "Keep"), ("disable", "Disable"), ("uninstall", "Remove")) %}
+        <label><input type="radio" name="r:{{ r.pkg }}" value="{{ value }}"{% if r.choice == value %} checked{% endif %}>{{ label }}</label>
+        {% endfor %}
+      </fieldset>
+    {% endif %}
+    </td>
+  </tr>
+  {% else %}<tr><td colspan="3">No packages.</td></tr>{% endfor %}
+  </tbody>
+  </table>
+  </div>
+  <div class="savebar">
+    <span id="unsaved" aria-live="polite">Save changes to profile {{ profile }}</span>
+    <button type="reset">Discard</button>
+    <button class="primary">Save</button>
+  </div>
+</form>
+{% endif %}
+{% endblock %}

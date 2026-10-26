@@ -4,6 +4,8 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
@@ -19,8 +21,10 @@ from sword.config import Config, ConfigError
 from sword.runs import RunManager
 from sword.scheduler import Scheduler
 from sword.settings import Settings
+from sword.web import labels
 
 WEB_DIR = Path(__file__).parent
+APP_VERSION = version("sword")  # versions the static URLs and the service worker cache
 templates = Jinja2Templates(directory=WEB_DIR / "templates")
 FLASH = "flash"
 
@@ -30,6 +34,27 @@ def _ts(value: Any) -> str:
 
 
 templates.env.filters["ts"] = _ts
+templates.env.globals["app_version"] = APP_VERSION
+
+
+def _when(value: Any) -> str:
+    """Short time for lists: 07:11 today, Yesterday, else 25 Oct."""
+    if not value:
+        return "–"
+    local = value.replace(tzinfo=UTC).astimezone() if value.tzinfo is None else value.astimezone()
+    days = (datetime.now().astimezone().date() - local.date()).days
+    if days == 0:
+        return local.strftime("%H:%M")
+    if days == 1:
+        return "Yesterday"
+    return local.strftime("%-d %b")
+
+
+templates.env.filters["when"] = _when
+templates.env.filters["action_label"] = lambda code: labels.ACTION_LABELS.get(code, code)
+templates.env.globals["describe_step"] = labels.describe
+templates.env.globals["display_value"] = labels.display
+templates.env.globals["names_for"] = labels.names_for
 
 
 @dataclass
@@ -91,6 +116,10 @@ class AppState:
                 self.scheduler.start()
 
 
+class ConfigInvalid(Exception):
+    """A page that needs the config while config.yaml is invalid: shown as the banner page, not a 404."""
+
+
 def get_state(request: Request) -> AppState:
     return request.app.state.sword
 
@@ -110,10 +139,47 @@ def redirect(url: str, flash: str | None = None) -> RedirectResponse:
     return resp
 
 
+def moved(request: Request, to: str) -> RedirectResponse:
+    """301 for a renamed GET page; the query string travels along (bookmarks keep their filters)."""
+    query = request.url.query
+    return RedirectResponse(f"{to}?{query}" if query else to, status_code=301)
+
+
+NAV_PREFIXES = (
+    ("/devices", "devices"),
+    ("/profiles", "profiles"),
+    ("/debloat", "profiles"),
+    ("/settings", "profiles"),
+    ("/apps", "apps"),
+    ("/activity", "activity"),
+    ("/runs", "activity"),
+    ("/backups", "backups"),
+    ("/system", "system"),
+    ("/more", "more"),
+)
+
+
+def nav_for(path: str) -> str:
+    """The navigation section a page belongs to, from its path."""
+    if path == "/":
+        return "overview"
+    return next((key for prefix, key in NAV_PREFIXES if path == prefix or path.startswith(prefix + "/")), "")
+
+
+def _next_fire(fn: Callable[[], Any]) -> Any:
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001 - the footer must never break a page
+        return None
+
+
 def render(request: Request, name: str, status_code: int = 200, **ctx: Any) -> Response:
     st = get_state(request)
     raw = request.cookies.get(FLASH)
+    ctx.setdefault("nav", nav_for(request.url.path))
     ctx.update(
+        next_apply=_next_fire(st.scheduler.next_run),
+        next_check=_next_fire(st.scheduler.next_check),
         state=st,
         config=st.config,
         config_error=st.config_error,

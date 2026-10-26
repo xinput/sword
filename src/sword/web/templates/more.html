@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% block title %}More - S.W.O.R.D.{% endblock %}
+{% block header %}<header class="page-head"><div class="title"><h1>More</h1></div></header>{% endblock %}
+{% block content %}
+<div class="card">
+<ul class="list">
+{% for href, label, ic, sub in [("/profiles", "Profiles", "profile", "Debloat, apps, settings, keyboard and launcher"), ("/apps", "Apps", "apps", "Catalog, sources, rollback"), ("/backups", "Backups", "backups", "Saved device states and restore"), ("/system", "System", "system", "Schedule, drift checks, ntfy, import and export")] %}
+  <li><span class="icon-box">{{ icon(ic, 18) }}</span><a class="grow" href="{{ href }}"><span>{{ label }}</span><span class="sub">{{ sub }}</span></a></li>
+{% endfor %}
+</ul>
+</div>
+{% endblock %}

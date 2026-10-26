@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,7 +14,7 @@ from sword.executor import Event
 from sword.runs import _Bus
 from sword.web import protection, routes_debloat
 
-NAV = ["/devices", "/apps", "/debloat", "/settings", "/runs", "/backups", "/logs", "/config"]
+NAV = ["/devices", "/profiles", "/apps", "/activity", "/backups", "/system"]
 PKG_A = "com.example.alpha"
 PKG_B = "com.example.beta"
 BACKUP = "20260101-120000.txt"
@@ -125,7 +126,7 @@ def test_debloat_live_read_shows_states_and_choices(make_client) -> None:
     client = make_client()
     d = dev(client)
     fake_device(client, [PKG_A, PKG_B, "com.android.vending"], [PKG_A, "com.android.vending"], [PKG_A])
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert r.status_code == 200
     assert PKG_A in r.text and PKG_B in r.text
     assert "disabled" in r.text and "removed" in r.text
@@ -140,7 +141,7 @@ def test_debloat_falls_back_to_snapshot_when_unreachable(make_client, monkeypatc
     d = dev(client)
     state(client).manager.adb.states = ["offline"]
     add_snapshot(client, d.name, known=[PKG_A], installed=[PKG_A])
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert r.status_code == 200
     assert "device not reachable, showing snapshot from" in r.text
     assert PKG_A in r.text
@@ -152,10 +153,10 @@ def test_debloat_unreachable_without_snapshot_shows_message(make_client, monkeyp
     client = make_client()
     d = dev(client)
     state(client).manager.adb.states = ["offline"]
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert r.status_code == 200
     assert "no snapshot" in r.text.lower()
-    assert "<table" not in r.text.split("<main>")[1].split("</main>")[0] or PKG_A not in r.text
+    assert "<table" not in r.text.split('<main id="main">')[1].split("</main>")[0] or PKG_A not in r.text
 
 
 def test_debloat_active_run_uses_snapshot_without_connecting(make_client) -> None:
@@ -164,7 +165,7 @@ def test_debloat_active_run_uses_snapshot_without_connecting(make_client) -> Non
     add_snapshot(client, d.name, known=[PKG_A], installed=[PKG_A])
     adb = state(client).manager.adb
     state(client).manager._active[d.name] = 99
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert r.status_code == 200 and PKG_A in r.text
     assert "run is active" in r.text
     assert not [c for c in adb.calls if c[0] in ("connect", "shell")]
@@ -209,7 +210,7 @@ def test_debloat_home_and_ime_are_protected(make_client) -> None:
     add_snapshot(
         client, d.name, known=[PKG_A, PKG_B], installed=[PKG_A, PKG_B], ime=f"{PKG_A}/.Ime", home=f"{PKG_B}/.Home"
     )
-    page = client.get(f"/debloat?profile={d.profile}&device={d.name}&source=snapshot")
+    page = client.get(f"/profiles/{d.profile}/debloat?device={d.name}&source=snapshot")
     assert page.status_code == 200
     for pkg in (PKG_A, PKG_B):
         assert client.post("/debloat", data={"profile": d.profile, **picks(f"{pkg}|uninstall")}).status_code == 400
@@ -221,13 +222,13 @@ def test_debloat_validates_input(make_client) -> None:
     assert client.post("/debloat", data={"profile": d.profile, **picks("bad name|disable")}).status_code == 400
     assert client.post("/debloat", data={"profile": d.profile, **picks(f"{PKG_A}|nuke")}).status_code == 400
     assert client.post("/debloat", data={"profile": "nope", **picks(f"{PKG_A}|disable")}).status_code == 404
-    assert client.get("/debloat?profile=nope").status_code == 404
+    assert client.get("/profiles/nope/debloat").status_code == 404
 
 
 def test_debloat_post_409_on_invalid_config(make_client) -> None:
     client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
     assert client.post("/debloat", data={"profile": "p", **picks()}).status_code == 409
-    assert client.get("/debloat").status_code == 200
+    assert client.get("/debloat").status_code == 200  # the config-invalid banner page
 
 
 def test_debloat_save_on_child_writes_delta(make_client) -> None:
@@ -269,12 +270,12 @@ def test_debloat_base_saves_plain_lists_as_v1(make_client) -> None:
 
 def test_debloat_child_page_shows_markers(make_client) -> None:
     client = with_kid(make_client, disable={"add": [PKG_A], "remove": [KATNISS]})
-    r = client.get("/debloat?profile=kid")
+    r = client.get("/profiles/kid/debloat")
     assert r.status_code == 200
     for m in ("inherited", "added", "removed"):
         assert f'class="marker {m}"' in r.text
     assert KATNISS in r.text and 'href="/profiles/shield"' in r.text
-    assert 'class="marker' not in client.get("/debloat?profile=shield").text
+    assert 'class="marker' not in client.get("/profiles/shield/debloat").text
 
 
 def test_debloat_child_protects_inherited_keyboard(make_client) -> None:
@@ -294,7 +295,7 @@ def test_settings_page_shows_snapshot_values(make_client) -> None:
     client = make_client()
     d = dev(client)
     add_snapshot(client, d.name, settings={"global/window_animation_scale": "1.0"})
-    r = client.get(f"/settings?profile={d.profile}")
+    r = client.get(f"/profiles/{d.profile}/settings")
     assert r.status_code == 200
     assert "window_animation_scale" in r.text and "1.0" in r.text and d.name in r.text
 
@@ -371,7 +372,7 @@ def test_settings_remove_on_child_writes_remove(make_client) -> None:
 def test_settings_revert_on_child(make_client) -> None:
     over = {"ns": "global", "key": "default_dns_server", "value": "1.1.1.1"}
     client = with_kid(make_client, settings={"set": [over]})
-    page = client.get("/settings?profile=kid")
+    page = client.get("/profiles/kid/settings")
     assert page.status_code == 200
     assert 'class="marker overridden"' in page.text and "parent: 198.51.100.6" in page.text
     assert "Revert to parent" in page.text
@@ -380,7 +381,7 @@ def test_settings_revert_on_child(make_client) -> None:
     assert "settings" not in saved(client, "kid")  # an empty delta is not written
     # a removed row is shown struck through with a revert button, and reverting brings it back
     client.post("/settings", data={"profile": "kid", "action": "remove", "orig": DNS})
-    page = client.get("/settings?profile=kid")
+    page = client.get("/profiles/kid/settings")
     assert 'class="marker removed"' in page.text and "Revert to parent" in page.text and "<del>" in page.text
     assert client.post("/settings", data={"profile": "kid", "action": "revert", "orig": DNS}).status_code == 303
     cfg = state(client).config
@@ -396,7 +397,7 @@ def test_settings_revert_on_base_400(make_client) -> None:
     r = client.post("/settings", data={"profile": "shield", "action": "revert", "orig": DNS})
     assert r.status_code == 400
     assert state(client).settings.config_path.read_text() == text
-    assert "Revert to parent" not in client.get("/settings?profile=shield").text
+    assert "Revert to parent" not in client.get("/profiles/shield/settings").text
 
 
 def test_settings_base_saves_plain_list_as_v1(make_client) -> None:
@@ -413,7 +414,7 @@ def test_settings_base_saves_plain_list_as_v1(make_client) -> None:
         *before[1:],
         {"ns": "secure", "key": "foo", "value": "1"},
     ]
-    assert 'class="marker' not in client.get("/settings?profile=shield").text
+    assert 'class="marker' not in client.get("/profiles/shield/settings").text
 
 
 # -- backups ------------------------------------------------------------------
@@ -563,32 +564,32 @@ def test_logs_newest_first_and_filters(make_client) -> None:
             (t + timedelta(seconds=2), "info", "Other", "third-msg"),
         ],
     )
-    text = client.get("/logs").text
+    text = client.get("/activity/logs").text
     assert text.index("third-msg") < text.index("second-msg") < text.index("first-msg")
-    text = client.get("/logs?level=error").text
+    text = client.get("/activity/logs?level=error").text
     assert "second-msg" in text and "first-msg" not in text
-    text = client.get("/logs?device=Other").text
+    text = client.get("/activity/logs?device=Other").text
     assert "third-msg" in text and "second-msg" not in text
-    assert client.get("/logs?level=bogus").status_code == 400
+    assert client.get("/activity/logs?level=bogus").status_code == 400
 
 
 def test_logs_paginated_200(make_client) -> None:
     client = make_client()
     t = datetime(2026, 1, 1, tzinfo=UTC)
     add_logs(client, [(t + timedelta(seconds=i), "info", "Lounge", f"msg-{i:04d}") for i in range(250)])
-    p1 = client.get("/logs").text
+    p1 = client.get("/activity/logs").text
     assert p1.count("msg-") == 200 and "msg-0249" in p1 and "msg-0050" in p1 and "msg-0049" not in p1
     assert "page=2" in p1
-    p2 = client.get("/logs?page=2").text
+    p2 = client.get("/activity/logs?page=2").text
     assert p2.count("msg-") == 50 and "msg-0049" in p2 and "msg-0000" in p2
     assert "page=3" not in p2
-    assert client.get("/logs?page=0").status_code == 422
+    assert client.get("/activity/logs?page=0").status_code == 422
 
 
 def test_logs_escape_messages(make_client) -> None:
     client = make_client()
     add_logs(client, [(datetime.now(UTC), "info", "Lounge", "<script>alert(1)</script>")])
-    assert "<script>alert(1)</script>" not in client.get("/logs").text
+    assert "<script>alert(1)</script>" not in client.get("/activity/logs").text
 
 
 def test_run_events_are_written_to_log_rows(make_client) -> None:
@@ -634,7 +635,7 @@ def config_text(client):
 
 def test_config_page_shows_schedule_and_next_run(make_client) -> None:
     client = make_client()
-    r = client.get("/config")
+    r = client.get("/system")
     assert r.status_code == 200
     assert "0 4 * * 0" in r.text
     assert "next run" in r.text.lower()
@@ -651,11 +652,11 @@ def test_schedule_save_updates_next_run(make_client) -> None:
     assert st.config.schedule == "30 5 * * *"
     after = st.scheduler.next_run()
     assert after != before and (after.hour, after.minute) == (5, 30)
-    page = client.get("/config").text
+    page = client.get("/system").text
     assert after.strftime("%Y-%m-%d %H:%M") in page
     client.post("/config/schedule", data={"schedule": ""})
     assert st.config.schedule is None and st.scheduler.next_run() is None
-    assert "off" in client.get("/config").text
+    assert "off" in client.get("/system").text
 
 
 def test_schedule_invalid_is_400_and_unchanged(make_client) -> None:
@@ -673,7 +674,7 @@ def test_ntfy_save_and_token_never_shown(make_client, monkeypatch) -> None:
     assert r.status_code == 303
     assert str(state(client).config.ntfy.url) == "https://ntfy.example/topic"
     assert state(client).config.ntfy.token_env == "TOPSECRET_ENV"
-    page = client.get("/config").text
+    page = client.get("/system").text
     assert "TOPSECRET_ENV" in page and "tok-value-123" not in page
     assert "tok-value-123" not in config_text(client).decode()
     assert client.post("/config/ntfy", data={"url": "not a url", "token_env": "X"}).status_code == 400
@@ -699,18 +700,18 @@ def test_ntfy_test_sends_low_priority(make_client) -> None:
     r = client.post("/config/ntfy/test")
     assert r.status_code == 303
     assert stub.sent and stub.sent[0][2] == "low"
-    assert "sent" in client.get("/config").text
+    assert "sent" in client.get("/system").text
     bad = StubNotifier(ok=False)
     state(client).manager.notifier_factory = lambda c: bad
     client.post("/config/ntfy/test")
-    assert "failed" in client.get("/config").text
+    assert "failed" in client.get("/system").text
 
 
 def test_ntfy_test_without_ntfy(make_client) -> None:
     client = make_client()
     state(client).manager.notifier_factory = lambda c: None
     client.post("/config/ntfy/test")
-    assert "not configured" in client.get("/config").text
+    assert "not configured" in client.get("/system").text
 
 
 def test_protected_save(make_client) -> None:
@@ -769,7 +770,7 @@ def test_import_size_limit(make_client) -> None:
 
 def test_config_mutations_409_when_invalid(make_client) -> None:
     client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
-    assert client.get("/config").status_code == 200
+    assert client.get("/system").status_code == 200
     assert client.get("/config/export").status_code == 200
     for path, data in (
         ("/config/schedule", {"schedule": ""}),
@@ -822,7 +823,7 @@ def test_debloat_budget_bounds_a_slow_connect(make_client, monkeypatch) -> None:
 
     adb.connect = slow_connect
     start = time.monotonic()
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert time.monotonic() - start < 1
     assert seen and seen[0] is not None and seen[0] <= 0.2
     assert "device not reachable, showing snapshot from" in r.text and PKG_A in r.text
@@ -838,7 +839,7 @@ def test_debloat_locks_profile_launcher_and_keyboard(make_client) -> None:
     lau = cfg.apps[prof.launcher.app].package
     kb = cfg.apps[prof.keyboard].package
     fake_device(client, [PKG_A, lau, kb], [PKG_A, lau, kb], [])
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert r.status_code == 200
     assert f'title="launcher of profile {d.profile}"' in r.text
     assert f'title="keyboard of profile {d.profile}"' in r.text
@@ -854,7 +855,7 @@ def test_save_drift_schedule(make_client) -> None:
     assert st.config.drift_schedule == "15 */6 * * *" and st.config.notify_updates is True
     nxt = st.scheduler.next_check()
     assert nxt is not None and nxt.minute == 15
-    assert "next check" in client.get("/config").text.lower()
+    assert "next check" in client.get("/system").text.lower()
     client.post("/config/drift", data={"drift_schedule": ""})
     assert st.config.drift_schedule is None and st.config.notify_updates is False
     assert st.scheduler.next_check() is None
@@ -893,3 +894,84 @@ def test_settings_base_rename_the_child_agrees_with(make_client) -> None:
     assert client.post("/settings", data=edit).status_code == 303
     assert "settings" not in saved(client, "kid")
     assert saved(client, "shield")["settings"][0] == {"ns": "global", "key": "dns2", "value": "9.9.9.9"}
+
+
+# -- debloat redesign ------------------------------------------------------------
+
+TVREC = "com.google.android.tvrecommendations"  # in the example's disable list, with a note
+CAST = "com.google.android.apps.mediashell"  # protected in the example config
+
+
+def form_values(page: str) -> dict[str, str]:
+    """Every value form#debloat would submit: checked radios and hidden `r:` inputs."""
+    form = page.split('<form id="debloat"')[1].split("</form>")[0]
+    out = {}
+    for tag in re.findall(r"<input\b[^>]*>", form):
+        name = re.search(r'name="([^"]+)"', tag)
+        value = re.search(r'value="([^"]*)"', tag)
+        if not name or not value:
+            continue
+        if 'type="radio"' in tag and " checked" not in tag:
+            continue
+        out[name.group(1)] = value.group(1)
+    return out
+
+
+def live_example(client):
+    d = dev(client)
+    fake_device(client, [PKG_A, TVREC, CAST], [PKG_A, TVREC, CAST], [TVREC])
+    return client.get(f"/profiles/{d.profile}/debloat?device={d.name}").text
+
+
+def test_debloat_rows_have_notes_and_segmented_control(make_client) -> None:
+    t = live_example(make_client())
+    assert "Sponsored/recommended rows" in t
+    assert re.search(rf'<fieldset class="seg"[^>]*>\s*<legend>{re.escape(TVREC)}</legend>', t)
+    assert ">Remove</label>" in t and 'value="uninstall"' in t
+
+
+def test_debloat_filter_chips(make_client) -> None:
+    t = live_example(make_client())
+    for f in ("all", "disabled", "removed", "kept", "protected"):
+        assert f'data-filter="{f}"' in t
+    assert 'id="pkg-search"' in t and 'id="unsaved"' in t
+
+
+def test_protected_row_posts_keep_hidden(make_client) -> None:
+    t = live_example(make_client())
+    assert f'<input type="hidden" name="r:{CAST}" value="keep">' in t
+    assert 'data-group="protected"' in t
+
+
+def test_save_with_all_rows_unchanged_keeps_config(make_client) -> None:
+    client = make_client()
+    page = live_example(client)
+    data = form_values(page)
+    assert data[f"r:{TVREC}"] == "disable" and data["profile"] == dev(client).profile
+    before = profile_of(client)
+    r = client.post("/debloat", data=data)
+    assert r.status_code == 303
+    after = profile_of(client)
+    assert (after.disable, after.uninstall) == (before.disable, before.uninstall)
+
+
+def test_on_devices_summary(make_client) -> None:
+    client = make_client()
+    for d in state(client).config.devices:
+        add_snapshot(client, d.name, known=[TVREC, PKG_A], installed=[TVREC, PKG_A], disabled=[TVREC])
+    add_snapshot(client, "Study", known=[TVREC, PKG_A], installed=[TVREC], disabled=[TVREC])
+    fake_device(client, [TVREC, PKG_A], [TVREC, PKG_A], [TVREC])
+    t = client.get("/profiles/shield/debloat?device=Lounge").text
+    assert "Disabled on 2 of 2" in t
+    assert "Removed on Study" in t
+
+
+def test_protected_row_with_non_keep_choice_posts_nothing(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    # the device's current keyboard is a package the profile disables: protected at runtime
+    fake_device(client, [KATNISS, PKG_A], [KATNISS, PKG_A], [], ime=f"{KATNISS}/.Ime")
+    page = client.get(f"/profiles/{d.profile}/debloat?device={d.name}").text
+    assert f'name="r:{KATNISS}"' not in page
+    client.post("/debloat", data=form_values(page))
+    assert KATNISS in profile_of(client).disable

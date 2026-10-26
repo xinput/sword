@@ -1,8 +1,6 @@
-{% extends "base.html" %}
+{% extends "device_frame.html" %}
 {% block title %}{{ file_name }} - {{ device.name }} - S.W.O.R.D.{% endblock %}
 {% block content %}
-<h1>{{ device.name }}</h1>
-{% with tab="files" %}{% include "partials/device_tabs.html" %}{% endwith %}
 {% include "partials/file_crumbs.html" %}
 <h2>{{ file_name }}</h2>
 {% if offline is not none %}

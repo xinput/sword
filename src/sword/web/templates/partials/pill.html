@@ -1,0 +1,11 @@
+{% from "partials/icons.html" import icon %}
+{# Status pill: icon + text, never color alone. kind: ok | warn | error | info | muted #}
+{% macro pill(label, kind) -%}
+<span class="pill pill-{{ kind }}">{{ icon({"ok": "ok", "warn": "warn", "error": "error", "info": "info"}.get(kind, "dot"), 14) }}{{ label }}</span>
+{%- endmacro %}
+{% macro run_kind(status) -%}
+{{ {"ok": "ok", "changed": "ok", "partial": "warn", "running": "warn", "aborted": "warn", "planned": "warn", "failed": "error", "unreachable": "error"}.get(status, "muted") }}
+{%- endmacro %}
+{% macro badge_kind(css) -%}
+{{ {"ok": "ok", "drift": "warn", "updates": "warn", "unreachable": "error"}.get(css, "muted") }}
+{%- endmacro %}

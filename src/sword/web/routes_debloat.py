@@ -4,11 +4,15 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
+from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote, urlencode
 
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 
 from sword.adb import serial
@@ -23,8 +27,9 @@ from sword.config import (
 )
 from sword.db import Snapshot
 from sword.state import DeviceState, read_state
-from sword.web.deps import AppState, get_state, redirect, render, require_config
+from sword.web.deps import AppState, ConfigInvalid, get_state, redirect, render, require_config
 from sword.web.protection import component_package, profile_roles, protection_reason, snapshot_live
+from sword.web.routes_profiles import profile_frame
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -106,9 +111,18 @@ def _live_state(st: AppState, device: Device, config: Config) -> DeviceState:
     return read_state(adb, ser, config, config.profile_for(device))
 
 
+def _sources(st: AppState, config: Config, profile: str) -> dict[str, Source]:
+    """Latest snapshot of every device using the profile (no device reads)."""
+    out = {}
+    for d in config.devices:
+        if d.profile == profile and (snap := _latest_snapshot(st, d.name)) is not None:
+            out[d.name] = _from_snapshot(snap)
+    return out
+
+
 def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None]:
     if not profile:
-        profile = config.devices[0].profile if config.devices else next(iter(config.profiles), "")
+        profile = default_profile(config)
     if profile not in config.profiles:
         raise HTTPException(404, "unknown profile")
     candidates = [d for d in config.devices if d.profile == profile]
@@ -123,7 +137,46 @@ def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None
     return profile, (candidates[0] if candidates else None)
 
 
-def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
+GROUPS = {"keep": "kept", "disable": "disabled", "uninstall": "removed"}
+NOTES_FILE = Path(__file__).parent / "package_notes.yaml"
+
+
+@cache
+def load_notes() -> dict[str, str]:
+    """Bundled one-line notes per package (config.yaml comments do not survive a web save)."""
+    return yaml.safe_load(NOTES_FILE.read_text()) or {}
+
+
+def _device_state(src: Source, pkg: str) -> str | None:
+    if pkg in component_package(src.home):
+        return "Home"
+    if pkg in component_package(src.ime):
+        return "Keyboard"
+    if pkg not in src.known:
+        return None
+    if pkg not in src.installed:
+        return "Removed"
+    return "Disabled" if pkg in src.disabled else "Enabled"
+
+
+def on_devices(pkg: str, sources: dict[str, Source]) -> str:
+    """Where a package stands on the profile's devices: "Disabled on 2 of 2", "Removed on Deck" or "–"."""
+    states = {name: _device_state(src, pkg) for name, src in sources.items()}
+    states = {n: st for n, st in states.items() if st is not None}
+    if not states:
+        return "–"
+    by_state: dict[str, list[str]] = {}
+    for name, st in states.items():
+        by_state.setdefault(st, []).append(name)
+    if len(by_state) == 1:
+        ((st, names),) = by_state.items()
+        return f"{st} on {len(names)} of {len(sources)}"
+    # mixed: name the devices that differ from the most common state (on a tie, from Enabled)
+    common = max(by_state, key=lambda st: (len(by_state[st]), st == "Enabled"))
+    return "; ".join(f"{st} on {', '.join(names)}" for st, names in sorted(by_state.items()) if st != common)
+
+
+def _rows(config: Config, profile: str, src: Source | None, sources: dict[str, Source] | None = None) -> list[dict]:
     prof = resolve_profile(config, profile)
     current = {**{p: "disable" for p in prof.disable}, **{p: "uninstall" for p in prof.uninstall}}
     # child provenance per package: (list, marker); removed parent packages are listed too
@@ -135,6 +188,8 @@ def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
                     marks.setdefault(r["item"], []).append((field, r["marker"]))
     extras = (component_package(src.ime) | component_package(src.home)) if src else set()
     roles = profile_roles(config, profile)
+    notes = load_notes()
+    app_names = {a.package: a.name for a in config.apps.values()}
     rows = []
     for pkg in sorted((src.known if src else frozenset()) | set(current) | set(marks)):
         if src is None or pkg not in src.known:
@@ -146,26 +201,45 @@ def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
         else:
             status = "installed"
         reason = protection_reason(config, profile, pkg, extras, roles)
+        choice = current.get(pkg, "keep")
         rows.append(
             {
                 "pkg": pkg,
                 "status": status,
-                "choice": current.get(pkg, "keep"),
+                "choice": choice,
                 "protected": reason,
                 "marks": marks.get(pkg, []),
+                "note": notes.get(pkg) or app_names.get(pkg),
+                "on_devices": on_devices(pkg, sources or {}),
+                "group": "protected" if reason else GROUPS[choice],
             }
         )
     return rows
 
 
+def default_profile(config: Config) -> str:
+    return config.devices[0].profile if config.devices else next(iter(config.profiles), "")
+
+
 @router.get("/debloat")
-def debloat(request: Request, profile: str = "", device: str = "") -> Response:
+def debloat_moved(request: Request, profile: str = "", device: str = "") -> Response:
+    config = get_state(request).config
+    if config is None:
+        raise ConfigInvalid
+    # a target computed from the config can change, so only an explicit profile is a permanent move
+    status = 301 if profile else 302
+    profile = profile or default_profile(config)
+    url = f"/profiles/{quote(profile, safe='')}/debloat"
+    return RedirectResponse(f"{url}?{urlencode({'device': device})}" if device else url, status_code=status)
+
+
+@router.get("/profiles/{profile}/debloat")
+def debloat(request: Request, profile: str, device: str = "") -> Response:
     st = get_state(request)
     config = st.config
-    if config is None:
-        return render(request, "debloat.html", profile="", device=None, devices=[], profiles=[], rows=[], note=None)
+    frame = profile_frame(config, profile)
+    assert config is not None
     profile, dev = _pick(config, profile, device)
-    parent = config.profiles[profile].extends
     note = None
     src: Source | None = None
     if dev is not None:
@@ -188,13 +262,13 @@ def debloat(request: Request, profile: str = "", device: str = "") -> Response:
                     note = f"device not reachable, showing snapshot from {snap.taken_at:%Y-%m-%d %H:%M:%S}"
     return render(
         request,
-        "debloat.html",
+        "profile_debloat.html",
+        **frame,
+        tab="debloat",
         profile=profile,
-        parent=parent,
         device=dev,
         devices=[d for d in config.devices if d.profile == profile],
-        profiles=list(config.profiles),
-        rows=_rows(config, profile, src) if src is not None or dev is None else [],
+        rows=_rows(config, profile, src, _sources(st, config, profile)) if src is not None or dev is None else [],
         note=note,
         has_source=src is not None,
     )
@@ -238,4 +312,4 @@ def _save(request: Request, config: Config, profile: str, items: list[tuple[str,
         st.update_config(apply)
     except ConfigError as e:
         raise HTTPException(400, "; ".join(e.errors)) from e
-    return redirect(f"/debloat?profile={profile}", "debloat choices saved")
+    return redirect(f"/profiles/{quote(profile, safe='')}/debloat", "debloat choices saved")

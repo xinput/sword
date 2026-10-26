@@ -1,0 +1,17 @@
+<dl class="mini" hx-get="/devices/{{ device.name|urlencode }}/card/live" hx-trigger="every 30s [document.visibilityState === 'visible']" hx-swap="outerHTML">
+{% if offline is not none %}
+  <div><dt>Foreground</dt><dd>unreachable</dd></div>
+  <div><dt>CPU / GPU</dt><dd>–</dd></div>
+  <div><dt>Storage</dt><dd>–</dd></div>
+  <div><dt>Network</dt><dd>–</dd></div>
+{% else %}
+{% set cpu = dash.thermals|selectattr("zone_type", "search", "(?i)cpu")|first %}
+{% set gpu = dash.thermals|selectattr("zone_type", "search", "(?i)gpu")|first %}
+{% set data = dash.mounts|selectattr("mount", "equalto", "/data")|first or dash.mounts|first %}
+{% set eth = dash.nets|selectattr("iface", "search", "^eth")|first %}
+  <div><dt>Foreground</dt><dd>{% if dash.foreground %}{{ dash.foreground.app_name or dash.foreground.package }}{% else %}–{% endif %}</dd></div>
+  <div><dt>CPU / GPU</dt><dd>{% if cpu or gpu %}{{ "%g"|format(cpu.celsius) if cpu else "–" }} / {{ "%g"|format(gpu.celsius) if gpu else "–" }} °C{% else %}–{% endif %}</dd></div>
+  <div><dt>Storage</dt><dd>{% if data and data.total_kb %}{{ (data.used_kb * 100 / data.total_kb)|round|int }} % used{% else %}–{% endif %}</dd></div>
+  <div><dt>Network</dt><dd>{% if eth %}Ethernet{% elif dash.wifi %}Wi-Fi {{ dash.wifi.rssi }} dBm{% else %}–{% endif %}</dd></div>
+{% endif %}
+</dl>

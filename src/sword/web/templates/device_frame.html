@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/pill.html" import pill %}
+{% set dev_url = "/devices/" ~ device.name|urlencode %}
+{% set apply_label = "Apply" if not pending else ("Apply " ~ pending ~ " change" ~ ("" if pending == 1 else "s")) %}
+{% block body_attrs %} class="has-actionbar"{% endblock %}
+{% block crumbs %}<nav class="crumbs" aria-label="Breadcrumb"><a href="/devices">Devices</a> <span aria-hidden="true">/</span> {{ device.name }}</nav>{% endblock %}
+{% block header %}
+<header class="page-head">
+  <div class="title">
+    <div class="title-row">
+      <h1>{{ device.name }}</h1>
+      {% with b=badge %}{% include "partials/badge.html" %}{% endwith %}
+      {% if online is true %}{{ pill("Online", "ok") }}{% elif online is false %}{{ pill("Offline", "error") }}{% endif %}
+    </div>
+    <p>{% if snapshot and snapshot.model %}{{ snapshot.model }} · {% endif %}{{ device.host }}{% if device.port != 5555 %}:{{ device.port }}{% endif %} · profile <a href="/profiles/{{ device.profile|urlencode }}">{{ device.profile }}</a>{% if device.room %} · {{ device.room }}{% endif %}</p>
+  </div>
+  <div class="actions">
+    <form class="inline" method="post" action="{{ dev_url }}/run?kind=check"><button>Check</button></form>
+    <form class="inline head-actions" method="post" action="{{ dev_url }}/run?kind=plan"><button>Plan</button></form>
+    <form class="inline head-actions" method="post" action="{{ dev_url }}/run?kind=apply"><button class="primary">{{ apply_label }}</button></form>
+    <details class="menu">
+      <summary class="btn btn-icon" aria-label="More actions: backup, restore, edit, remove">{{ icon("dots") }}</summary>
+      <div class="menu-body">
+        <form method="post" action="{{ dev_url }}/run?kind=backup"><button>Backup</button></form>
+        <a href="/backups?device={{ device.name|urlencode }}">Restore</a>
+        <a href="{{ dev_url }}/settings">Edit</a>
+        <a class="danger" href="{{ dev_url }}/settings#remove">Remove</a>
+      </div>
+    </details>
+  </div>
+</header>
+{% endblock %}
+{% block tabs %}{% include "partials/device_tabs.html" %}{% endblock %}
+{% block actionbar %}
+<div class="actionbar">
+  <form method="post" action="{{ dev_url }}/run?kind=plan"><button>Plan</button></form>
+  <form method="post" action="{{ dev_url }}/run?kind=apply"><button class="primary">{{ apply_label }}</button></form>
+</div>
+{% endblock %}

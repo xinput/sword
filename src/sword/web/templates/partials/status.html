@@ -1,1 +1,1 @@
-<span class="status status-{{ status }}">{{ status }}</span>
+{% from "partials/pill.html" import pill, run_kind %}{{ pill(status, run_kind(status)) }}

@@ -1,0 +1,27 @@
+{% extends "profile_frame.html" %}
+{% block title %}Keyboard & launcher - {{ pname }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+{% include "partials/errors.html" %}
+<div class="grid">
+<section class="card">
+<h2>Keyboard</h2>
+<ul class="list compact">
+{% for r in rows.keyboard %}
+  <li><span class="grow">{% if r.marker == "removed" %}<del>{{ r.item }}</del>{% else %}{{ r.item }}{% endif %}</span>{{ marker(r) }}</li>
+{% else %}
+  <li>none</li>
+{% endfor %}
+</ul>
+</section>
+<section class="card">
+<h2>Launcher</h2>
+<ul class="list compact">
+{% for r in rows.launcher %}
+  <li><span class="grow"><span>{% if r.marker == "removed" %}<del>{{ r.item.app }}</del>{% else %}{{ r.item.app }}{% endif %}</span><code class="sub">{{ r.item.activity }}</code>{% if r.item.replaces %}<span class="sub">replaces <code>{{ r.item.replaces }}</code></span>{% endif %}</span>{{ marker(r) }}</li>
+{% else %}
+  <li>none</li>
+{% endfor %}
+</ul>
+</section>
+</div>
+{% endblock %}

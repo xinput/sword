@@ -1,3 +1,5 @@
+import re
+
 import yaml
 
 CFG = """
@@ -41,28 +43,78 @@ def test_list_shows_parent_and_children(make_client) -> None:
     assert "Profiles" in r.text
 
 
-def test_child_page_marks_rows(make_client) -> None:
-    r = make_client(CFG).get("/profiles/kid")
-    assert r.status_code == 200
-    for m in ("inherited", "added", "removed", "overridden"):
-        assert f'class="marker {m}"' in r.text
-    assert "<del>b</del>" in r.text
-    assert "parent: 1" in r.text
-    assert "/debloat?profile=kid" in r.text and "/settings?profile=kid" in r.text and 'href="/apps"' in r.text
+def test_child_tabs_mark_rows(make_client) -> None:
+    client = make_client(CFG)
+    apps = client.get("/profiles/kid/apps").text
+    for m in ("inherited", "added", "removed"):
+        assert f'class="marker {m}"' in apps
+    assert "<del>B</del>" in apps
+    settings = client.get("/profiles/kid/settings").text
+    assert 'class="marker overridden"' in settings and "parent: 1" in settings
+    assert 'class="marker inherited"' in client.get("/profiles/kid/keyboard").text
 
 
-def test_base_page_has_no_markers(make_client) -> None:
-    assert 'class="marker' not in make_client(CFG).get("/profiles/shield").text
+def test_base_tabs_have_no_markers(make_client) -> None:
+    client = make_client(CFG)
+    for tab in ("apps", "settings", "keyboard"):
+        assert 'class="marker' not in client.get(f"/profiles/shield/{tab}").text
 
 
 def test_unknown_profile_404(make_client) -> None:
-    assert make_client(CFG).get("/profiles/nope").status_code == 404
+    client = make_client(CFG)
+    assert client.get("/profiles/nope").status_code == 404
+    for tab in ("debloat", "apps", "settings", "keyboard"):
+        assert client.get(f"/profiles/nope/{tab}").status_code == 404
+
+
+def test_profile_redirects(make_client) -> None:
+    client = make_client(CFG)
+    for old, new, code in (
+        ("/debloat?profile=kid&device=D", "/profiles/kid/debloat?device=D", 301),
+        ("/debloat", "/profiles/shield/debloat", 302),  # computed from the config: not permanent
+        ("/settings?profile=shield", "/profiles/shield/settings", 301),
+        ("/settings", "/profiles/shield/settings", 302),
+        ("/profiles/shield", "/profiles/shield/debloat", 301),
+    ):
+        r = client.get(old)
+        assert r.status_code == code and r.headers["location"] == new, old
+
+
+def test_profile_tabs_and_header(make_client) -> None:
+    client = make_client(CFG)
+    t = client.get("/profiles/kid/apps").text
+    for tab in ("debloat", "apps", "settings", "keyboard"):
+        assert f'href="/profiles/kid/{tab}"' in t
+    assert re.search(r'href="/profiles/kid/apps"[^>]*aria-current="page"', t)
+    assert 'href="/profiles/shield"' in t and "not used by any device" in t
+    assert 'action="/profiles/kid/copy"' in t and 'action="/profiles/kid/delete"' in t
+    assert "used by D" in client.get("/profiles/shield/apps").text
+
+
+def test_save_debloat_redirects_to_tab(make_client) -> None:
+    r = make_client(CFG).post("/debloat", data={"profile": "shield"})
+    assert r.headers["location"] == "/profiles/shield/debloat"
+
+
+def test_save_setting_redirects_to_tab(make_client) -> None:
+    r = make_client(CFG).post(
+        "/settings", data={"profile": "lone", "action": "add", "ns": "global", "key": "q", "value": "1"}
+    )
+    assert r.headers["location"] == "/profiles/lone/settings"
+
+
+def test_profile_apps_toggle_returns_to_tab(make_client) -> None:
+    client = make_client(CFG)
+    r = client.post("/profiles/shield/apps", data={"app": "b", "action": "remove", "next": "profile"})
+    assert r.headers["location"] == "/profiles/shield/apps"
+    r = client.post("/profiles/shield/apps", data={"app": "b", "action": "add"})
+    assert r.headers["location"] == "/apps"
 
 
 def test_copy_independent(make_client) -> None:
     client = make_client(CFG)
     r = client.post("/profiles/kid/copy", data={"new_name": "flat", "mode": "independent"})
-    assert r.status_code == 303 and r.headers["location"] == "/profiles/flat"
+    assert r.status_code == 303 and r.headers["location"] == "/profiles/flat/debloat"
     p = state(client).config.profiles["flat"]
     assert p.extends is None and p.apps == ["a", "c"]
 
@@ -113,7 +165,7 @@ def test_delete_unused_child(make_client) -> None:
 def test_profile_name_escaped(make_client) -> None:
     client = make_client(CFG.replace("lone:", "a-b_c:"))
     assert 'href="/profiles/a-b_c"' in client.get("/profiles").text
-    assert client.get("/profiles/a-b_c").status_code == 200
+    assert client.get("/profiles/a-b_c/apps").status_code == 200
     assert client.get("/profiles/%3Cb%3E").status_code == 404
 
 

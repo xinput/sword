@@ -1,9 +1,10 @@
 """Settings page: the `ns/key = value` rows of a profile, with the current value per device."""
 
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 
 from sword.config import (
@@ -20,7 +21,8 @@ from sword.config import (
     revert_setting,
 )
 from sword.db import Snapshot
-from sword.web.deps import get_state, redirect, render, require_config
+from sword.web.deps import ConfigInvalid, get_state, redirect, render, require_config
+from sword.web.routes_profiles import profile_frame
 
 router = APIRouter()
 
@@ -30,12 +32,8 @@ NAMESPACES = ("global", "secure", "system")
 def _page(request: Request, profile: str, status_code: int = 200, errors: list[str] | None = None, form=None):
     st = get_state(request)
     config = st.config
-    if config is None:
-        return render(request, "settings.html", status_code, profile="", profiles=[], rows=[], devices=[], errors=[])
-    if not profile:
-        profile = config.devices[0].profile if config.devices else next(iter(config.profiles), "")
-    if profile not in config.profiles:
-        raise HTTPException(404, "unknown profile")
+    frame = profile_frame(config, profile)
+    assert config is not None
     devices = [d.name for d in config.devices if d.profile == profile]
     current: dict[str, dict] = {}
     with st.sessions() as s:
@@ -57,11 +55,11 @@ def _page(request: Request, profile: str, status_code: int = 200, errors: list[s
     ]
     return render(
         request,
-        "settings.html",
+        "profile_settings.html",
         status_code,
+        **frame,
+        tab="settings",
         profile=profile,
-        parent=config.profiles[profile].extends,
-        profiles=list(config.profiles),
         rows=rows,
         devices=devices,
         namespaces=NAMESPACES,
@@ -71,7 +69,18 @@ def _page(request: Request, profile: str, status_code: int = 200, errors: list[s
 
 
 @router.get("/settings")
-def settings(request: Request, profile: str = "") -> Response:
+def settings_moved(request: Request, profile: str = "") -> Response:
+    config = get_state(request).config
+    if config is None:
+        raise ConfigInvalid
+    # a target computed from the config can change, so only an explicit profile is a permanent move
+    status = 301 if profile else 302
+    profile = profile or (config.devices[0].profile if config.devices else next(iter(config.profiles), ""))
+    return RedirectResponse(f"/profiles/{quote(profile, safe='')}/settings", status_code=status)
+
+
+@router.get("/profiles/{profile}/settings")
+def settings(request: Request, profile: str) -> Response:
     return _page(request, profile)
 
 
@@ -132,4 +141,4 @@ def save_setting(
         st.update_config(apply)
     except ConfigError as e:
         return _page(request, profile, 400, e.errors, form)
-    return redirect(f"/settings?profile={profile}", "settings saved")
+    return redirect(f"/profiles/{quote(profile, safe='')}/settings", "settings saved")

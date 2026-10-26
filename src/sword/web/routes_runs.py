@@ -10,7 +10,7 @@ from sse_starlette.sse import EventSourceResponse
 from sword.config import Config
 from sword.db import Run, StepRow
 from sword.executor import Event
-from sword.web.deps import get_state, redirect, render, require_config
+from sword.web.deps import get_state, moved, redirect, render, require_config
 
 router = APIRouter()
 STATUSES = ("running", "ok", "changed", "partial", "failed", "unreachable", "aborted")
@@ -19,6 +19,11 @@ KINDS = ("plan", "apply", "backup", "restore", "check")
 
 
 @router.get("/runs")
+def runs_moved(request: Request) -> Response:
+    return moved(request, "/activity")
+
+
+@router.get("/activity")
 def runs(
     request: Request, device: str = "", status: str = "", trigger: str = "", kind: str = "", show_checks: str = ""
 ) -> Response:
@@ -35,7 +40,7 @@ def runs(
         names = sorted(set(s.scalars(select(Run.device))) | {d.name for d in (st.config.devices if st.config else [])})
     return render(
         request,
-        "runs.html",
+        "activity.html",
         runs=rows,
         devices=names,
         statuses=STATUSES,
@@ -47,10 +52,10 @@ def runs(
 
 @router.post("/runs/all")
 def run_all(request: Request, kind: Annotated[str, Query()], _: Annotated[Config, Depends(require_config)]) -> Response:
-    if kind not in ("plan", "apply"):
-        raise HTTPException(400, "kind must be plan or apply")
+    if kind not in ("plan", "apply", "check"):
+        raise HTTPException(400, "kind must be plan, apply or check")
     ids = get_state(request).manager.start_all(kind, "manual")
-    return redirect("/runs", f"started {len(ids)} {kind} run{'s' if len(ids) != 1 else ''}")
+    return redirect("/activity", f"started {len(ids)} {kind} run{'s' if len(ids) != 1 else ''}")
 
 
 @router.get("/runs/{run_id}")
