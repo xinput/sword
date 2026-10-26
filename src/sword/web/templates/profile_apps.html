@@ -1,0 +1,41 @@
+{% extends "profile_frame.html" %}
+{% block title %}Apps - {{ pname }} - S.W.O.R.D.{% endblock %}
+{% block content %}
+{% include "partials/errors.html" %}
+{% if child %}<p class="hint">{{ pname }} extends {{ parent }}; changes are saved as differences.</p>{% endif %}
+<div class="table-wrap">
+<table class="stack-sm">
+<caption>Apps installed and updated on devices with profile {{ pname }}</caption>
+<thead><tr><th>App</th><th>Package</th><th>In profile</th></tr></thead>
+<tbody>
+{% for r in rows.apps %}{% set a = apps.get(r.item) %}
+<tr>
+  <td class="nolabel">{% if r.marker == "removed" %}<del>{{ a.name if a else r.item }}</del>{% else %}<a href="/apps/{{ r.item|urlencode }}/edit">{{ a.name if a else r.item }}</a>{% endif %}{{ marker(r) }}</td>
+  <td data-label="Package"><code>{{ a.package if a else "–" }}</code></td>
+  <td class="nolabel">
+    <form class="inline" method="post" action="{{ purl }}/apps">
+      <input type="hidden" name="app" value="{{ r.item }}"><input type="hidden" name="next" value="profile">
+      <input type="hidden" name="action" value="{{ 'add' if r.marker == 'removed' else 'remove' }}">
+      <button class="btn-small">{{ "Add back" if r.marker == "removed" else "Remove from profile" }}</button>
+    </form>
+  </td>
+</tr>
+{% endfor %}
+{% for app_id, a in others %}
+<tr>
+  <td class="nolabel"><a href="/apps/{{ app_id|urlencode }}/edit">{{ a.name }}</a> <span class="hint">not in profile</span></td>
+  <td data-label="Package"><code>{{ a.package }}</code></td>
+  <td class="nolabel">
+    <form class="inline" method="post" action="{{ purl }}/apps">
+      <input type="hidden" name="app" value="{{ app_id }}"><input type="hidden" name="next" value="profile">
+      <input type="hidden" name="action" value="add">
+      <button class="btn-small">Add to profile</button>
+    </form>
+  </td>
+</tr>
+{% endfor %}
+{% if not rows.apps and not others %}<tr><td colspan="3">No apps configured. <a href="/apps">Add an app</a>.</td></tr>{% endif %}
+</tbody>
+</table>
+</div>
+{% endblock %}

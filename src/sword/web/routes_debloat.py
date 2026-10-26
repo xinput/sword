@@ -5,10 +5,11 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 
 from sword.adb import serial
@@ -25,6 +26,7 @@ from sword.db import Snapshot
 from sword.state import DeviceState, read_state
 from sword.web.deps import AppState, get_state, redirect, render, require_config
 from sword.web.protection import component_package, profile_roles, protection_reason, snapshot_live
+from sword.web.routes_profiles import profile_frame
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -108,7 +110,7 @@ def _live_state(st: AppState, device: Device, config: Config) -> DeviceState:
 
 def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None]:
     if not profile:
-        profile = config.devices[0].profile if config.devices else next(iter(config.profiles), "")
+        profile = default_profile(config)
     if profile not in config.profiles:
         raise HTTPException(404, "unknown profile")
     candidates = [d for d in config.devices if d.profile == profile]
@@ -158,14 +160,26 @@ def _rows(config: Config, profile: str, src: Source | None) -> list[dict]:
     return rows
 
 
+def default_profile(config: Config) -> str:
+    return config.devices[0].profile if config.devices else next(iter(config.profiles), "")
+
+
 @router.get("/debloat")
-def debloat(request: Request, profile: str = "", device: str = "") -> Response:
+def debloat_moved(request: Request, profile: str = "", device: str = "") -> Response:
+    config = get_state(request).config
+    if not profile and config is not None:
+        profile = default_profile(config)
+    url = f"/profiles/{quote(profile, safe='')}/debloat"
+    return RedirectResponse(f"{url}?{urlencode({'device': device})}" if device else url, status_code=301)
+
+
+@router.get("/profiles/{profile}/debloat")
+def debloat(request: Request, profile: str, device: str = "") -> Response:
     st = get_state(request)
     config = st.config
-    if config is None:
-        return render(request, "debloat.html", profile="", device=None, devices=[], profiles=[], rows=[], note=None)
+    frame = profile_frame(config, profile)
+    assert config is not None
     profile, dev = _pick(config, profile, device)
-    parent = config.profiles[profile].extends
     note = None
     src: Source | None = None
     if dev is not None:
@@ -188,12 +202,12 @@ def debloat(request: Request, profile: str = "", device: str = "") -> Response:
                     note = f"device not reachable, showing snapshot from {snap.taken_at:%Y-%m-%d %H:%M:%S}"
     return render(
         request,
-        "debloat.html",
+        "profile_debloat.html",
+        **frame,
+        tab="debloat",
         profile=profile,
-        parent=parent,
         device=dev,
         devices=[d for d in config.devices if d.profile == profile],
-        profiles=list(config.profiles),
         rows=_rows(config, profile, src) if src is not None or dev is None else [],
         note=note,
         has_source=src is not None,
@@ -238,4 +252,4 @@ def _save(request: Request, config: Config, profile: str, items: list[tuple[str,
         st.update_config(apply)
     except ConfigError as e:
         raise HTTPException(400, "; ".join(e.errors)) from e
-    return redirect(f"/debloat?profile={profile}", "debloat choices saved")
+    return redirect(f"/profiles/{quote(profile, safe='')}/debloat", "debloat choices saved")

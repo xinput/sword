@@ -29,11 +29,12 @@ def test_add_device_plan_apply(page: Page, live_url: str) -> None:
 
 
 def test_child_profile_and_check(page: Page, live_url: str) -> None:
-    page.goto(f"{live_url}/profiles/shield")
+    page.goto(f"{live_url}/profiles/shield/apps")
+    page.get_by_text("Copy profile", exact=True).click()
     page.get_by_label("New name").fill("kid")
     page.get_by_label("Mode").select_option("extends")
     page.get_by_role("button", name="Copy", exact=True).click()
-    expect(page).to_have_url(re.compile(r"/profiles/kid$"))
+    expect(page).to_have_url(re.compile(r"/profiles/kid/debloat$"))
 
     page.goto(f"{live_url}/devices")
     page.get_by_label("Name").fill("Kid")

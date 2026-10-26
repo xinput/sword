@@ -3,6 +3,7 @@
 import logging
 import re
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -382,6 +383,7 @@ def assign_app(
     cfgd: Annotated[Config, Depends(require_config)],
     app: Annotated[str, Form()],
     action: Annotated[str, Form()],
+    next_: Annotated[str, Form(alias="next")] = "",
 ) -> Response:
     if profile not in cfgd.profiles:
         raise HTTPException(404, "unknown profile")
@@ -400,7 +402,9 @@ def assign_app(
     except ConfigError as e:
         return _list_page(request, 400, e.errors)
     verb = "added to" if action == "add" else "removed from"
-    return redirect("/apps", f"{app} {verb} profile {profile}")
+    # the profile's Apps tab sends next=profile to come back to it
+    target = f"/profiles/{quote(profile, safe='')}/apps" if next_ == "profile" else "/apps"
+    return redirect(target, f"{app} {verb} profile {profile}")
 
 
 # -- rollback and blocked versions --------------------------------------------------------------

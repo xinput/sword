@@ -125,7 +125,7 @@ def test_debloat_live_read_shows_states_and_choices(make_client) -> None:
     client = make_client()
     d = dev(client)
     fake_device(client, [PKG_A, PKG_B, "com.android.vending"], [PKG_A, "com.android.vending"], [PKG_A])
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert r.status_code == 200
     assert PKG_A in r.text and PKG_B in r.text
     assert "disabled" in r.text and "removed" in r.text
@@ -140,7 +140,7 @@ def test_debloat_falls_back_to_snapshot_when_unreachable(make_client, monkeypatc
     d = dev(client)
     state(client).manager.adb.states = ["offline"]
     add_snapshot(client, d.name, known=[PKG_A], installed=[PKG_A])
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert r.status_code == 200
     assert "device not reachable, showing snapshot from" in r.text
     assert PKG_A in r.text
@@ -152,7 +152,7 @@ def test_debloat_unreachable_without_snapshot_shows_message(make_client, monkeyp
     client = make_client()
     d = dev(client)
     state(client).manager.adb.states = ["offline"]
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert r.status_code == 200
     assert "no snapshot" in r.text.lower()
     assert "<table" not in r.text.split('<main id="main">')[1].split("</main>")[0] or PKG_A not in r.text
@@ -164,7 +164,7 @@ def test_debloat_active_run_uses_snapshot_without_connecting(make_client) -> Non
     add_snapshot(client, d.name, known=[PKG_A], installed=[PKG_A])
     adb = state(client).manager.adb
     state(client).manager._active[d.name] = 99
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert r.status_code == 200 and PKG_A in r.text
     assert "run is active" in r.text
     assert not [c for c in adb.calls if c[0] in ("connect", "shell")]
@@ -209,7 +209,7 @@ def test_debloat_home_and_ime_are_protected(make_client) -> None:
     add_snapshot(
         client, d.name, known=[PKG_A, PKG_B], installed=[PKG_A, PKG_B], ime=f"{PKG_A}/.Ime", home=f"{PKG_B}/.Home"
     )
-    page = client.get(f"/debloat?profile={d.profile}&device={d.name}&source=snapshot")
+    page = client.get(f"/profiles/{d.profile}/debloat?device={d.name}&source=snapshot")
     assert page.status_code == 200
     for pkg in (PKG_A, PKG_B):
         assert client.post("/debloat", data={"profile": d.profile, **picks(f"{pkg}|uninstall")}).status_code == 400
@@ -221,13 +221,13 @@ def test_debloat_validates_input(make_client) -> None:
     assert client.post("/debloat", data={"profile": d.profile, **picks("bad name|disable")}).status_code == 400
     assert client.post("/debloat", data={"profile": d.profile, **picks(f"{PKG_A}|nuke")}).status_code == 400
     assert client.post("/debloat", data={"profile": "nope", **picks(f"{PKG_A}|disable")}).status_code == 404
-    assert client.get("/debloat?profile=nope").status_code == 404
+    assert client.get("/profiles/nope/debloat").status_code == 404
 
 
 def test_debloat_post_409_on_invalid_config(make_client) -> None:
     client = make_client("devices:\n  - {name: A, host: h, profile: missing}\n")
     assert client.post("/debloat", data={"profile": "p", **picks()}).status_code == 409
-    assert client.get("/debloat").status_code == 200
+    assert client.get("/debloat").status_code == 301
 
 
 def test_debloat_save_on_child_writes_delta(make_client) -> None:
@@ -269,12 +269,12 @@ def test_debloat_base_saves_plain_lists_as_v1(make_client) -> None:
 
 def test_debloat_child_page_shows_markers(make_client) -> None:
     client = with_kid(make_client, disable={"add": [PKG_A], "remove": [KATNISS]})
-    r = client.get("/debloat?profile=kid")
+    r = client.get("/profiles/kid/debloat")
     assert r.status_code == 200
     for m in ("inherited", "added", "removed"):
         assert f'class="marker {m}"' in r.text
     assert KATNISS in r.text and 'href="/profiles/shield"' in r.text
-    assert 'class="marker' not in client.get("/debloat?profile=shield").text
+    assert 'class="marker' not in client.get("/profiles/shield/debloat").text
 
 
 def test_debloat_child_protects_inherited_keyboard(make_client) -> None:
@@ -294,7 +294,7 @@ def test_settings_page_shows_snapshot_values(make_client) -> None:
     client = make_client()
     d = dev(client)
     add_snapshot(client, d.name, settings={"global/window_animation_scale": "1.0"})
-    r = client.get(f"/settings?profile={d.profile}")
+    r = client.get(f"/profiles/{d.profile}/settings")
     assert r.status_code == 200
     assert "window_animation_scale" in r.text and "1.0" in r.text and d.name in r.text
 
@@ -371,7 +371,7 @@ def test_settings_remove_on_child_writes_remove(make_client) -> None:
 def test_settings_revert_on_child(make_client) -> None:
     over = {"ns": "global", "key": "default_dns_server", "value": "1.1.1.1"}
     client = with_kid(make_client, settings={"set": [over]})
-    page = client.get("/settings?profile=kid")
+    page = client.get("/profiles/kid/settings")
     assert page.status_code == 200
     assert 'class="marker overridden"' in page.text and "parent: 198.51.100.6" in page.text
     assert "Revert to parent" in page.text
@@ -380,7 +380,7 @@ def test_settings_revert_on_child(make_client) -> None:
     assert "settings" not in saved(client, "kid")  # an empty delta is not written
     # a removed row is shown struck through with a revert button, and reverting brings it back
     client.post("/settings", data={"profile": "kid", "action": "remove", "orig": DNS})
-    page = client.get("/settings?profile=kid")
+    page = client.get("/profiles/kid/settings")
     assert 'class="marker removed"' in page.text and "Revert to parent" in page.text and "<del>" in page.text
     assert client.post("/settings", data={"profile": "kid", "action": "revert", "orig": DNS}).status_code == 303
     cfg = state(client).config
@@ -396,7 +396,7 @@ def test_settings_revert_on_base_400(make_client) -> None:
     r = client.post("/settings", data={"profile": "shield", "action": "revert", "orig": DNS})
     assert r.status_code == 400
     assert state(client).settings.config_path.read_text() == text
-    assert "Revert to parent" not in client.get("/settings?profile=shield").text
+    assert "Revert to parent" not in client.get("/profiles/shield/settings").text
 
 
 def test_settings_base_saves_plain_list_as_v1(make_client) -> None:
@@ -413,7 +413,7 @@ def test_settings_base_saves_plain_list_as_v1(make_client) -> None:
         *before[1:],
         {"ns": "secure", "key": "foo", "value": "1"},
     ]
-    assert 'class="marker' not in client.get("/settings?profile=shield").text
+    assert 'class="marker' not in client.get("/profiles/shield/settings").text
 
 
 # -- backups ------------------------------------------------------------------
@@ -822,7 +822,7 @@ def test_debloat_budget_bounds_a_slow_connect(make_client, monkeypatch) -> None:
 
     adb.connect = slow_connect
     start = time.monotonic()
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert time.monotonic() - start < 1
     assert seen and seen[0] is not None and seen[0] <= 0.2
     assert "device not reachable, showing snapshot from" in r.text and PKG_A in r.text
@@ -838,7 +838,7 @@ def test_debloat_locks_profile_launcher_and_keyboard(make_client) -> None:
     lau = cfg.apps[prof.launcher.app].package
     kb = cfg.apps[prof.keyboard].package
     fake_device(client, [PKG_A, lau, kb], [PKG_A, lau, kb], [])
-    r = client.get(f"/debloat?profile={d.profile}&device={d.name}")
+    r = client.get(f"/profiles/{d.profile}/debloat?device={d.name}")
     assert r.status_code == 200
     assert f'title="launcher of profile {d.profile}"' in r.text
     assert f'title="keyboard of profile {d.profile}"' in r.text
