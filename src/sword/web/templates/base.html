@@ -17,7 +17,7 @@
 <nav class="sidebar" aria-label="Main">
   <a class="brand" href="/"><img class="emblem" src="/static/icons/logo-emblem.png" alt=""><img class="wordmark" src="/static/icons/wordmark.png" alt="S.W.O.R.D."></a>
   {% for key, href, label in [("overview", "/", "Overview"), ("devices", "/devices", "Devices"), ("profiles", "/profiles", "Profiles"), ("apps", "/apps", "Apps"), ("activity", "/activity", "Activity"), ("backups", "/backups", "Backups")] %}
-  <a class="nav" href="{{ href }}"{% if nav == key %} aria-current="page"{% endif %}>{{ icon(key if key != "devices" else "device") }}{{ label }}{% if key == "devices" and config %}<span class="count">{{ config.devices|length }}</span>{% endif %}</a>
+  <a class="nav" href="{{ href }}"{% if nav == key %} aria-current="page"{% endif %}>{{ icon({"devices": "device", "profiles": "profile"}.get(key, key)) }}{{ label }}{% if key == "devices" and config %}<span class="count">{{ config.devices|length }}</span>{% endif %}</a>
   {% endfor %}
   <div class="sep"></div>
   <a class="nav" href="/system"{% if nav == "system" %} aria-current="page"{% endif %}>{{ icon("system") }}System</a>

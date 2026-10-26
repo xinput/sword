@@ -157,6 +157,7 @@ dl.mini { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1
 dl.mini div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 dl.mini dt { color: var(--muted); font-size: 12px; }
 dl.mini dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+#tiles { display: flex; flex-direction: column; gap: 10px; }
 .bar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
 .bar > span { display: block; height: 8px; border-radius: 4px; background: var(--accent); }
 .bar-row { display: flex; font-size: 13px; gap: 8px; }
@@ -228,6 +229,7 @@ tr.changed .tag-changed { display: inline; }
   body.has-actionbar main { padding-bottom: calc(168px + env(safe-area-inset-bottom)); }
   h1 { font-size: 22px; }
   .page-head .head-actions { display: none; }
+  .page-head .actions { gap: 8px; }
   .grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .card { padding: 16px; }
   dl.facts { grid-template-columns: minmax(0, 1fr); row-gap: 2px; }

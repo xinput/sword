@@ -6,7 +6,7 @@
 <section class="card wide" aria-labelledby="pending">
   <div class="card-head">
     <h2 id="pending">What Apply would change</h2>
-    {% if plan %}<a class="hint" href="/runs/{{ plan.id }}">from the plan at {{ plan.started_at|ts }}</a>{% endif %}
+    {% if plan %}<a class="hint" href="/runs/{{ plan.id }}">from the plan at {{ plan.started_at|when }}</a>{% endif %}
   </div>
   {% if steps %}
     {% for i in steps %}{% include "partials/change_row.html" %}{% endfor %}

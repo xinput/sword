@@ -14,12 +14,6 @@ def state(client):
     return client.app.state.sword
 
 
-def test_root_redirects(make_client) -> None:
-    r = make_client().get("/")
-    assert r.status_code == 307 or r.status_code == 303
-    assert r.headers["location"] == "/devices"
-
-
 def test_devices_list_shows_example_devices(make_client) -> None:
     client = make_client()
     names = [d.name for d in state(client).config.devices]

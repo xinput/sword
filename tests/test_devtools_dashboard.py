@@ -246,3 +246,10 @@ def test_device_overview_loads_tiles_lazily(make_client):
     t = client.get(f"/devices/{name}").text
     assert f'hx-get="/devices/{name}/live/tiles"' in t and 'hx-trigger="load, every 30s"' in t
     assert adb.calls == []  # the overview never waits for the device
+
+
+def test_overview_card_live_partial(make_client):
+    client = make_client()
+    client.app.state.sword.manager.adb = DeviceAdb("mdarcy")
+    t = client.get(f"/devices/{_device(client)}/card/live").text
+    assert "57 / 55 °C" in t and "Ethernet" in t and "% used" in t

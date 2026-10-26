@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from sword.config import Config, ConfigError, Device, full_component, resolve_profile
@@ -38,8 +38,42 @@ def _badge_ctx(row: DeviceStatus | None) -> dict:
 
 
 @router.get("/")
-def index() -> Response:
-    return redirect("/devices")
+def overview(request: Request) -> Response:
+    st = get_state(request)
+    config = st.config
+    if config is None:
+        return render(request, "overview.html", cards=[], recent=[], profiles=[], last_check=None)
+    names = labels.names_for(config)
+    cards = []
+    with st.sessions() as s:
+        for d in config.devices:
+            status = s.get(DeviceStatus, d.name)
+            last = s.scalars(select(Run).where(Run.device == d.name).order_by(Run.id.desc())).first()
+            plan, steps = pending_steps(s, st, d.name)
+            cards.append(
+                {
+                    "device": d,
+                    "badge": _badge_ctx(status),
+                    "snapshot": latest_snapshot(s, d.name),
+                    "last": last,
+                    "pending": None if plan is None else len(steps),
+                    "reason": labels.drift_reason(json.loads(status.drift) if status else [], names),
+                }
+            )
+        q = select(Run).order_by(Run.id.desc()).limit(8)
+        # same rule as Activity: checks that found nothing would drown the feed
+        q = q.where((Run.kind != "check") | (Run.status != "ok") | exists().where(StepRow.run_id == Run.id))
+        recent = []
+        for r in s.scalars(q):
+            planned = list(s.scalars(select(StepRow).where(StepRow.run_id == r.id, StepRow.status == "planned")))
+            recent.append({"run": r, "summary": labels.run_summary(r, planned, names)})
+        last_check = s.scalar(select(func.max(DeviceStatus.checked_at)))
+    profiles = []
+    for pname in dict.fromkeys(d.profile for d in config.devices):
+        prof = resolve_profile(config, pname)
+        counts = {"disabled": len(prof.disable), "removed": len(prof.uninstall), "apps": len(prof.apps)}
+        profiles.append({"name": pname, **counts, "settings": len(prof.settings)})
+    return render(request, "overview.html", cards=cards, recent=recent, profiles=profiles, last_check=last_check)
 
 
 def latest_snapshot(s: Session, name: str) -> Snapshot | None:

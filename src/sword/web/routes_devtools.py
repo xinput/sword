@@ -97,6 +97,13 @@ def device_live_tiles(request: Request, name: str) -> Response:
     return render(request, "partials/device_live_tiles.html", device=device, **_dashboard_ctx(st, device))
 
 
+@router.get("/devices/{name}/card/live")
+def device_card_live(request: Request, name: str) -> Response:
+    st = get_state(request)
+    device = _device(st, name)
+    return render(request, "partials/overview_card_live.html", device=device, **_dashboard_ctx(st, device))
+
+
 # -- package explorer ------------------------------------------------------------------
 
 CHOICES = ("keep", "disable", "uninstall")

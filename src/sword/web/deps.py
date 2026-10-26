@@ -4,6 +4,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
@@ -31,6 +32,22 @@ def _ts(value: Any) -> str:
 
 
 templates.env.filters["ts"] = _ts
+
+
+def _when(value: Any) -> str:
+    """Short time for lists: 07:11 today, Yesterday, else 25 Oct."""
+    if not value:
+        return "–"
+    local = value.replace(tzinfo=UTC).astimezone() if value.tzinfo is None else value.astimezone()
+    days = (datetime.now().astimezone().date() - local.date()).days
+    if days == 0:
+        return local.strftime("%H:%M")
+    if days == 1:
+        return "Yesterday"
+    return local.strftime("%-d %b")
+
+
+templates.env.filters["when"] = _when
 templates.env.filters["action_label"] = lambda code: labels.ACTION_LABELS.get(code, code)
 templates.env.globals["describe_step"] = labels.describe
 templates.env.globals["display_value"] = labels.display
