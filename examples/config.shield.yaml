@@ -9,6 +9,19 @@ protected:
   - com.nvidia.shield.smbserver
   - com.nvidia.shield.nas
   - com.nvidia.shield.smbauth
+  # Hardware features: controller and remote pairing, remote locator, IR, audio, A/V sync, CEC.
+  # List from CleanYourTV (MIT), examples/nvidia-shield-tv-2019/debloat.txt.
+  - com.nvidia.blakepairing
+  - com.nvidia.bluetooth.*
+  - com.nvidia.shieldtech.accessoryui
+  - com.nvidia.ControllerMapper
+  - com.nvidia.remotelocator
+  - com.nvidia.irtuner
+  - com.nvidia.NvCPLSvc
+  - com.nvidia.nvaudiosvc
+  - com.nvidia.avsync
+  - com.dolby.android.audio.service
+  - com.nvidia.packagemanagerservice
 
 apps:
   smarttube:
@@ -41,6 +54,9 @@ profiles:
     # System packages disabled for user 0 with `pm disable-user`.
     disable:
       # Ads and recommendations
+      # CleanYourTV found that disabling it breaks the SHIELD TV phone remote app on Android 11
+      # (keys fail with "Key injection failed"). Not tested on 8.2.3 (Android 9): if the phone
+      # remote stops working, remove this line and add the package to protected.
       - com.google.android.tvrecommendations # sponsored/recommended rows
       - com.google.android.leanbacklauncher.recommendations
       - com.google.android.backdrop # Google Ambient mode screensaver
@@ -60,6 +76,12 @@ profiles:
       - com.nvidia.enhancedlogging
       - com.nvidia.SHIELD.Platform.Analyzer
       - com.nvidia.shieldbeta
+      - com.nvidia.shield.registration
+      - com.nvidia.developerwidget
+      - com.nvidia.tegraprofiler.security
+      - com.nvidia.factorysyschecker
+      - com.nvidia.factory
+      - com.nvidia.inputviewer
       # Voice search / Assistant (the remote's mic button stops working)
       - com.google.android.katniss
       - com.nvidia.hotwordsetup
@@ -70,12 +92,23 @@ profiles:
       - com.nvidia.nvgamecast
       # Firmware updates: the Shields stay on 8.2.3 on purpose (no update prompts, no accidental update)
       - com.nvidia.ota
+      - com.nvidia.NvCPLUpdater
+      - com.nvidia.KeyComboOta
       # NVIDIA performance overlay (quick settings tile, starts at boot)
       - com.nvidia.osc
       # Unused preinstalled apps
       - com.android.gallery3d # Galerie
       - com.android.printspooler # printing
       - com.android.dreams.basic # basic screensaver; the Jellyfin screensaver is used
+      - com.google.android.apps.nbu.smartconnect.tv # Google data-saver VPN
+      # Idle stubs: no RAM saved, disabled for tidiness (CleanYourTV: nothing broke across a reboot)
+      - com.android.dynsystem
+      - com.android.hotspot2.osulogin
+      - com.android.bluetoothmidiservice
+      - com.android.cts.ctsshim
+      - com.android.cts.priv.ctsshim
+      - com.google.android.onetimeinitializer
+      - com.android.wallpaperbackup
     # Preinstalled apps removed for user 0 with `pm uninstall -k --user 0` (the APK stays in the system image).
     uninstall:
       - air.com.vudu.air.DownloaderTablet
