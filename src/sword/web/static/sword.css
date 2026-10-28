@@ -282,3 +282,5 @@ tr.changed .tag-changed { display: inline; }
   button, .btn { white-space: normal; text-align: center; }
   .toolbar > label, .toolbar > form { max-width: 100%; }
 }
+.setting-note { display: block; margin-top: 4px; }
+#setting-search { width: 100%; max-width: 480px; margin-bottom: 12px; }

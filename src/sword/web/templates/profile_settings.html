@@ -4,6 +4,11 @@
 {% include "partials/errors.html" %}
 {% if profile %}
 {% if parent %}<p>Profile {{ profile }} extends <a href="/profiles/{{ parent|urlencode }}">{{ parent }}</a>; saving writes only the differences.</p>{% endif %}
+{% macro note(n) -%}
+  {%- if n is none %}<small class="setting-note">Undocumented: not in AOSP Android 9.</small>
+  {%- elif n.doc or n.accepts %}<small class="setting-note">{{ n.doc }}{% if n.accepts %} Values: {{ n.accepts }}.{% endif %}{% if n.deprecated %} Deprecated.{% endif %}</small>
+  {%- endif %}
+{%- endmacro %}
 {% macro revert(r) %}
     <form method="post" action="/settings">
       <input type="hidden" name="profile" value="{{ profile }}">
@@ -34,6 +39,7 @@
       <button>Save</button>
       {%- if r.marker == "overridden" %} (parent: {{ r.parent_value }}){% endif %}{{ marker(r) }}
     </form>
+    {{ note(r.note) }}
   </td>
   {% for name, value in r.vals %}<td data-label="On {{ name }}">{{ value }}</td>{% endfor %}
   <td data-label="Actions">
@@ -53,16 +59,40 @@
 </div>
 <p><small>Device values come from each device's latest snapshot.</small></p>
 
-<h2>Add setting</h2>
+<h2 id="add">Add setting</h2>
 <form class="stack" method="post" action="/settings">
   <input type="hidden" name="profile" value="{{ profile }}">
   <input type="hidden" name="action" value="add">
   <label>Namespace
     <select name="ns">{% for n in namespaces %}<option{% if form.ns == n %} selected{% endif %}>{{ n }}</option>{% endfor %}</select>
   </label>
-  <label>Key <input name="key" required value="{{ form.key or '' }}"></label>
+  <label>Key <input name="key" required value="{{ form.key or '' }}" list="setting-keys" autocomplete="off"></label>
   <label>Value <input name="value" value="{{ form.value or '' }}"></label>
   <button class="primary">Add</button>
 </form>
+<datalist id="setting-keys">{% for a in available %}<option value="{{ a.key }}">{{ a.ns }}{% if a.doc %}: {{ a.doc|truncate(80) }}{% endif %}</option>{% endfor %}</datalist>
+
+<details class="advanced" id="available">
+<summary><h2>Available settings ({{ available|length }})</h2></summary>
+<p class="hint">Keys from AOSP Android 9 (the Shields run SHIELD Experience 8.2.3) plus every key in the devices' newest
+backups. Keys found only on a device are not documented anywhere. Not every AOSP key has an effect on Android TV.</p>
+<input type="search" id="setting-search" placeholder="Filter by key or description" aria-label="filter settings">
+<div class="table-wrap">
+<table class="stack-sm" id="setting-list">
+<thead><tr><th>Namespace</th><th>Key</th><th>Description</th>{% for d in devices %}<th>On {{ d }}</th>{% endfor %}<th></th></tr></thead>
+<tbody>
+{% for a in available %}
+<tr data-search="{{ (a.ns ~ ' ' ~ a.key ~ ' ' ~ a.doc)|lower }}">
+  <td data-label="Namespace">{{ a.ns }}</td>
+  <td data-label="Key"><code>{{ a.key }}</code></td>
+  <td data-label="Description">{% if a.aosp %}{{ a.doc or "No description in AOSP." }}{% if a.accepts %} <small>Values: {{ a.accepts }}.</small>{% endif %}{% if a.deprecated %} <small>Deprecated.</small>{% endif %}{% else %}<small>Undocumented: only on the device.</small>{% endif %}</td>
+  {% for name, value in a.vals %}<td data-label="On {{ name }}">{{ value }}</td>{% endfor %}
+  <td data-label="Actions"><a href="?ns={{ a.ns|urlencode }}&amp;key={{ a.key|urlencode }}&amp;value={{ a.first|urlencode }}#add">Use</a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</details>
 {% endif %}
 {% endblock %}
