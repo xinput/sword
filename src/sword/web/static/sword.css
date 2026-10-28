@@ -111,6 +111,14 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; accent-color: var(-
 form.stack { display: grid; gap: 14px; max-width: 32rem; }
 form.stack > button, form.stack > .btn { justify-self: start; }
 form.stack.wide { max-width: 44rem; }
+/* add/edit app: only the fields of the chosen source (CSS only, works without JS) */
+.app-form:has(option[value="github"]:checked) [data-kind]:not([data-kind~="github"]),
+.app-form:has(option[value="url"]:checked) [data-kind]:not([data-kind~="url"]),
+.app-form:has(option[value="playstore"]:checked) [data-kind] { display: none; }
+.app-form label small { display: block; margin-top: 4px; }
+details.advanced > summary { cursor: pointer; color: var(--text-2); min-height: var(--touch); display: flex; align-items: center; }
+details.advanced > .stack { display: grid; gap: 14px; }
+details.advanced ul { margin: 0; padding-left: 20px; overflow-wrap: anywhere; }
 .inline-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 
 /* menu (details) */

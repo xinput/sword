@@ -23,7 +23,7 @@ from sword.config import (
 )
 from sword.db import Snapshot
 from sword.executor import RollbackSpec, RunRequest
-from sword.sources import SourceError, list_release_assets, suggest_patterns
+from sword.sources import ApkInfo, SourceError, list_release_assets, suggest_source
 from sword.web.deps import AppState, get_state, redirect, render, require_config
 
 log = logging.getLogger(__name__)
@@ -77,6 +77,8 @@ def build_app(form: dict[str, Any]) -> App:
         elif kind == "url":
             source = UrlSource(url=form.get("url", "").strip(), extract=extract)  # type: ignore[arg-type]
         elif kind == "playstore":
+            if not (form.get("package") or "").strip():
+                raise ConfigError(["Play Store apps need a package"])
             source = PlaystoreSource(playstore=True)
         else:
             raise ConfigError(["source type must be github, url or playstore"])
@@ -99,12 +101,34 @@ def _latest_snapshot(st: AppState, device: str) -> Snapshot | None:
         ).first()
 
 
-def probe(st: AppState, app: App, abi: str) -> tuple[str, str]:
-    """Resolve and fetch once; return (package, version) read from the APK. Raises SourceError."""
+def probe(st: AppState, app: App, abi: str) -> tuple[ApkInfo, str]:
+    """Resolve and fetch once; return the APK manifest info and the downloaded file name. Raises SourceError."""
     release = st.sources.resolve("new", app, abi)
     path = st.sources.fetch_apk(release, getattr(app.source, "extract", None))
-    info = st.sources.apk_info(path)
-    return info.package, info.version_name
+    return st.sources.apk_info(path), release.url.rstrip("/").rsplit("/", 1)[-1]
+
+
+def with_package(st: AppState, form: dict[str, Any]) -> dict[str, Any]:
+    """The form with an empty package read from the APK (GitHub and URL sources)."""
+    if form.get("kind") == "playstore" or (form.get("package") or "").strip():
+        return form
+    app = build_app({**form, "name": form.get("name") or "new", "package": "new.app"})
+    try:
+        info, _ = probe(st, app, first_abi(st))
+    except SourceError as e:
+        raise ConfigError([f"cannot read the package from the APK: {e}"]) from e
+    return {**form, "package": info.package}
+
+
+def prefill(st: AppState, form: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Fill package and name from the APK the form resolves to; errors are returned, not raised."""
+    try:
+        app = build_app({**form, "name": form.get("name") or "new", "package": "new.app"})
+        info, _ = probe(st, app, first_abi(st))
+    except (ConfigError, SourceError) as e:
+        errors = e.errors if isinstance(e, ConfigError) else [str(e)]
+        return form, [f"cannot read the APK, enter the package by hand: {'; '.join(errors)}"]
+    return {**form, "package": info.package, "name": info.label or form.get("name", "")}, []
 
 
 def verify(st: AppState, app: App) -> None:
@@ -112,11 +136,11 @@ def verify(st: AppState, app: App) -> None:
     if isinstance(app.source, PlaystoreSource):
         return
     try:
-        package, _ = probe(st, app, first_abi(st))
+        info, _ = probe(st, app, first_abi(st))
     except SourceError as e:
         raise ConfigError([f"cannot verify the APK: {e}"]) from e
-    if package != app.package:
-        raise ConfigError([f"APK package {package} does not match {app.package}"])
+    if info.package != app.package:
+        raise ConfigError([f"APK package {info.package} does not match {app.package}"])
 
 
 def _used_by(config: Config, app_id: str) -> list[str]:
@@ -219,14 +243,20 @@ def new_app(request: Request, url: Annotated[str, Query()] = "") -> Response:
         return _form_page(request, 400, form={"kind": "github"}, errors=e.errors)
     if kind == "url":
         name = target.rstrip("/").rsplit("/", 1)[-1]
-        return _form_page(request, form={"kind": "url", "url": target, "name": name.removesuffix(".apk")})
+        form, errors = prefill(st, {"kind": "url", "url": target, "name": name.removesuffix(".apk")})
+        return _form_page(request, form=form, errors=errors)
     form = {"kind": "github", "repo": target, "name": target.split("/")[1]}
     try:
         tag, assets = list_release_assets(target, token=st.settings.github_token)
     except Exception as e:  # noqa: BLE001 - network and API failures are shown in the form
         return _form_page(request, form=form, errors=[f"cannot list the latest release of {target}: {e}"])
-    form["patterns"] = "\n".join(suggest_patterns(assets, first_abi(st)))
-    return _form_page(request, form=form, assets=assets, tag=tag)
+    suggestion = suggest_source(assets, first_abi(st))
+    if not suggestion.patterns:
+        errors = [f"release {tag} of {target} has no Android APK; enter an asset pattern under Advanced"]
+        return _form_page(request, form=form, errors=errors, assets=assets, tag=tag)
+    form |= {"patterns": "\n".join(suggestion.patterns), "extract": suggestion.extract or ""}
+    form, errors = prefill(st, form)
+    return _form_page(request, form=form, errors=errors, assets=assets, tag=tag)
 
 
 @router.post("/apps/test")
@@ -255,8 +285,14 @@ def test_app(
         app = build_app({**form, "name": name or "test", "package": package or "test.test"})
         if isinstance(app.source, PlaystoreSource):
             raise SourceError("Play Store apps have no APK to test")
-        pkg, version = probe(st, app, first_abi(st))
-        result = {"ok": True, "package": pkg, "version": version, "matches": not package or pkg == package}
+        info, asset = probe(st, app, first_abi(st))
+        result = {
+            "ok": True,
+            "asset": asset,
+            "package": info.package,
+            "version": info.version_name,
+            "matches": not package or info.package == package,
+        }
     except ConfigError as e:
         result = {"ok": False, "message": "; ".join(e.errors)}
     except SourceError as e:
@@ -271,8 +307,8 @@ def create_app(
     request: Request,
     cfgd: Annotated[Config, Depends(require_config)],
     name: Annotated[str, Form()],
-    package: Annotated[str, Form()],
     kind: Annotated[str, Form()],
+    package: Annotated[str, Form()] = "",
     repo: Annotated[str, Form()] = "",
     url: Annotated[str, Form()] = "",
     patterns: Annotated[str, Form()] = "",
@@ -289,6 +325,7 @@ def create_app(
         "extract": extract,
     }
     try:
+        form = with_package(st, form)
         app = build_app(form)
         app_id = unique_id(app.name, set(cfgd.apps))
         verify(st, app)
@@ -333,8 +370,8 @@ def edit_app(
     app_id: str,
     cfgd: Annotated[Config, Depends(require_config)],
     name: Annotated[str, Form()],
-    package: Annotated[str, Form()],
     kind: Annotated[str, Form()],
+    package: Annotated[str, Form()] = "",
     repo: Annotated[str, Form()] = "",
     url: Annotated[str, Form()] = "",
     patterns: Annotated[str, Form()] = "",
@@ -352,6 +389,7 @@ def edit_app(
         "extract": extract,
     }
     try:
+        form = with_package(st, form)
         app = build_app(form)
         verify(st, app)
         st.update_config(lambda c: _put(c, app_id, app))

@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -22,9 +23,10 @@ __all__ = [
     "Release",
     "SourceError",
     "Sources",
+    "Suggestion",
     "apk_info",
     "list_release_assets",
-    "suggest_patterns",
+    "suggest_source",
 ]
 
 
@@ -177,15 +179,48 @@ def _cache_url(entry: CacheEntry) -> str:
     return f"{CACHE_SCHEME}{entry.app_id}/{entry.version}/{entry.abi}"
 
 
-def suggest_patterns(asset_names: list[str], abi: str) -> list[str]:
-    """Anchored regex patterns for asset names, with the abi replaced by `{abi}`."""
-    out: list[str] = []
-    for name in asset_names:
-        parts = name.split(abi) if abi else [name]
-        pattern = "{abi}".join(re.escape(p) for p in parts) + "$"
-        if pattern not in out:
-            out.append(pattern)
-    return out
+ABI_RES = {"arm64-v8a": "arm64-v8a", "armeabi-v7a": "armeabi-v7a", "x86_64": "x86_64", "x86": "x86(?!_64)"}
+ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".zip")
+TV_RE = re.compile(r"(?i)android[-_ ]?tv|leanback|(?<![a-z])tv(?![a-z])")
+VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
+
+
+@dataclass(frozen=True)
+class Suggestion:
+    patterns: list[str]
+    extract: str | None
+
+
+def suggest_source(asset_names: list[str], abi: str) -> Suggestion:
+    """Asset patterns for the Android builds of a release, best first.
+
+    Only APKs (or Android archives when there is no APK) count. TV builds win over phone builds, builds
+    for `abi` or universal ones over other ABIs. The abi becomes `{abi}` and version numbers `[\\d.]+`, so
+    the patterns keep matching later releases.
+    """
+    apks = [n for n in asset_names if n.lower().endswith(".apk")]
+    archives = [n for n in asset_names if n.lower().endswith(ARCHIVE_SUFFIXES) and ("android" in n.lower() or _abis(n))]
+    names = apks or archives
+    if any(TV_RE.search(n) for n in names):
+        names = [n for n in names if TV_RE.search(n)]
+    fitting = [n for n in names if not _abis(n) or abi in _abis(n)]
+    names = fitting or names  # e.g. only an armeabi-v7a build for an arm64 device: still installable
+    names.sort(key=lambda n: abi not in _abis(n))  # own abi before universal builds
+    patterns: list[str] = []
+    for name in names:
+        parts = name.split(abi) if abi in _abis(name) else [name]
+        pattern = "{abi}".join(_versionless(p) for p in parts) + "$"
+        if pattern not in patterns:
+            patterns.append(pattern)
+    return Suggestion(patterns, "*.apk" if names and not apks else None)
+
+
+def _abis(name: str) -> set[str]:
+    return {abi for abi, rx in ABI_RES.items() if re.search(rx, name)}
+
+
+def _versionless(text: str) -> str:
+    return r"[\d.]+".join(re.escape(p) for p in VERSION_RE.split(text))
 
 
 def list_release_assets(

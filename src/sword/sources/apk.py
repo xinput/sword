@@ -19,6 +19,7 @@ logging.getLogger("pyaxmlparser").setLevel(logging.ERROR)
 class ApkInfo:
     package: str
     version_name: str
+    label: str = ""  # app name from the manifest, "" when missing or not resolvable
 
 
 def apk_info(path: Path) -> ApkInfo:
@@ -29,7 +30,15 @@ def apk_info(path: Path) -> ApkInfo:
         raise SourceError(f"cannot read APK manifest of {path.name}: {e}") from e
     if not package or not version:
         raise SourceError(f"APK {path.name} has no package or versionName in its manifest")
-    return ApkInfo(package=package, version_name=version)
+    return ApkInfo(package=package, version_name=version, label=_label(apk))
+
+
+def _label(apk: APK) -> str:
+    try:
+        label = str(apk.application or "").strip()
+    except Exception:  # noqa: BLE001 - a missing or broken resource table only costs the label
+        return ""
+    return "" if label.startswith("@") else label
 
 
 def extract_member(archive: Path, pattern: str, dest: Path) -> None:

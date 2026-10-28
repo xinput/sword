@@ -101,3 +101,18 @@ def test_debloat_filters_and_unsaved_bar(page: Page, live_url: str) -> None:
     expect(page.locator("#unsaved")).to_have_text("1 unsaved change")
     page.get_by_role("button", name="Discard").click()
     expect(page.locator("#unsaved")).to_have_text("0 unsaved changes")
+
+
+def test_app_form_shows_only_fields_of_the_source(page: Page, live_url: str) -> None:
+    page.goto(f"{live_url}/apps/new")
+    repo, url = page.get_by_label("GitHub repository", exact=True), page.get_by_label("Direct URL", exact=True)
+    advanced = page.get_by_text("Advanced", exact=True)
+    expect(repo).to_be_visible()
+    expect(url).to_be_hidden()
+    page.get_by_label("Source").select_option("url")
+    expect(repo).to_be_hidden()
+    expect(url).to_be_visible()
+    page.get_by_label("Source").select_option("playstore")
+    expect(url).to_be_hidden()
+    expect(advanced).to_be_hidden()
+    expect(page.get_by_label("Package")).to_be_visible()

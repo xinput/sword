@@ -1,5 +1,5 @@
 {% if result.ok %}
-<p class="test-result status-ok">Package <strong>{{ result.package }}</strong>, version <strong>{{ result.version }}</strong>{% if not result.matches %} (does not match the entered package){% endif %}</p>
+<p class="test-result status-ok">Would install <code>{{ result.asset }}</code>: package <strong>{{ result.package }}</strong>, version <strong>{{ result.version }}</strong>{% if not result.matches %} (does not match the entered package){% endif %}</p>
 {% else %}
 <p class="test-result test-error status-failed">{{ result.message }}</p>
 {% endif %}
