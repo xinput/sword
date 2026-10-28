@@ -23,7 +23,7 @@ com.google.android.tv: Live Channels (no tuner or channel source is used)
 com.google.android.tv.bugreportsender: Telemetry, diagnostics, feedback
 com.google.android.tvrecommendations: 'Sponsored/recommended rows. CleanYourTV: disabled, the SHIELD TV phone remote app fails on Android 11'
 com.google.android.youtube.tv: Official YouTube; SmartTube replaces it, but YouTube casting needs it
-com.nvidia.KeyComboOta: 'Firmware updates: the Shields stay on 8.2.3 on purpose (no update prompts, no accidental update)'
+com.nvidia.KeyComboOta: 'System-UID boot task (OTA key combo); CleanYourTV: leave alone on the Pro 2019. Firmware updates stay off through com.nvidia.ota and NvCPLUpdater'
 com.nvidia.NvCPLUpdater: 'Firmware updates: the Shields stay on 8.2.3 on purpose (no update prompts, no accidental update)'
 com.nvidia.SHIELD.Platform.Analyzer: Telemetry, diagnostics, feedback
 com.nvidia.developerwidget: Telemetry, diagnostics, feedback
