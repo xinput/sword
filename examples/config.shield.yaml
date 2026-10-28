@@ -22,6 +22,9 @@ protected:
   - com.nvidia.avsync
   - com.dolby.android.audio.service
   - com.nvidia.packagemanagerservice
+  # System-UID boot task; CleanYourTV's Pro 2019 example says leave it alone. Firmware updates stay off through
+  # com.nvidia.ota and NvCPLUpdater.
+  - com.nvidia.KeyComboOta
 
 apps:
   smarttube:
@@ -89,13 +92,9 @@ profiles:
       - com.nvidia.shield.ask
       # NVIDIA Games / GeForce NOW, GameStream casting
       - com.nvidia.tegrazone3
-      - com.nvidia.nvgamecast
       # Firmware updates: the Shields stay on 8.2.3 on purpose (no update prompts, no accidental update)
       - com.nvidia.ota
       - com.nvidia.NvCPLUpdater
-      - com.nvidia.KeyComboOta
-      # NVIDIA performance overlay (quick settings tile, starts at boot)
-      - com.nvidia.osc
       # Unused preinstalled apps
       - com.android.gallery3d # Galerie
       - com.android.printspooler # printing
@@ -111,6 +110,9 @@ profiles:
       - com.android.wallpaperbackup
     # Preinstalled apps removed for user 0 with `pm uninstall -k --user 0` (the APK stays in the system image).
     uninstall:
+      # NVIDIA resets these two to enabled on every boot (`enabled=0` after a reboot), so `disable-user` does not stick.
+      - com.nvidia.nvgamecast # NVIDIA Games / GeForce NOW, GameStream casting
+      - com.nvidia.osc # NVIDIA performance overlay (quick settings tile, starts at boot)
       - air.com.vudu.air.DownloaderTablet
       - air.ITVMobilePlayer
       - com.amazon.amazonvideo.livingroom
