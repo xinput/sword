@@ -1,4 +1,5 @@
 import json
+import re
 import time
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import pytest
 import respx
 
 from sword.config import App, GithubSource, PlaystoreSource, UrlSource
-from sword.sources import Release, SourceError, Sources, apk_info, list_release_assets, suggest_patterns
+from sword.sources import Release, SourceError, Sources, apk_info, list_release_assets, suggest_source
 
 FIX = Path(__file__).parent / "fixtures"
 APK = FIX / "apk" / "test.apk"
@@ -213,17 +214,44 @@ def test_playstore_source(sources):
         sources.fetch_apk(release, None)
 
 
-def test_suggest_patterns():
+def test_suggest_source_generalizes_version_and_abi():
     names = [
         "SmartTube_stable_25.12_arm64-v8a.apk",
+        "SmartTube_stable_25.12_armeabi-v7a.apk",
         "SmartTube_stable_25.12_universal.apk",
-        "plezy+1.tar.gz",
     ]
-    assert suggest_patterns(names, "arm64-v8a") == [
-        "SmartTube_stable_25\\.12_{abi}\\.apk$",
-        "SmartTube_stable_25\\.12_universal\\.apk$",
-        "plezy\\+1\\.tar\\.gz$",
+    s = suggest_source(names, "arm64-v8a")
+    assert s.patterns == ["SmartTube_stable_[\\d.]+_{abi}\\.apk$", "SmartTube_stable_[\\d.]+_universal\\.apk$"]
+    assert s.extract is None
+
+
+def test_suggest_source_prefers_tv_apk_and_skips_other_files():
+    names = [
+        "build-manifest.json",
+        "moonfin-web-v2.7.0.tar.gz",
+        "moonfin-web-v2.7.0.tar.gz.sha256",
+        "Moonfin_AndroidTV_v2.7.0.apk",
+        "Moonfin_Android_v2.7.0.apk",
+        "Moonfin_Windows_v2.7.0.exe",
+        "Moonfin_macOS_v2.7.0.dmg",
     ]
+    s = suggest_source(names, "arm64-v8a")
+    assert s.patterns == ["Moonfin_AndroidTV_v[\\d.]+\\.apk$"]
+    assert s.extract is None
+    assert re.search(s.patterns[0], "Moonfin_AndroidTV_v2.8.10.apk")  # still matches the next release
+
+
+def test_suggest_source_android_archive_gets_extract():
+    names = ["plezy-android-arm64-v8a.tar.gz", "plezy-android-armeabi-v7a.tar.gz", "plezy-ios.ipa"]
+    s = suggest_source(names, "arm64-v8a")
+    assert s.patterns == ["plezy\\-android\\-{abi}\\.tar\\.gz$"]
+    assert s.extract == "*.apk"
+
+
+def test_suggest_source_falls_back_to_compatible_abi():
+    names = ["tv-bro-src.zip", "generic-geckoIncluded-armeabi-v7a.apk"]
+    assert suggest_source(names, "arm64-v8a").patterns == ["generic\\-geckoIncluded\\-armeabi\\-v7a\\.apk$"]
+    assert suggest_source(["notes.txt"], "arm64-v8a").patterns == []
 
 
 @respx.mock

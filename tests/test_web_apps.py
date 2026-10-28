@@ -91,17 +91,52 @@ def test_catalog_shows_latest_and_installed(client) -> None:
     assert set(seen) == {"x86_64"}
 
 
-def test_new_github_url_prefills_patterns(client) -> None:
+ST_API = "https://api.github.com/repos/yuliskov/SmartTube/releases/latest"
+ST_ARM64 = "https://github.com/yuliskov/SmartTube/releases/download/25.12/SmartTube_stable_25.12_arm64-v8a.apk"
+
+
+def gh_release(name: str) -> dict:
     import json
 
-    respx.get("https://api.github.com/repos/yuliskov/SmartTube/releases/latest").respond(
-        json=json.loads((FIX / "github" / "smarttube.json").read_text())
-    )
+    return json.loads((FIX / "github" / f"{name}.json").read_text())
+
+
+def test_new_github_url_prefills_patterns_and_package(client) -> None:
+    respx.get(ST_API).respond(json=gh_release("smarttube"))
+    respx.get(ST_ARM64).respond(content=(FIX / "apk" / "test.apk").read_bytes())
     r = client.get("/apps/new", params={"url": "https://github.com/yuliskov/SmartTube/releases"})
     assert r.status_code == 200
     assert "SmartTube_stable_25.12_arm64-v8a.apk" in r.text
-    assert "SmartTube_stable_25\\.12_{abi}\\.apk$" in r.text
+    assert "SmartTube_stable_[\\d.]+_{abi}\\.apk$" in r.text
     assert 'value="yuliskov/SmartTube"' in r.text
+    assert 'value="org.example.test"' in r.text  # read from the APK
+
+
+def test_new_github_without_apk_opens_advanced(client) -> None:
+    rel = gh_release("smarttube")
+    rel["assets"] = [{"name": "notes.txt", "browser_download_url": "https://github.com/o/r/notes.txt"}]
+    respx.get("https://api.github.com/repos/o/r/releases/latest").respond(json=rel)
+    r = client.get("/apps/new", params={"url": "https://github.com/o/r"})
+    assert "has no Android APK" in r.text
+    assert '<details class="advanced" data-kind="github url" open>' in r.text
+
+
+def test_new_prefill_failure_keeps_form(client) -> None:
+    respx.get(APK_URL).respond(status_code=404)
+    r = client.get("/apps/new", params={"url": APK_URL})
+    assert r.status_code == 200
+    assert "enter the package by hand" in r.text
+    assert 'value="https://example.com/dl/test.apk"' in r.text
+
+
+def test_new_uses_apk_label_as_name(client) -> None:
+    from sword.sources import ApkInfo
+
+    serve_apk()
+    srcs = state(client).sources
+    srcs.apk_info = lambda path: ApkInfo("org.example.test", "1.2.3", "Example TV")
+    r = client.get("/apps/new", params={"url": APK_URL})
+    assert 'value="Example TV"' in r.text
 
 
 def test_new_rejects_other_schemes(client) -> None:
@@ -111,8 +146,23 @@ def test_new_rejects_other_schemes(client) -> None:
 
 
 def test_new_direct_url_prefills(client) -> None:
+    serve_apk()
     r = client.get("/apps/new", params={"url": APK_URL})
     assert 'value="https://example.com/dl/test.apk"' in r.text
+    assert 'value="org.example.test"' in r.text
+
+
+def test_create_reads_empty_package_from_apk(client) -> None:
+    serve_apk()
+    r = client.post("/apps", data=form(package=""), follow_redirects=False)
+    assert r.status_code == 303
+    assert state(client).config.apps["test-app"].package == "org.example.test"
+
+
+def test_create_playstore_needs_package(client) -> None:
+    r = client.post("/apps", data={"name": "P", "kind": "playstore", "package": ""})
+    assert r.status_code == 400
+    assert "Play Store apps need a package" in r.text
 
 
 def test_test_resolve_shows_package_and_version(client) -> None:
@@ -121,6 +171,7 @@ def test_test_resolve_shows_package_and_version(client) -> None:
     assert r.status_code == 200
     assert "org.example.test" in r.text and "1.2.3" in r.text
     assert "<html" not in r.text  # partial
+    assert "Would install <code>test.apk</code>" in r.text
 
 
 def test_test_resolve_plain_form_fallback_and_error(client) -> None:

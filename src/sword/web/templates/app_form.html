@@ -3,26 +3,32 @@
 {% block content %}
 <h1>{{ 'Edit app ' ~ app_id if app_id else 'Add app' }}</h1>
 {% include "partials/errors.html" %}
-{% if assets %}
-<p>Latest release {{ tag }} has these assets:</p>
-<ul>{% for a in assets %}<li>{{ a }}</li>{% endfor %}</ul>
-{% endif %}
-<form class="stack" method="post" action="{{ ('/apps/' ~ (app_id|urlencode) ~ '/edit') if app_id else '/apps' }}">
-  <label>Name <input name="name" required value="{{ form.get('name', '') }}"></label>
-  <label>Package <input name="package" required value="{{ form.get('package', '') }}" placeholder="com.example.app"></label>
+<form class="stack app-form" method="post" action="{{ ('/apps/' ~ (app_id|urlencode) ~ '/edit') if app_id else '/apps' }}">
   <label>Source
     <select name="kind">
-      {% for k in ["github", "url", "playstore"] %}<option value="{{ k }}"{% if form.get('kind') == k %} selected{% endif %}>{{ k }}</option>{% endfor %}
+      {% for k, label in [("github", "GitHub release"), ("url", "Direct URL"), ("playstore", "Play Store")] %}<option value="{{ k }}"{% if form.get('kind') == k %} selected{% endif %}>{{ label }}</option>{% endfor %}
     </select>
   </label>
-  <label>GitHub repository <input name="repo" value="{{ form.get('repo', '') }}" placeholder="owner/repo"></label>
-  <label>Direct URL <input name="url" value="{{ form.get('url', '') }}" placeholder="https://example.com/app.apk"></label>
-  <label>Asset patterns (one regex per line, {abi} is replaced)
-    <textarea name="patterns" rows="4">{{ form.get('patterns', '') }}</textarea></label>
-  <label>Extract (glob inside an archive, optional) <input name="extract" value="{{ form.get('extract', '') }}"></label>
+  <label data-kind="github">GitHub repository <input name="repo" value="{{ form.get('repo', '') }}" placeholder="owner/repo"></label>
+  <label data-kind="url">Direct URL <input name="url" value="{{ form.get('url', '') }}" placeholder="https://example.com/app.apk"></label>
+  <label>Name <input name="name" required value="{{ form.get('name', '') }}"></label>
+  <label>Package <input name="package" value="{{ form.get('package', '') }}" placeholder="com.example.app">
+    <small data-kind="github url">Leave empty to read it from the APK.</small></label>
+  <details class="advanced" data-kind="github url"{% if errors or (form.get('kind') == 'github' and not form.get('patterns')) %} open{% endif %}>
+    <summary>Advanced</summary>
+    <div class="stack">
+      {% if assets %}
+      <p>Latest release {{ tag }} has these assets:</p>
+      <ul>{% for a in assets %}<li><code>{{ a }}</code></li>{% endfor %}</ul>
+      {% endif %}
+      <label data-kind="github">Asset patterns (one regex per line, best first; {abi} is the device ABI)
+        <textarea name="patterns" rows="3">{{ form.get('patterns', '') }}</textarea></label>
+      <label>Extract (glob inside an archive, optional) <input name="extract" value="{{ form.get('extract', '') }}" placeholder="*.apk"></label>
+    </div>
+  </details>
   <div class="toolbar">
     <button class="primary">Save</button>
-    <button type="submit" formaction="/apps/test" hx-post="/apps/test" hx-target="#test-result" hx-include="closest form">Test</button>
+    <button type="submit" data-kind="github url" formaction="/apps/test" hx-post="/apps/test" hx-target="#test-result" hx-include="closest form">Test</button>
   </div>
 </form>
 <div id="test-result" aria-live="polite">{% if result %}{% include "partials/app_test.html" %}{% endif %}</div>
