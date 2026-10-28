@@ -310,6 +310,40 @@ def test_settings_page_shows_snapshot_values(make_client) -> None:
     assert "window_animation_scale" in r.text and "1.0" in r.text and d.name in r.text
 
 
+def test_settings_page_shows_notes_and_available_keys(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    write_backup(
+        client,
+        d.name,
+        text="# model fw\n## settings list global\nwindow_animation_scale=0.5\nnvidia_vendor_thing=7\n",
+    )
+    r = client.get(f"/profiles/{d.profile}/settings")
+    assert r.status_code == 200
+    # AOSP description on a profile row and in the list, with the value from the newest backup
+    assert "Setting for default DNS in case nobody suggests one" in r.text
+    assert "Scaling factor for normal window animations" in r.text
+    assert "Values: integer &gt;= 0." in r.text  # screen_off_timeout
+    assert "built-in method" not in r.text
+    assert 'href="?ns=global&amp;key=window_animation_scale&amp;value=0.5#add"' in r.text
+    # a key only the device has is listed and marked undocumented
+    row = re.search(r'<tr data-search="global nvidia_vendor_thing ">.*?</tr>', r.text, re.DOTALL)
+    assert row and "Undocumented: only on the device." in row[0] and ">7<" in row[0]
+    assert '<option value="nvidia_vendor_thing">' in r.text
+
+
+def test_settings_use_prefills_add_form(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    r = client.get(f"/profiles/{d.profile}/settings?ns=secure&key=screensaver_enabled&value=0")
+    form = r.text[r.text.index('id="add"') :]
+    assert "<option selected>secure</option>" in form
+    assert 'value="screensaver_enabled"' in form and 'name="value" value="0"' in form
+    # an unknown namespace leaves the form empty
+    r = client.get(f"/profiles/{d.profile}/settings?ns=bogus&key=x")
+    assert 'value="x"' not in r.text[r.text.index('id="add"') :]
+
+
 def test_settings_add_edit_remove(make_client) -> None:
     client = make_client()
     d = dev(client)

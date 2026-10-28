@@ -66,6 +66,16 @@
   var form = document.getElementById("debloat");
   if (form) debloat(form);
 
+  // settings: filter the list of available settings
+  var settingSearch = document.getElementById("setting-search");
+  if (settingSearch) {
+    var settingRows = document.querySelectorAll("#setting-list tbody tr");
+    settingSearch.addEventListener("input", function () {
+      var q = settingSearch.value.trim().toLowerCase();
+      settingRows.forEach(function (tr) { tr.hidden = !!q && tr.dataset.search.indexOf(q) === -1; });
+    });
+  }
+
   // run page: live output over SSE, reload when the run ends
   var live = document.getElementById("live");
   if (live && live.dataset.events && "EventSource" in window) {

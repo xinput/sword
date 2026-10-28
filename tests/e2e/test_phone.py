@@ -112,3 +112,14 @@ def test_phone_pull_to_reload(browser: Browser, live_url: str) -> None:
         page.evaluate(PULL, 240)
     assert page.evaluate("window.__kept") is None
     ctx.close()
+
+
+def test_phone_setting_list_filter(page: Page, live_url: str) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{live_url}/profiles/shield/settings")
+    page.locator("#available > summary").click()
+    page.fill("#setting-search", "window_animation")
+    visible = page.locator("#setting-list tbody tr:visible")
+    expect(visible).to_have_count(1)
+    expect(visible.first).to_contain_text("Scaling factor for normal window animations")
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
