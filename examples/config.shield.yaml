@@ -90,6 +90,9 @@ profiles:
       - com.nvidia.hotwordsetup
       - com.android.hotwordenrollment
       - com.nvidia.shield.ask
+      # Google TV phone remote: its keyboard (ImeBridgeService) takes over after typing from a
+      # phone and stays active. Disabling it also stops the Google TV / Google Home phone remote.
+      - com.google.android.tv.remote.service
       # NVIDIA Games / GeForce NOW, GameStream casting
       - com.nvidia.tegrazone3
       # Firmware updates: the Shields stay on 8.2.3 on purpose (no update prompts, no accidental update)

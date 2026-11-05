@@ -21,6 +21,7 @@ com.google.android.leanbacklauncher.recommendations: Ads and recommendations
 com.google.android.onetimeinitializer: 'Idle stub: runs once at first boot'
 com.google.android.tv: Live Channels (no tuner or channel source is used)
 com.google.android.tv.bugreportsender: Telemetry, diagnostics, feedback
+com.google.android.tv.remote.service: 'Google TV phone remote; its keyboard takes over after typing from a phone. Disabled: no Google TV / Google Home phone remote'
 com.google.android.tvrecommendations: 'Sponsored/recommended rows. CleanYourTV: disabled, the SHIELD TV phone remote app fails on Android 11'
 com.google.android.youtube.tv: Official YouTube; SmartTube replaces it, but YouTube casting needs it
 com.nvidia.KeyComboOta: 'System-UID boot task (OTA key combo); CleanYourTV: leave alone on the Pro 2019. Firmware updates stay off through com.nvidia.ota and NvCPLUpdater'
