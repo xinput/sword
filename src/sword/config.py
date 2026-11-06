@@ -23,7 +23,6 @@ PROTECTED_FLOOR: tuple[str, ...] = (
     "com.android.shell",
     "com.google.android.tvsetup",
     "com.android.inputmethod.*",
-    "com.google.android.tv.remote.service",
     "com.nvidia.shield.remote.server",
     "com.android.tv.settings",
     "com.google.android.apps.tv.launcherx.cec",
