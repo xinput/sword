@@ -22,6 +22,18 @@ ROOT = Path(__file__).parent.parent.parent
 BLOAT = "com.google.android.tvrecommendations"  # first package of the example shield profile's disable list
 
 
+@pytest.fixture(scope="session")
+def base_url(pytestconfig):
+    """Shadow pytest-playwright's `base_url`, which it defines as an instance method.
+
+    pytest 9.2 deprecates session-scoped fixtures defined that way, and CI runs e2e with
+    `-W error`, so the plugin's own fixture errors out every test before it starts. Same
+    value, as a plain function. Remove once pytest-playwright ships a fixed release
+    (0.10.0 is the current one and still has it).
+    """
+    return pytestconfig.getoption("--base-url") or pytestconfig.getini("base_url") or None
+
+
 class StubSources:
     def __init__(self, cache_dir: Path):
         self.cache = ApkCache(cache_dir / "apk")
