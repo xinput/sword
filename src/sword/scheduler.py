@@ -3,7 +3,7 @@
 import logging
 import os
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -30,7 +30,13 @@ def _timezone() -> Any:
             return ZoneInfo(tz)
         except (ZoneInfoNotFoundError, ValueError):  # unknown zone name: fall back to the local one
             log.warning("invalid TZ %r, using the local time zone", tz)
-    return get_localzone()
+    try:
+        return get_localzone()
+    except (ZoneInfoNotFoundError, ValueError, OSError) as e:
+        # tzlocal reads TZ too, so an invalid TZ breaks it the same way. The C library parses such a
+        # TZ as UTC, which is what every rendered timestamp then uses: schedule in UTC so they agree.
+        log.warning("cannot read the local time zone (%s), scheduling in UTC", e)
+        return UTC
 
 
 class Scheduler:

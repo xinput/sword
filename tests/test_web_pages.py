@@ -570,6 +570,26 @@ def test_restore_validation(make_client) -> None:
     assert client.post(f"/backups/{d.name}/{BACKUP}x/restore").status_code == 404
 
 
+def test_backups_page_hides_profile_restore_until_a_backup_exists(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    page = client.get(f"/backups?device={d.name}").text
+    assert "Plan restore to profile defaults" not in page
+    assert "needs a backup" in page
+
+    write_backup(client, d.name)
+    page = client.get(f"/backups?device={d.name}").text
+    assert "Plan restore to profile defaults" in page
+    assert "needs a backup" not in page
+
+
+def test_backups_page_keeps_profile_restore_for_a_settingless_profile(make_client) -> None:
+    # nothing to delete, so a profile restore with no backup is harmless: packages only
+    client = make_client("devices:\n  - {name: A, host: h, profile: p}\nprofiles:\n  p: {disable: [com.x]}\n")
+    page = client.get("/backups?device=A").text
+    assert "Plan restore to profile defaults" in page
+
+
 def test_restore_to_profile_without_backup_flashes(make_client) -> None:
     client = make_client()
     d = dev(client)
