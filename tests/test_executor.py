@@ -228,6 +228,12 @@ def go(
     return status, events
 
 
+def seed_backup(env, adb=None, **kw) -> Path:
+    """A prior backup for `tv`, the precondition of a restore to profile defaults."""
+    settings, _ = env
+    return write_backup(adb or make_adb(), SER, "tv", settings.backups_dir, now=datetime(2026, 1, 1), **kw)
+
+
 def steps(sm) -> dict[str, StepRow]:
     with sm() as s:
         return {r.step_id: r for r in s.scalars(select(StepRow).order_by(StepRow.seq))}
@@ -563,6 +569,7 @@ def test_restore_from_profile(env, tmp_path):
 
 
 def test_restore_plan_changes_nothing(env, tmp_path):
+    seed_backup(env)
     cfg = make_config(disable=[BLOAT])
     adb = make_adb(disabled={BLOAT})
     status, _ = go(env, adb, default_sources(tmp_path), kind="plan", config=cfg, restore=RestoreSpec("profile", None))
@@ -719,6 +726,7 @@ def test_executor_refuses_to_enable_ota(env, tmp_path, monkeypatch, action, kind
     bad = Plan([Step(f"{action}:{OTA}", action, OTA, "disabled", "enabled")])
     monkeypatch.setattr(ex, "plan", lambda *a, **k: bad)
     monkeypatch.setattr(ex, "restore_from_profile", lambda *a, **k: bad)
+    seed_backup(env)
     adb = make_adb()
     status, _ = go(env, adb, default_sources(tmp_path), kind=kind, restore=restore)
     assert status == "partial"
@@ -734,6 +742,7 @@ def test_executor_enables_ota_with_include_ota(env, tmp_path, monkeypatch):
     monkeypatch.setattr(
         ex, "restore_from_profile", lambda *a, **k: Plan([Step(f"enable_pkg:{OTA}", "enable_pkg", OTA, None, None)])
     )
+    seed_backup(env)
     adb = make_adb()
     status, _ = go(env, adb, default_sources(tmp_path), kind="restore", restore=RestoreSpec("profile", None, True))
     assert status == "changed"
@@ -1487,3 +1496,13 @@ def test_check_with_temporary_ime_active_is_in_sync(env, tmp_path):
     row = status_row(env[1])
     assert json.loads(row.drift) == [] and row.drift_fp == ""
     assert any("temporary keyboard" in w for w in json.loads(row.warnings))
+
+
+def test_restore_from_profile_without_backup_is_refused(env, tmp_path):
+    # no backup was ever written for this device, so the original setting values are unknown:
+    # the run must refuse rather than plan a delete_setting for every profile setting
+    adb = make_adb(anim="1.0")
+    status, events = go(env, adb, default_sources(tmp_path), kind="plan", restore=RestoreSpec("profile", None))
+    assert status == "failed"
+    assert any("backup" in e.message for e in events if e.level == "error")
+    assert "delete_setting:global/anim" not in steps(env[1])

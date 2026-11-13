@@ -1,3 +1,5 @@
+import os
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -5,14 +7,14 @@ import pytest
 from sword.config import App, Config, Device, GithubSource
 from sword.db import Run, Snapshot, init_db
 from sword.scheduler import Scheduler
+from sword.sources import Sources
 from sword.sources import cache as cache_mod
 from sword.sources.apk import ApkInfo
-from sword.sources.cache import ApkCache
 
 
-class StubSources:
+class StubSources(Sources):
     def __init__(self, cache_dir):
-        self.cache = ApkCache(cache_dir / "apk")
+        super().__init__(cache_dir)
 
 
 class StubManager:
@@ -147,6 +149,22 @@ def test_retention_prunes_cache_protecting_installed_and_newest_unblocked(env, t
     sch._retention()
     # newest 3 downloads (6.0, 5.0, 4.0) + installed 1.0 + newest unblocked 3.0; only 2.0 goes
     assert sorted(e.version for e in cache.entries("x")) == ["1.0", "3.0", "4.0", "5.0", "6.0"]
+
+
+def test_retention_deletes_stale_apk_download_staging_files(env, tmp_settings, tmp_path):
+    sch, mgr, _, _ = env
+    apk_dir = mgr.sources.cache_dir / "apk"
+    apk_dir.mkdir(parents=True, exist_ok=True)
+    stale, fresh = apk_dir / "stale.apk", apk_dir / "fresh.apk"
+    for f in (stale, fresh):
+        f.write_text("x")
+    old = time.time() - 30 * 24 * 3600
+    os.utime(stale, (old, old))
+
+    sch._retention()
+
+    assert not stale.exists()
+    assert fresh.is_file()
 
 
 def test_scheduler_never_starts_a_rollback(env):

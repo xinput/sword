@@ -54,11 +54,15 @@ class Spy:
         self.sent: list[tuple] = []
         self.done = threading.Event()
         self.summarized = threading.Event()  # set once the notify waiter has evaluated the results
+        self.closed = 0
 
     def send(self, title, message, priority):
         self.sent.append((title, message, priority))
         self.done.set()
         return True
+
+    def close(self):
+        self.closed += 1
 
     def summarize(self, results):
         from sword.notify import summarize
@@ -305,6 +309,38 @@ def test_all_ok_no_notification(mk):
     assert spy.summarized.wait(5)
     m.shutdown(wait=True)
     assert spy.sent == []
+
+
+def test_notifier_client_is_closed_after_notifying(mk, tmp_settings):
+    # a new httpx.Client per notification batch, never closed, leaks a connection pool
+    # on every scheduled run and every drift check
+    import httpx
+
+    from sword.notify import Notifier
+
+    sent = threading.Event()
+    created: list[Notifier] = []
+
+    class StubSend(Notifier):
+        def send(self, title, message, priority):
+            sent.set()
+            return True
+
+    def factory(config):
+        n = StubSend("https://ntfy.example/sword", None, httpx.Client())
+        created.append(n)
+        return n
+
+    _make, fake, _spy, sm, state = mk
+    m = RunManager(lambda: state["config"], object(), object(), sm, tmp_settings, factory)
+    try:
+        fake.status = {"a": "failed"}
+        fake.gate("a").set()
+        m.start(req())
+        assert sent.wait(5)
+    finally:
+        m.shutdown(wait=True)
+    assert created and all(n.client.is_closed for n in created)
 
 
 def test_no_notifier_is_fine(mk):

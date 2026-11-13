@@ -27,7 +27,7 @@ from sword.config import (
 )
 from sword.db import Snapshot
 from sword.state import DeviceState, read_state
-from sword.web.deps import AppState, ConfigInvalid, get_state, redirect, render, require_config
+from sword.web.deps import AppState, ConfigInvalid, get_state, local, redirect, render, require_config
 from sword.web.protection import component_package, profile_roles, protection_reason, snapshot_live
 from sword.web.routes_profiles import profile_frame
 
@@ -259,7 +259,7 @@ def debloat(request: Request, profile: str, device: str = "") -> Response:
                     note = f"Device not reachable and no snapshot exists yet for {dev.name}. Run a plan first."
                 else:
                     src = _from_snapshot(snap)
-                    note = f"device not reachable, showing snapshot from {snap.taken_at:%Y-%m-%d %H:%M:%S}"
+                    note = f"device not reachable, showing snapshot from {local(snap.taken_at):%Y-%m-%d %H:%M:%S}"
     return render(
         request,
         "profile_debloat.html",

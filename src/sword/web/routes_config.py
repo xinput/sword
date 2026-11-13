@@ -2,6 +2,7 @@
 
 import logging
 import re
+from contextlib import closing
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
@@ -123,15 +124,12 @@ def test_ntfy(request: Request, config: Annotated[Config, Depends(require_config
     notifier = get_state(request).manager.notifier_factory(config)
     if notifier is None:
         return redirect("/system", "ntfy is not configured")
-    try:
-        ok = notifier.send("S.W.O.R.D. test", "This is a test notification from S.W.O.R.D.", "low")
-    except Exception:
-        log.exception("ntfy test failed")
-        ok = False
-    finally:
-        close = getattr(getattr(notifier, "client", None), "close", None)
-        if close:
-            close()
+    with closing(notifier):
+        try:
+            ok = notifier.send("S.W.O.R.D. test", "This is a test notification from S.W.O.R.D.", "low")
+        except Exception:
+            log.exception("ntfy test failed")
+            ok = False
     return redirect("/system", "test notification sent" if ok else "test notification failed, see the logs")
 
 

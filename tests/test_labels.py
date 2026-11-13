@@ -76,3 +76,23 @@ def test_run_summary_backup_and_failure():
     assert run_summary(_run("backup"), [], NAMES) == "Packages, settings, launcher and keyboard saved"
     assert run_summary(_run("plan", "unreachable", "device offline"), [], NAMES) == "device offline"
     assert run_summary(_run("apply", "changed", "3 changed"), [], NAMES) == "3 changed"
+
+
+# -- timestamp filters --------------------------------------------------------
+
+
+def test_ts_renders_stored_utc_in_local_time(monkeypatch):
+    # stored timestamps are naive UTC; `when` and the scheduler show local time, so `ts`
+    # must too or the same page shows two clocks
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from sword.web.deps import _ts, _when
+
+    plus_two = timezone(timedelta(hours=2))
+    monkeypatch.setattr("sword.web.deps._localzone", lambda: plus_two)
+    stored = datetime(2026, 3, 1, 12, 0, 0)  # naive UTC, as the DB holds it
+
+    assert _ts(stored) == "2026-03-01 14:00:00"
+    assert _ts(datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC)) == "2026-03-01 14:00:00"
+    assert _ts(None) == "–"
+    assert _when(stored).endswith(("14:00", "Mar"))  # same clock as ts

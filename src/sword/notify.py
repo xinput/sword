@@ -2,7 +2,7 @@
 
 import logging
 import os
-from typing import Literal
+from typing import Literal, Self
 
 import httpx
 
@@ -31,6 +31,16 @@ class Notifier:
             log.warning("ntfy notification failed: %s", type(e).__name__)  # never log the URL or token
             return False
         return True
+
+    def close(self) -> None:
+        """Release the HTTP connection pool; a notifier is built per batch, so this must always run."""
+        self.client.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     @staticmethod
     def summarize(results: dict[str, str]) -> tuple[str, str, Priority] | None:

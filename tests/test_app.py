@@ -62,3 +62,52 @@ def test_startup_migrates_v1_cache_once(tmp_settings: Settings) -> None:
             pass
         assert flat.exists()
         assert len(sources.cache.entries("t")) == 1
+
+
+def test_shutdown_waits_for_notification_waiters(tmp_settings: Settings, monkeypatch) -> None:
+    # the lifespan disposes the DB engine right after shutting the manager down: it must join the
+    # notification waiters first, or a run finishing during a restart loses its notification
+    import threading
+    import time
+    from datetime import UTC, datetime
+
+    from sword import runs as runs_mod
+    from sword.adb import FakeAdb
+    from sword.db import Run
+    from sword.executor import Event
+
+    tmp_settings.config_path.write_text("devices:\n  - {name: a, host: h, profile: p}\nprofiles:\n  p: {}\n")
+
+    def fake_run(req, config, adb, sources, session_factory, settings, emit, run_id=None, **kw):
+        with session_factory() as s:
+            run = s.get(Run, run_id)
+            run.status, run.finished_at = "failed", datetime.now(UTC)
+            s.commit()
+        emit(Event(datetime.now(UTC), req.device, "info", "run failed", status="failed"))
+        return "failed"
+
+    monkeypatch.setattr(runs_mod, "run_device", fake_run)
+    sent: list[tuple] = []
+    started = threading.Event()
+
+    class SlowNotifier:
+        def summarize(self, results):
+            from sword.notify import summarize
+
+            return summarize(results)
+
+        def send(self, title, message, priority):
+            started.set()
+            time.sleep(0.3)  # still in flight when the lifespan tears the app down
+            sent.append((title, priority))
+            return True
+
+        def close(self):
+            pass
+
+    app = create_app(tmp_settings, adb=FakeAdb(), notifier_factory=lambda c: SlowNotifier())
+    with TestClient(app) as client:
+        r = client.post("/devices/a/run?kind=apply", follow_redirects=False)
+        assert r.status_code == 303, r.text
+        assert started.wait(5)
+    assert sent, "the lifespan returned before the notification waiter finished"
