@@ -45,5 +45,9 @@ target-version = "py313"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# pytest-asyncio warns at configure time while this is unset, and CI runs with -W error.
+# "function" is the scope pytest-asyncio will itself default to, so this pins today's
+# behaviour to that instead of the current implicit "fixture" scope.
+asyncio_default_fixture_loop_scope = "function"
 addopts = "-m 'not e2e'"
 markers = ["e2e: browser end-to-end tests (run with -m e2e)"]
