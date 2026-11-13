@@ -95,9 +95,18 @@ def test_retention_job_prunes(env, tmp_settings):
         assert s.query(Run).count() == 1
 
 
-def test_invalid_tz_falls_back_to_local(monkeypatch, tmp_settings):
+def test_invalid_tz_schedules_in_utc(monkeypatch, tmp_settings):
+    import tzlocal
+
+    # tzlocal caches the zone process-wide: without clearing it the test runs on whatever an
+    # earlier test cached and never reaches the fallback at all
+    monkeypatch.setattr(tzlocal.unix, "_cache_tz", None)
+    monkeypatch.setattr(tzlocal.unix, "_cache_tz_name", None)
     monkeypatch.setenv("TZ", "Nope/Zone")
     sch = Scheduler(StubManager(None, tmp_settings), lambda: Config(schedule="0 4 * * *"))
+    # tzlocal reads TZ too, so it cannot be the fallback; the C library calls such a TZ UTC and
+    # so does every rendered timestamp, so the schedule must agree with them
+    assert sch.tz is UTC
     sch.reload()
     assert sch.next_run() is not None
     sch.shutdown()
