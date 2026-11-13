@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 
 from sword.backup import list_backups
-from sword.config import Config
+from sword.config import Config, ConfigError
 from sword.executor import RestoreSpec, RunRequest
 from sword.runs import RunBusy
 from sword.web.deps import AppState, get_state, redirect, render, require_config
@@ -53,10 +53,14 @@ def backups(request: Request, device: str = "") -> Response:
             files = [p for p in list_backups(base, name) if BACKUP_NAME_RE.fullmatch(p.name) and not p.is_symlink()]
         except ValueError:
             raise HTTPException(404, "unknown device") from None
+        configured = bool(st.config and any(d.name == name for d in st.config.devices))
         groups.append(
             {
                 "device": name,
-                "configured": bool(st.config and any(d.name == name for d in st.config.devices)),
+                "configured": configured,
+                # the same rule as _start_restore: with settings to restore and no backup to read
+                # their original values from, the restore would delete every one of them
+                "can_restore_profile": configured and (bool(files) or not _profile_settings(st, name)),
                 "files": [{"name": p.name, "when": _stamp(p.name), "size": p.stat().st_size} for p in files],
             }
         )
@@ -67,6 +71,16 @@ def backups(request: Request, device: str = "") -> Response:
 def download(request: Request, device: str, file: str) -> Response:
     path = _safe_file(get_state(request), device, file)
     return FileResponse(path, media_type="text/plain", filename=file, content_disposition_type="attachment")
+
+
+def _profile_settings(st: AppState, device: str) -> bool:
+    """Whether the device's profile sets any settings (False when the config cannot say)."""
+    if st.config is None:
+        return False
+    try:
+        return bool(st.config.profile_for(st.config.device(device)).settings)
+    except (KeyError, ConfigError):
+        return False
 
 
 def _start_restore(

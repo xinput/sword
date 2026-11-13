@@ -12,12 +12,14 @@
 {% for g in groups %}
 <section class="card">
 <h2>{{ g.device }}</h2>
-{% if g.configured %}
+{% if g.can_restore_profile %}
 <form class="inline-row" method="post" action="/devices/{{ g.device|urlencode }}/restore">
   <input type="hidden" name="source" value="profile">
   <label class="check"><input type="checkbox" name="include_ota" value="1"> include com.nvidia.ota</label>
   <button>Plan restore to profile defaults</button>
 </form>
+{% elif g.configured %}
+<p class="hint">Restoring to profile defaults needs a backup to read the original setting values from. Take one first.</p>
 {% endif %}
 <div class="table-wrap">
 <table class="stack-sm">
