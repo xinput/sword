@@ -471,3 +471,36 @@ def test_fetch_url_source_serves_the_requested_version(sources, fake_apks, tmp_p
     route = respx.get(url).respond(content=b"org.x|3.0")
     assert sources.fetch_apk(Release("u", "3.0", url, None), None).read_text() == "org.x|3.0"
     assert route.call_count == 1
+
+
+# -- download staging files ---------------------------------------------------
+
+
+def test_store_removes_the_download_staging_file(sources):
+    # fetch_apk stages into cache/apk/<sha256>.apk; store() copies it into the versioned
+    # cache, so the staging copy must not stay behind for the life of the appliance
+    url = "https://example.com/app.apk"
+    staged = sources._apk_path(url)
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_bytes(APK.read_bytes())
+
+    sources.store("tvbro", "universal", staged, url)
+
+    assert not staged.exists()
+    assert sources.cache.entries("tvbro")[0].path.is_file()
+
+
+def test_prune_downloads_drops_only_stale_staging_files(sources):
+    apk_dir = sources.cache_dir / "apk"
+    apk_dir.mkdir(parents=True, exist_ok=True)
+    stale, fresh = apk_dir / "a.apk", apk_dir / "b.apk"
+    for f in (stale, fresh):
+        f.write_bytes(APK.read_bytes())
+    old = time.time() - 3 * 24 * 3600
+    import os
+
+    os.utime(stale, (old, old))
+
+    assert sources.prune_downloads(max_age=24 * 3600) == 1
+    assert not stale.exists()
+    assert fresh.is_file()

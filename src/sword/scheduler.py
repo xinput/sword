@@ -116,3 +116,9 @@ class Scheduler:
                 cache.prune(app_id, KEEP_CACHED_VERSIONS, protect)
             except OSError as e:
                 log.warning("cannot prune the APK cache of %s: %s", app_id, e)
+        try:
+            removed = self.manager.sources.prune_downloads()
+            if removed:
+                log.info("removed %d stale APK download(s)", removed)
+        except OSError as e:
+            log.warning("cannot prune stale APK downloads: %s", e)

@@ -6,7 +6,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -259,9 +259,10 @@ class RunManager:
             notifier = self.notifier_factory(self.get_config())
             if notifier is None:
                 return
-            summary = notifier.summarize(results)
-            if summary is not None:
-                notifier.send(*summary)
+            with closing(notifier):
+                summary = notifier.summarize(results)
+                if summary is not None:
+                    notifier.send(*summary)
         except Exception:
             log.exception("notification failed")
 
@@ -276,12 +277,13 @@ class RunManager:
             return
         if notifier is None:
             return
-        for device in devices:
-            try:
-                with self.session_factory() as session:
-                    drift.send_notices(session, device, notifier, config.notify_updates)
-            except Exception:  # one device's failure must not hold back the others
-                log.exception("drift notification of %s failed", device)
+        with closing(notifier):
+            for device in devices:
+                try:
+                    with self.session_factory() as session:
+                        drift.send_notices(session, device, notifier, config.notify_updates)
+                except Exception:  # one device's failure must not hold back the others
+                    log.exception("drift notification of %s failed", device)
 
     # -- event bus ------------------------------------------------------------
 

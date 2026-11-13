@@ -29,8 +29,19 @@ templates = Jinja2Templates(directory=WEB_DIR / "templates")
 FLASH = "flash"
 
 
+def _localzone() -> Any:
+    """The zone timestamps are displayed in; `None` means the machine's local zone (a seam for tests)."""
+    return None
+
+
+def local(value: datetime) -> datetime:
+    """Stored timestamps are naive UTC: read them as UTC and show them in local time."""
+    aware = value.replace(tzinfo=UTC) if value.tzinfo is None else value
+    return aware.astimezone(_localzone())
+
+
 def _ts(value: Any) -> str:
-    return value.strftime("%Y-%m-%d %H:%M:%S") if value else "–"
+    return local(value).strftime("%Y-%m-%d %H:%M:%S") if value else "–"
 
 
 templates.env.filters["ts"] = _ts
@@ -41,13 +52,13 @@ def _when(value: Any) -> str:
     """Short time for lists: 07:11 today, Yesterday, else 25 Oct."""
     if not value:
         return "–"
-    local = value.replace(tzinfo=UTC).astimezone() if value.tzinfo is None else value.astimezone()
-    days = (datetime.now().astimezone().date() - local.date()).days
+    shown = local(value)
+    days = (local(datetime.now(UTC)).date() - shown.date()).days
     if days == 0:
-        return local.strftime("%H:%M")
+        return shown.strftime("%H:%M")
     if days == 1:
         return "Yesterday"
-    return local.strftime("%-d %b")
+    return shown.strftime("%-d %b")
 
 
 templates.env.filters["when"] = _when

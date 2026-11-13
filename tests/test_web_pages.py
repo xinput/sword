@@ -538,6 +538,7 @@ def test_restore_apply_starts_restore_run_and_ota_flag(make_client) -> None:
 def test_restore_from_profile_and_shortcut(make_client) -> None:
     client = make_client()
     d = dev(client)
+    write_backup(client, d.name)
     r = client.post(f"/devices/{d.name}/restore?source=profile")
     assert r.status_code == 303
     run_id = int(r.headers["location"].rsplit("/", 1)[1])
@@ -569,9 +570,21 @@ def test_restore_validation(make_client) -> None:
     assert client.post(f"/backups/{d.name}/{BACKUP}x/restore").status_code == 404
 
 
+def test_restore_to_profile_without_backup_flashes(make_client) -> None:
+    client = make_client()
+    d = dev(client)
+    r = client.post(f"/devices/{d.name}/restore", data={"source": "profile"})
+    assert r.status_code == 303 and r.headers["location"] == f"/devices/{d.name}"
+    page = client.get(r.headers["location"]).text
+    assert f"no backup of {d.name}" in page
+    with state(client).sessions() as s:
+        assert s.scalars(select(Run)).all() == []
+
+
 def test_restore_busy_flashes(make_client) -> None:
     client = make_client()
     d = dev(client)
+    write_backup(client, d.name)
     lock = state(client).manager._lock(d.name)
     lock.acquire()
     try:
@@ -731,10 +744,14 @@ class StubNotifier:
     def __init__(self, ok=True):
         self.ok = ok
         self.sent = []
+        self.closed = False
 
     def send(self, title, message, priority):
         self.sent.append((title, message, priority))
         return self.ok
+
+    def close(self):
+        self.closed = True
 
 
 def test_ntfy_test_sends_low_priority(make_client) -> None:
@@ -744,6 +761,7 @@ def test_ntfy_test_sends_low_priority(make_client) -> None:
     r = client.post("/config/ntfy/test")
     assert r.status_code == 303
     assert stub.sent and stub.sent[0][2] == "low"
+    assert stub.closed  # the per-call HTTP client must not be left open
     assert "sent" in client.get("/system").text
     bad = StubNotifier(ok=False)
     state(client).manager.notifier_factory = lambda c: bad
@@ -842,6 +860,7 @@ def test_import_fixes_invalid_config(make_client) -> None:
 def test_include_ota_zero_is_off(make_client) -> None:
     client = make_client()
     d = dev(client)
+    write_backup(client, d.name)
     for val, expected in (("0", False), ("false", False), ("1", True)):
         r = client.post(f"/devices/{d.name}/restore", data={"source": "profile", "include_ota": val})
         run_id = int(r.headers["location"].rsplit("/", 1)[1])

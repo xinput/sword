@@ -106,6 +106,17 @@ def test_record_upsert_and_unreachable_keeps_lists(session):
     assert len(session.scalars(select(DeviceStatus)).all()) == 1
 
 
+def test_record_unreachable_advances_checked_at(session):
+    # an offline device is re-checked every drift cycle; leaving checked_at at the last
+    # *successful* check freezes the overview's "last check" while the checks keep running
+    record(session, "tv", Plan(), _state(), 1)
+    first = session.get(DeviceStatus, "tv").checked_at
+
+    record_unreachable(session, "tv", 2)
+
+    assert session.get(DeviceStatus, "tv").checked_at > first
+
+
 def test_record_unreachable_without_row_creates_one(session):
     record_unreachable(session, "tv", 1)
     row = session.get(DeviceStatus, "tv")

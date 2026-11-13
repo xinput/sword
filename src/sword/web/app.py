@@ -98,7 +98,9 @@ def create_app(
             yield
         finally:
             scheduler.shutdown()
-            manager.shutdown()
+            # wait: the engine is disposed on the next line, and a notification waiter still
+            # reading the DB would die with it (see RunManager._waiters)
+            manager.shutdown(wait=True)
             sessions.kw["bind"].dispose()
 
     app = FastAPI(title="S.W.O.R.D.", lifespan=lifespan)

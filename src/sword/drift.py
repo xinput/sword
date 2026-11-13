@@ -80,6 +80,7 @@ def record(
 def record_unreachable(session: Session, device: str, run_id: int) -> None:
     """Mark the device unreachable; the last lists stay so the UI can show them as stale."""
     row = session.get(DeviceStatus, device) or DeviceStatus(device=device)
+    row.checked_at = _now()  # the check did happen: only its lists are stale, not its time
     row.reachable = False
     row.last_run_id = run_id
     session.add(row)

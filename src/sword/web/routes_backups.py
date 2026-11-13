@@ -74,12 +74,15 @@ def _start_restore(
 ) -> Response:
     st = get_state(request)
     try:
-        config.device(name)
+        device = config.device(name)
     except KeyError:
         raise HTTPException(404, "unknown device") from None
     if source not in ("profile", "backup"):
         raise HTTPException(400, "source must be profile or backup")
     path: Path | None = None
+    # without a backup the original values are unknown, and the restore would wipe every profile setting
+    if source == "profile" and config.profile_for(device).settings and not list_backups(st.settings.backups_dir, name):
+        return redirect(f"/devices/{quote(name, safe='')}", f"no backup of {name} to restore profile defaults from")
     if source == "backup":
         known = {p.name: p for p in list_backups(st.settings.backups_dir, name)}
         if not backup or backup not in known:

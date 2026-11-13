@@ -1,7 +1,9 @@
 """App sources: resolve the latest release of an app and fetch its APK."""
 
 import hashlib
+import logging
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,7 +17,11 @@ from .cache import UNIVERSAL, ApkCache, CacheEntry
 from .models import HistoryEntry, Release, SourceError
 from .url import download, read_json, write_json
 
+log = logging.getLogger(__name__)
+
 CACHE_SCHEME = "cache://"
+# a staging file this old belongs to a download that was never stored (a failed install, a version probe)
+DOWNLOAD_MAX_AGE = 24 * 3600
 
 __all__ = [
     "ApkInfo",
@@ -116,7 +122,27 @@ class Sources:
         return path
 
     def store(self, app_id: str, abi: str, path: Path, url: str) -> CacheEntry:
-        return self.cache.store(app_id, abi, path, url)
+        entry = self.cache.store(app_id, abi, path, url)
+        if path != entry.path:
+            # the versioned cache has its own copy now: the download staging file would otherwise
+            # stay in cache/apk/ forever, since nothing else ever deletes it
+            path.unlink(missing_ok=True)
+        return entry
+
+    def prune_downloads(self, max_age: float = DOWNLOAD_MAX_AGE) -> int:
+        """Delete staging files in `cache/apk/` left by downloads that were never stored. Returns the count."""
+        apk_dir = self.cache_dir / "apk"
+        if not apk_dir.is_dir():
+            return 0
+        cutoff, removed = time.time() - max_age, 0
+        for f in apk_dir.glob("*.apk"):
+            try:
+                if f.is_file() and f.stat().st_mtime < cutoff:
+                    f.unlink(missing_ok=True)
+                    removed += 1
+            except OSError as e:
+                log.warning("cannot remove the stale download %s: %s", f.name, e)
+        return removed
 
     def apk_info(self, path: Path) -> ApkInfo:
         return apk_info(path)

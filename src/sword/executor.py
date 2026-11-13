@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from sword import drift
 from sword.adb import Adb, FakeAdb, Result, serial
-from sword.backup import BackupError, oldest_values, parse_backup, write_backup
+from sword.backup import BackupError, list_backups, oldest_values, parse_backup, write_backup
 from sword.config import App, Config, Device, PlaystoreSource, Profile, is_protected
 from sword.db import BackupRow, Run, Snapshot, StepRow
 from sword.planner import OTA_PACKAGE, Plan, Step, plan, restore_from_backup, restore_from_profile
@@ -259,6 +259,10 @@ class _Runner:
             self.resolve_releases(state)
             return plan(state, self.config, self.profile, self.releases)
         if spec.source == "profile":
+            if self.profile.settings and not list_backups(self.settings.backups_dir, self.device.name):
+                # with no backup the original values are unknown, and a missing value means "delete it":
+                # restoring would wipe every profile setting off the device
+                raise _RunFailed("failed", f"no backup of {self.device.name} to restore profile defaults from")
             keys = [(s.ns, s.key) for s in self.profile.settings]
             values = oldest_values(self.settings.backups_dir, self.device.name, keys)
             return restore_from_profile(state, self.profile, values, spec.include_ota)
