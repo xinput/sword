@@ -302,6 +302,9 @@ class _Runner:
             r = self.sh("pm", "enable", "--user", "0", q(step.target))
         elif a == "reinstall_pkg":
             r = self.sh("cmd", "package", "install-existing", "--user", "0", q(step.target))
+        elif a == "grant_perm":
+            d = step.data
+            r = self.sh("pm", "grant", q(d["package"]), q(d["permission"]))
         elif a == "put_setting":
             d = step.data
             r = self.sh("settings", "put", q(d["ns"]), q(d["key"]), q(d["value"]))
@@ -323,8 +326,14 @@ class _Runner:
         if info.package != expected:
             return False, f"APK package {info.package} does not match {expected}"
         self.store(step.target, path, release.url)
+        notes = []
+        if step.before is not None:
+            # an update kills the running app mid-write; SmartTube and others lose their settings that way
+            stop = self.sh("am", "force-stop", shlex.quote(expected))
+            if not stop.ok:
+                notes.append(f"force-stop {expected} failed: {_output(stop) or 'no output'}")
         r = self.adb.install(self.serial, path)
-        return r.ok, _output(r)
+        return r.ok, "\n".join([*notes, _output(r)]).strip()
 
     def store(self, app_id: str, path: Path, url: str) -> None:
         """Keep a checked APK in the cache; best effort, a failure never fails the step."""

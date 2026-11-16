@@ -34,6 +34,8 @@ PACKAGE_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$")
 PROTECTED_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+(\.\*)?$")
 IDENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 ACTIVITY_RE = re.compile(r"^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$")
+# a permission name: `android.permission.X` or an app's own `org.example.app.X`
+PERMISSION_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$")
 KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
@@ -98,6 +100,8 @@ class App(_Model):
     package: str
     source: Source
     skip: list[str] = []
+    # runtime permissions sword grants after an install and keeps granted (`pm grant`)
+    permissions: list[str] = []
 
 
 class Launcher(_Model):
@@ -490,6 +494,13 @@ def _validate(cfg: Config) -> list[str]:
             elif entry in seen_skip:
                 errors.append(f"app {app_id!r}: duplicate skip entry {entry!r}")
             seen_skip.add(entry)
+        seen_perm: set[str] = set()
+        for perm in app.permissions:
+            if not PERMISSION_RE.fullmatch(perm):
+                errors.append(f"app {app_id!r}: permission {perm!r} is not a permission name")
+            elif perm in seen_perm:
+                errors.append(f"app {app_id!r}: duplicate permission {perm!r}")
+            seen_perm.add(perm)
     for kind, names in (
         ("app id", cfg.apps),
         ("profile name", cfg.profiles),
@@ -584,6 +595,8 @@ def to_data(config: Config) -> dict[str, Any]:
     for app_id, a in config.apps.items():
         if not a.skip:
             data["apps"][app_id].pop("skip", None)
+        if not a.permissions:
+            data["apps"][app_id].pop("permissions", None)
     for name, p in config.profiles.items():
         if not is_child(p):
             continue

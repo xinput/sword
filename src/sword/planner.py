@@ -21,6 +21,7 @@ Action = Literal[
     "reinstall_pkg",
     "put_setting",
     "delete_setting",
+    "grant_perm",
 ]
 
 OTA_PACKAGE = "com.nvidia.ota"
@@ -120,6 +121,27 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
 
     def deps(app_id: str) -> tuple[str, ...]:
         return (install_ids[app_id],) if app_id in install_ids else ()
+
+    # permissions: `pm grant` what the app configures and the device has not granted
+    for app_id in profile.apps:
+        app = config.apps[app_id]
+        if not app.permissions or app_id not in available:
+            continue
+        have = state.granted.get(app_id, frozenset())
+        for perm in app.permissions:
+            if perm in have:
+                continue
+            steps.append(
+                Step(
+                    f"grant_perm:{app_id}:{perm}",
+                    "grant_perm",
+                    app_id,
+                    None,
+                    perm,
+                    depends_on=deps(app_id),
+                    data={"package": app.package, "permission": perm},
+                )
+            )
 
     # keyboard
     if profile.keyboard is not None and profile.keyboard in available:

@@ -336,6 +336,10 @@ def create_app(
 
 
 def _put(c: Config, app_id: str, app: App) -> Config:
+    # the form has no fields for them: an edit keeps the blocked versions and permissions of the stored app
+    old = c.apps.get(app_id)
+    if old is not None:
+        app = app.model_copy(update={"skip": list(old.skip), "permissions": list(old.permissions)})
     c.apps[app_id] = app
     return c
 

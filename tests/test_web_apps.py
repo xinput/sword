@@ -674,3 +674,25 @@ def test_apps_list_shows_blocked_and_rollback_link(client) -> None:
     assert "29.10" in t and 'action="/apps/smarttube/skip/remove"' in t
     assert 'href="/apps/smarttube/rollback"' in t
     assert 'href="/apps/projectivy/rollback"' not in t
+
+
+def test_edit_keeps_blocked_versions_and_permissions(client) -> None:
+    serve_apk()
+    client.post("/apps", data=form(name="Keep Me"))
+    st = state(client)
+
+    def add(c):
+        c.apps["keep-me"] = c.apps["keep-me"].model_copy(
+            update={"skip": ["1.0"], "permissions": ["android.permission.WRITE_EXTERNAL_STORAGE"]}
+        )
+        return c
+
+    st.update_config(add)
+    r = client.post("/apps/keep-me/edit", data=form(name="Keep Me Renamed"))
+    assert r.status_code == 303
+    app = state(client).config.apps["keep-me"]
+    assert (app.name, app.skip, app.permissions) == (
+        "Keep Me Renamed",
+        ["1.0"],
+        ["android.permission.WRITE_EXTERNAL_STORAGE"],
+    )

@@ -14,6 +14,7 @@ it to the internet.
 - Backups and restore per device, with retention.
 - Device tools: live view, package explorer and file browser per device (see below).
 - Scheduled runs (cron expression in the config) and optional ntfy notifications.
+- App updates force-stop the app first; configured runtime permissions are granted and kept.
 - App releases fetched from GitHub, cached for one hour.
 - Versioned APK cache, blocked app versions and rollback to an older version (see below).
 - YAML config editor with validation, atomic save and `.bak` copy. A first start creates an empty config.
@@ -180,6 +181,45 @@ plans send nothing. Each message goes out once per change:
 | Device is reachable again | `<device>: reachable again` | low |
 
 A failed send is retried on the next check.
+
+## App updates and permissions
+
+### The app is force-stopped before an update
+
+An `adb install -r` of a running app kills its process. Apps that write their settings to plain files without a
+temp file (SmartTube is one: account and settings blobs under `files/global_prefs/`) can be killed in the middle
+of a write and come up with empty files, so the settings are back to default and the account is gone.
+
+S.W.O.R.D. therefore runs `am force-stop <package>` right before it installs over an installed app. A fresh
+install does not force-stop anything, and a force-stop that fails never fails the install: the step stays `ok`
+and its output names the failure.
+
+### Granted permissions (`permissions`)
+
+Runtime permissions that an app needs are not granted by a sideloaded install. List them per app and S.W.O.R.D.
+grants them with `pm grant` and keeps them granted:
+
+```yaml
+apps:
+  smarttube:
+    name: SmartTube
+    package: org.smarttube.stable
+    source:
+      github: yuliskov/SmartTube
+      assets: ["_stable_.*_{abi}\\.apk$", "_stable_.*_universal\\.apk$"]
+    permissions:
+      - android.permission.READ_EXTERNAL_STORAGE
+      - android.permission.WRITE_EXTERNAL_STORAGE
+```
+
+- The plan reads the granted permissions from `dumpsys package <package>` and adds one `Grant <permission>` step
+  per permission that is missing. Nothing is planned when they are all granted.
+- A grant that follows an install in the same run waits for that install.
+- `pm grant` fails for a permission the app does not request, or that is not a runtime permission. Only that step
+  fails; the rest of the run goes on.
+- The entries must be permission names (`android.permission.X`, or an app's own `org.example.app.X`). Duplicates
+  are config errors.
+- The app form has no field for them: edit them in the config editor. An edit in the form keeps them.
 
 ## Rollback and blocked versions
 

@@ -1,6 +1,6 @@
 {# one plan step or check finding in plain words; i has action, target, before, after #}
 {% from "partials/icons.html" import icon %}
-{% set group = {"set_ime": "keyboard", "set_home": "launcher", "install_apk": "apps", "open_playstore": "apps", "put_setting": "setting", "delete_setting": "setting"}.get(i.action, "package") %}
+{% set group = {"set_ime": "keyboard", "set_home": "launcher", "install_apk": "apps", "open_playstore": "apps", "grant_perm": "apps", "put_setting": "setting", "delete_setting": "setting"}.get(i.action, "package") %}
 <div class="change" title="{{ i.action }}">
   <span class="icon-box">{{ icon(group, 18) }}</span>
   <span class="grow">

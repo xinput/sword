@@ -4,7 +4,14 @@ import pytest
 
 from sword.adb import FakeAdb, Result
 from sword.config import Config
-from sword.state import StateError, parse_home, parse_packages, parse_version_name, read_state
+from sword.state import (
+    StateError,
+    parse_granted_permissions,
+    parse_home,
+    parse_packages,
+    parse_version_name,
+    read_state,
+)
 
 FIX = Path(__file__).parent / "fixtures" / "adb"
 HOME_CMD = "cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN"
@@ -167,3 +174,76 @@ def test_version_is_none_for_package_removed_for_the_user(cfg):
     s = read_state(a, "s", cfg, cfg.profiles["p"])
     assert pkg not in s.installed
     assert s.versions["tube"] is None  # dumpsys still prints the versionName of the system image copy
+
+
+DUMPSYS_PERMS = """Packages:
+  Package [com.perm.app] (1a2b3c):
+    versionName=1.2.3
+    requested permissions:
+      android.permission.INTERNET
+      android.permission.WRITE_EXTERNAL_STORAGE
+      android.permission.RECORD_AUDIO
+    install permissions:
+      android.permission.INTERNET: granted=true
+    runtime permissions:
+      android.permission.WRITE_EXTERNAL_STORAGE: granted=true, flags=[ USER_SET ]
+      android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SET ]
+"""
+
+
+def test_parse_granted_permissions():
+    assert parse_granted_permissions(DUMPSYS_PERMS) == frozenset(
+        {"android.permission.INTERNET", "android.permission.WRITE_EXTERNAL_STORAGE"}
+    )
+    assert parse_granted_permissions("Unable to find package: x\n") == frozenset()
+
+
+def test_read_state_granted_permissions_for_configured_apps():
+    cfg = Config.model_validate(
+        {
+            "apps": {
+                "perm": {
+                    "name": "P",
+                    "package": "com.perm.app",
+                    "source": {"playstore": True},
+                    "permissions": ["android.permission.WRITE_EXTERNAL_STORAGE", "android.permission.RECORD_AUDIO"],
+                },
+                "plain": {"name": "N", "package": "com.plain", "source": {"playstore": True}},
+            },
+            "profiles": {"p": {"apps": ["perm", "plain"]}},
+            "devices": [{"name": "D", "host": "h", "profile": "p"}],
+        }
+    )
+    a = fake()
+    a.replies["pm list packages"] = "package:com.perm.app\npackage:com.plain\n"
+    a.replies["pm list packages -u"] = "package:com.perm.app\npackage:com.plain\n"
+    a.replies["dumpsys package com.perm.app"] = DUMPSYS_PERMS
+    a.replies["dumpsys package com.plain"] = "versionName=1.0\n"
+    s = read_state(a, "h:5555", cfg, cfg.profiles["p"])
+    assert s.versions == {"perm": "1.2.3", "plain": "1.0"}
+    # only apps with configured permissions are tracked; plain apps stay out of the map
+    assert s.granted == {
+        "perm": frozenset({"android.permission.INTERNET", "android.permission.WRITE_EXTERNAL_STORAGE"})
+    }
+
+
+def test_read_state_granted_empty_when_not_installed():
+    cfg = Config.model_validate(
+        {
+            "apps": {
+                "perm": {
+                    "name": "P",
+                    "package": "com.perm.app",
+                    "source": {"playstore": True},
+                    "permissions": ["android.permission.WRITE_EXTERNAL_STORAGE"],
+                }
+            },
+            "profiles": {"p": {"apps": ["perm"]}},
+            "devices": [{"name": "D", "host": "h", "profile": "p"}],
+        }
+    )
+    a = fake()
+    a.replies["pm list packages"] = ""
+    a.replies["pm list packages -u"] = ""
+    s = read_state(a, "h:5555", cfg, cfg.profiles["p"])
+    assert s.granted == {"perm": frozenset()}

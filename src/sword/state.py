@@ -1,7 +1,8 @@
 """Read the current state of a device over ADB."""
 
+import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sword.adb import Adb, FakeAdb
 from sword.config import Config, Profile
@@ -27,6 +28,8 @@ class DeviceState:
     imes: list[str]
     default_ime: str | None
     home: str | None
+    # app id -> permissions granted on the device, for the profile apps that configure permissions
+    granted: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def parse_packages(text: str) -> frozenset[str]:
@@ -41,6 +44,14 @@ def parse_version_name(dumpsys: str) -> str | None:
         if s.startswith("versionName="):
             return s.removeprefix("versionName=").strip() or None
     return None
+
+
+_GRANTED_RE = re.compile(r"^\s*([A-Za-z0-9_.]+):\s*granted=true\b")
+
+
+def parse_granted_permissions(dumpsys: str) -> frozenset[str]:
+    """Permissions with `granted=true` in `dumpsys package <pkg>` (install and runtime permissions alike)."""
+    return frozenset(m.group(1) for line in dumpsys.splitlines() if (m := _GRANTED_RE.match(line)))
 
 
 def short_component(component: str | None) -> str | None:
@@ -88,17 +99,19 @@ def read_state(
     known = parse_packages(sh("pm list packages -u"))
     installed = parse_packages(sh("pm list packages"))
     disabled = parse_packages(sh("pm list packages -d"))
-    versions = {
+    versions: dict[str, str | None] = {}
+    granted: dict[str, frozenset[str]] = {}
+    for a in profile.apps:
+        app = config.apps[a]
         # a package removed for the user still has a versionName in dumpsys: it is not installed, so no version
-        a: parse_version_name(sh(f"dumpsys package {config.apps[a].package}"))
-        if config.apps[a].package in installed
-        else None
-        for a in profile.apps
-    }
+        dumpsys = sh(f"dumpsys package {app.package}") if app.package in installed else None
+        versions[a] = parse_version_name(dumpsys) if dumpsys is not None else None
+        if app.permissions:
+            granted[a] = parse_granted_permissions(dumpsys) if dumpsys is not None else frozenset()
     settings = {(s.ns, s.key): _value(sh("settings get", s.ns, s.key)) for s in profile.settings}
     imes = [ln.strip() for ln in sh("ime list -a -s").splitlines() if ln.strip()]
     default_ime = _value(sh("settings get secure default_input_method"))
     home = parse_home(sh(HOME_CMD))
     return DeviceState(
-        model, firmware, android, abi, known, installed, disabled, versions, settings, imes, default_ime, home
+        model, firmware, android, abi, known, installed, disabled, versions, settings, imes, default_ime, home, granted
     )

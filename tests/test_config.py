@@ -316,3 +316,36 @@ def test_temporary_imes_validation(bad):
     with pytest.raises(ConfigError) as e:
         parse(f"temporary_imes: [{bad!r}]\n")
     assert any("temporary_imes" in m for m in e.value.errors)
+
+
+def _perm_doc(perms, playstore=False):
+    data = yaml.safe_load(BASE)
+    data["apps"]["kb"]["source"] = {"playstore": True} if playstore else {"url": "https://e.com/a.apk"}
+    data["apps"]["kb"]["permissions"] = perms
+    return yaml.safe_dump(data)
+
+
+def test_permissions_roundtrip_and_empty_omitted():
+    cfg = parse(_perm_doc(["android.permission.WRITE_EXTERNAL_STORAGE", "org.example.kb.OWN_PERM"]))
+    assert cfg.apps["kb"].permissions == ["android.permission.WRITE_EXTERNAL_STORAGE", "org.example.kb.OWN_PERM"]
+    assert parse(yaml.safe_dump(cfgmod.to_data(cfg))) == cfg
+    plain = parse(BASE)
+    assert plain.apps["kb"].permissions == []
+    assert "permissions" not in cfgmod.to_data(plain)["apps"]["kb"]
+
+
+@pytest.mark.parametrize(
+    ("perms", "msg"),
+    [
+        (["WRITE_EXTERNAL_STORAGE"], "app 'kb': permission 'WRITE_EXTERNAL_STORAGE' is not a permission name"),
+        (["android permission"], "app 'kb': permission 'android permission' is not a permission name"),
+        (
+            ["android.permission.A", "android.permission.A"],
+            "app 'kb': duplicate permission 'android.permission.A'",
+        ),
+    ],
+)
+def test_permissions_validation(perms, msg):
+    with pytest.raises(ConfigError) as e:
+        parse(_perm_doc(perms))
+    assert msg in "\n".join(e.value.errors)
