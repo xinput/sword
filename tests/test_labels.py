@@ -96,3 +96,9 @@ def test_ts_renders_stored_utc_in_local_time(monkeypatch):
     assert _ts(datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC)) == "2026-03-01 14:00:00"
     assert _ts(None) == "–"
     assert _when(stored).endswith(("14:00", "Mar"))  # same clock as ts
+
+
+def test_describe_grant_perm():
+    names = {"smarttube": "SmartTube", "org.smarttube.stable": "SmartTube"}
+    text = describe("grant_perm", "smarttube", "android.permission.WRITE_EXTERNAL_STORAGE", names)
+    assert text == "Grant WRITE_EXTERNAL_STORAGE to SmartTube"

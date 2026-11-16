@@ -28,6 +28,8 @@ LK_IME = f"{LK}/.LeanbackIme"
 BLOAT = "com.bloat.a"
 
 MUTATING = (
+    "am force-stop",
+    "pm grant",
     "pm disable-user",
     "pm uninstall",
     "pm enable",
@@ -1506,3 +1508,77 @@ def test_restore_from_profile_without_backup_is_refused(env, tmp_path):
     assert status == "failed"
     assert any("backup" in e.message for e in events if e.level == "error")
     assert "delete_setting:global/anim" not in steps(env[1])
+
+
+# -- safe updates: force-stop and permission grants ---------------------------
+
+PERM_W = "android.permission.WRITE_EXTERNAL_STORAGE"
+PERM_R = "android.permission.READ_EXTERNAL_STORAGE"
+
+
+def perms_config(permissions: list[str]) -> Config:
+    cfg = make_config()
+    old = cfg.apps["smarttube"]
+    cfg.apps["smarttube"] = App(name=old.name, package=old.package, source=old.source, permissions=permissions)
+    return cfg
+
+
+def dumpsys_with(version: str, granted: list[str]) -> str:
+    lines = [f"Package [{ST}] (abc):", f"    versionName={version}", "    runtime permissions:"]
+    lines += [f"      {p}: granted={'true' if p in granted else 'false'}, flags=[ USER_SET ]" for p in (PERM_W, PERM_R)]
+    return "\n".join(lines) + "\n"
+
+
+def test_update_force_stops_the_app_before_installing(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.replies[f"dumpsys package {ST}"] = "versionName=28.0\n"
+    status, _ = go(env, adb, default_sources(tmp_path))
+    assert status == "changed"
+    assert mutating(adb) == [f"am force-stop {ST}", f"install {tmp_path}/smarttube.apk"]
+    assert steps(env[1])["install_apk:smarttube"].status == "ok"
+
+
+def test_fresh_install_does_not_force_stop(env, tmp_path):
+    adb = make_adb(installed={PROJ, STOCK, LK}, versions={LK: "6.1"})
+    go(env, adb, default_sources(tmp_path))
+    assert steps(env[1])["install_apk:smarttube"].status == "ok"
+    assert f"am force-stop {ST}" not in mutating(adb)
+
+
+def test_force_stop_failure_does_not_fail_the_install(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.replies[f"dumpsys package {ST}"] = "versionName=28.0\n"
+    adb.fail_on = {f"am force-stop {ST}"}
+    status, _ = go(env, adb, default_sources(tmp_path))
+    assert status == "changed"
+    row = steps(env[1])["install_apk:smarttube"]
+    assert row.status == "ok" and "force-stop" in row.output
+
+
+def test_missing_permission_is_granted(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.replies[f"dumpsys package {ST}"] = dumpsys_with("29.0", [PERM_R])
+    status, _ = go(env, adb, default_sources(tmp_path), config=perms_config([PERM_W, PERM_R]))
+    assert status == "changed"
+    assert mutating(adb) == [f"pm grant {ST} {PERM_W}"]
+    row = steps(env[1])[f"grant_perm:smarttube:{PERM_W}"]
+    assert (row.status, row.action, row.target, row.after) == ("ok", "grant_perm", "smarttube", PERM_W)
+
+
+def test_granted_permission_is_left_alone(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.replies[f"dumpsys package {ST}"] = dumpsys_with("29.0", [PERM_W, PERM_R])
+    status, _ = go(env, adb, default_sources(tmp_path), config=perms_config([PERM_W, PERM_R]))
+    assert status == "ok"
+    assert mutating(adb) == []
+
+
+def test_failed_grant_fails_its_step_only(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.replies[f"dumpsys package {ST}"] = dumpsys_with("29.0", [])
+    adb.fail_on = {f"pm grant {ST} {PERM_W}"}
+    status, _ = go(env, adb, default_sources(tmp_path), config=perms_config([PERM_W, PERM_R]))
+    assert status == "partial"
+    rows = steps(env[1])
+    assert rows[f"grant_perm:smarttube:{PERM_W}"].status == "failed"
+    assert rows[f"grant_perm:smarttube:{PERM_R}"].status == "ok"

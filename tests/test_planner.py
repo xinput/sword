@@ -644,3 +644,41 @@ def test_unblocked_release_installs_as_before():
     assert Release("a", "2.0", "u", None).blocked is False
     p = _one_app("1.0")
     assert ids(p) == ["install_apk:a"] and p.warnings == []
+
+
+# -- permissions --------------------------------------------------------------
+
+PERM_W = "android.permission.WRITE_EXTERNAL_STORAGE"
+PERM_R = "android.permission.READ_EXTERNAL_STORAGE"
+
+
+def perm_app(permissions: list[str]) -> App:
+    return App(name="A", package="com.a", source={"url": "https://e.com/a.apk"}, permissions=permissions)
+
+
+def test_grant_steps_only_for_missing_permissions():
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=perm_app([PERM_W, PERM_R]))
+    state = make_state(installed=frozenset({"com.a"}), versions={"a": "1.0"}, granted={"a": frozenset({PERM_R})})
+    p = plan(state, cfg, profile, {"a": rel("a", "1.0")})
+    assert ids(p) == [f"grant_perm:a:{PERM_W}"]
+    step = p.steps[0]
+    assert (step.action, step.target, step.after) == ("grant_perm", "a", PERM_W)
+    assert step.data == {"package": "com.a", "permission": PERM_W}
+    assert step.depends_on == ()
+
+
+def test_grant_steps_after_a_fresh_install_depend_on_it():
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=perm_app([PERM_W]))
+    state = make_state(granted={"a": frozenset()})
+    p = plan(state, cfg, profile, {"a": rel("a", "1.0")})
+    assert ids(p) == ["install_apk:a", f"grant_perm:a:{PERM_W}"]
+    assert p.steps[1].depends_on == ("install_apk:a",)
+
+
+def test_no_grant_step_when_every_permission_is_granted():
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=perm_app([PERM_W]))
+    state = make_state(installed=frozenset({"com.a"}), versions={"a": "1.0"}, granted={"a": frozenset({PERM_W})})
+    assert plan(state, cfg, profile, {"a": rel("a", "1.0")}).steps == []

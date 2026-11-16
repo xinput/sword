@@ -17,6 +17,7 @@ ACTION_LABELS = {
     "reinstall_pkg": "Reinstall",
     "put_setting": "Set setting",
     "delete_setting": "Delete setting",
+    "grant_perm": "Grant permission",
 }
 _PACKAGE_ACTIONS = ("disable_pkg", "uninstall_pkg", "enable_pkg", "reinstall_pkg")
 
@@ -53,6 +54,9 @@ def describe(action: str, target: str, after: str | None, names: Names) -> str:
         return f"{label} {name(target, names)}" + (f" to {after}" if after else "")
     if action in _PACKAGE_ACTIONS:
         return f"{label} {name(target, names)}"
+    if action == "grant_perm":
+        perm = (after or "").rsplit(".", 1)[-1] or after or ""
+        return f"Grant {perm} to {name(target, names)}"
     if action == "put_setting":
         return f"Set {target} to {after}"
     if action == "delete_setting":

@@ -33,6 +33,8 @@ apps:
     source:
       github: yuliskov/SmartTube
       assets: ["_stable_.*_{abi}\\.apk$", "_stable_.*_universal\\.apk$"]
+    # SmartTube's own backup/restore writes to /sdcard; a sideloaded install does not grant this
+    permissions: [android.permission.READ_EXTERNAL_STORAGE, android.permission.WRITE_EXTERNAL_STORAGE]
   leankey:
     name: LeanKey
     package: org.liskovsoft.androidtv.rukeyboard
