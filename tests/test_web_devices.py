@@ -568,3 +568,74 @@ def test_app_version_none_reads_not_installed(make_client) -> None:
         s.commit()
     t = client.get("/devices/Study").text
     assert "smarttube not installed" in t and "None" not in t
+
+
+# -- a plan only holds until the device changes ----------------------------------
+
+
+def add_check(client, device, steps=1, status="ok"):
+    with state(client).sessions() as s:
+        run = Run(trigger="manual", kind="check", device=device, status=status, summary=f"{steps} planned")
+        s.add(run)
+        s.flush()
+        for i in range(steps):
+            s.add(StepRow(run_id=run.id, seq=i, action="disable_pkg", target=f"com.x.c{i}", status="planned"))
+        s.commit()
+        return run.id
+
+
+def pending_cell(client, device):
+    row = re.search(rf"<tr>\s*<td[^>]*><a href=\"/devices/{device}\">.*?</tr>", client.get("/devices").text, re.DOTALL)
+    assert row is not None
+    return row.group(0)
+
+
+def test_apply_after_a_plan_clears_the_pending_changes(make_client) -> None:
+    client = make_client()
+    add_plan(client, "Study", steps=2)
+    add_run(client, "Study", "apply", "changed", summary="2 changed")
+    t = client.get("/devices/Study").text
+    assert "com.x.p0" not in t and "com.x.p1" not in t
+    assert "Apply 2 changes" not in t
+    assert 'data-pending=""' in pending_cell(client, "Study")
+
+
+def test_unreachable_apply_keeps_the_plan(make_client) -> None:
+    client = make_client()
+    add_plan(client, "Study", steps=2)
+    add_run(client, "Study", "apply", "unreachable", summary="not reachable")
+    t = client.get("/devices/Study").text
+    assert "com.x.p0" in t and "Apply 2 changes" in t
+
+
+def test_partial_apply_still_clears_the_plan(make_client) -> None:
+    client = make_client()
+    add_plan(client, "Study", steps=2)
+    add_run(client, "Study", "apply", "partial", summary="1 changed, 1 failed")
+    assert "com.x.p0" not in client.get("/devices/Study").text
+
+
+def test_rollback_and_restore_also_clear_the_plan(make_client) -> None:
+    for kind in ("rollback", "restore"):
+        client = make_client()
+        add_plan(client, "Study", steps=1)
+        add_run(client, "Study", kind, "changed", summary="1 changed")
+        assert "com.x.p0" not in client.get("/devices/Study").text
+
+
+def test_check_after_an_apply_shows_what_is_left(make_client) -> None:
+    client = make_client()
+    add_plan(client, "Study", steps=2)
+    add_run(client, "Study", "apply", "changed", summary="2 changed")
+    add_check(client, "Study", steps=1)
+    t = client.get("/devices/Study").text
+    assert "com.x.c0" in t and "from the check at" in t
+    assert "Apply 1 change" in t and "com.x.p0" not in t
+
+
+def test_empty_check_after_an_apply_reports_in_sync(make_client) -> None:
+    client = make_client()
+    add_plan(client, "Study", steps=2)
+    add_run(client, "Study", "apply", "changed", summary="2 changed")
+    add_check(client, "Study", steps=0)
+    assert "Nothing to change." in client.get("/devices/Study").text

@@ -33,6 +33,9 @@ def badge(row: DeviceStatus | None) -> tuple[str, str]:
 
 
 FAILED = ("failed", "unreachable", "aborted")  # run states that leave no usable result
+PLANNING = ("plan", "check")  # read-only runs that record what Apply would change
+MUTATING = ("apply", "restore", "rollback")  # runs that change the device, so an older plan no longer holds
+UNTOUCHED = ("unreachable",)  # a run that never reached the device changed nothing on it
 
 
 def plan_failed(plan: Run | None) -> bool:
@@ -111,19 +114,38 @@ def latest_snapshot(s: Session, name: str) -> Snapshot | None:
 
 
 def pending_steps(s: Session, st: AppState, name: str) -> tuple[Run | None, list[StepRow]]:
-    """The latest normal plan of a device and its still planned steps.
+    """The latest normal plan or check of a device and its still planned steps.
 
-    A restore plan lists the way back, not changes the profile still needs, so it is skipped.
+    A check reads the device with the same planner, so it says what Apply would change just as a plan does.
+    A plan only holds until something changes the device: after an apply, restore or rollback its steps are
+    no longer what is left to do, so a stale plan reports nothing instead of changes that already ran. A run
+    that never reached the device changes nothing and leaves the plan alone.
+    A restore plan lists the way back, not changes the profile still needs, so it is skipped. A failed run
+    that a later run already superseded is skipped as well, the way the badge skips it.
     """
+    row = s.get(DeviceStatus, name)
+    superseded = (row.last_run_id or 0) if row is not None else 0
     plan = next(
         (
             r
-            for r in s.scalars(select(Run).where(Run.device == name, Run.kind == "plan").order_by(Run.id.desc()))
-            if st.manager.restore_spec(r.id) is None
+            for r in s.scalars(select(Run).where(Run.device == name, Run.kind.in_(PLANNING)).order_by(Run.id.desc()))
+            if st.manager.restore_spec(r.id) is None and not (r.status in FAILED and r.id < superseded)
         ),
         None,
     )
     if plan is None:
+        return None, []
+    stale = s.scalar(
+        select(
+            exists().where(
+                Run.device == name,
+                Run.kind.in_(MUTATING),
+                Run.id > plan.id,
+                Run.status.not_in(UNTOUCHED),
+            )
+        )
+    )
+    if stale:
         return None, []
     steps = s.scalars(
         select(StepRow).where(StepRow.run_id == plan.id, StepRow.status == "planned").order_by(StepRow.seq)

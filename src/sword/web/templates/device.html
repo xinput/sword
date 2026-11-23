@@ -6,7 +6,7 @@
 <section class="card wide" aria-labelledby="pending">
   <div class="card-head">
     <h2 id="pending">What Apply would change</h2>
-    {% if plan %}<a class="hint" href="/runs/{{ plan.id }}">from the plan at {{ plan.started_at|when }}</a>{% endif %}
+    {% if plan %}<a class="hint" href="/runs/{{ plan.id }}">from the {{ plan.kind }} at {{ plan.started_at|when }}</a>{% endif %}
   </div>
   {% if steps %}
     {% for i in steps %}{% include "partials/change_row.html" %}{% endfor %}
@@ -14,7 +14,7 @@
     <p class="hint">Found by the last check{% if status.stale %} (stale: device unreachable){% endif %}:</p>
     {% for i in status.drift + status.updates %}{% include "partials/change_row.html" %}{% endfor %}
   {% elif plan_failed %}
-    <div class="note error" role="status">{{ icon("error", 18) }}<span><strong>The last plan {{ plan.status }}</strong>, so it is not known what Apply would change. <span class="muted">{{ plan.summary|plain_summary }}</span></span></div>
+    <div class="note error" role="status">{{ icon("error", 18) }}<span><strong>The last {{ plan.kind }} {{ plan.status }}</strong>, so it is not known what Apply would change. <span class="muted">{{ plan.summary|plain_summary }}</span></span></div>
     <div class="actions">
       <form class="inline" method="post" action="{{ dev_url }}/run?kind=plan"><button class="primary">Plan again</button></form>
       <a class="btn" href="/runs/{{ plan.id }}">Open run #{{ plan.id }}</a>

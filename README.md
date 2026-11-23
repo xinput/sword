@@ -156,6 +156,9 @@ notify_updates: false            # default false
 - `drift_schedule` is a cron expression. Without it, no scheduled checks run. "Check now" on the device page checks
   one device at any time.
 - A check skips a device that another run is using.
+- "What Apply would change" on the device page comes from the newest plan or check. An apply, restore or
+  rollback retires it: its steps are no longer what is left to do, so the panel falls back to the last check's
+  findings until the device is read again. A run that never reached the device leaves the plan in place.
 - Each device shows one badge: in sync, N drifted, N updates, unreachable or not checked. Drift wins over updates.
   The badge links to the run that wrote the status.
 - The runs page hides empty check runs. Use the toggle to show them.
