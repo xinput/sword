@@ -44,7 +44,9 @@ apps:
     package: com.phlox.tvwebbrowser
     source:
       github: truefedex/tv-bro
-      assets: ["generic-geckoIncluded-{abi}\\.apk$", "generic-geckoExcluded\\.apk$"]
+      # since 3.0.5 the GeckoView build is a separate app (com.phlox.tvwebbrowser.gecko),
+      # so matching it here fails the package check; add it as its own app if you want it
+      assets: ["generic-geckoExcluded\\.apk$"]
   plezy:
     name: Plezy
     package: com.edde746.plezy
