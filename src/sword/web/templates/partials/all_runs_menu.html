@@ -1,0 +1,9 @@
+{#- phone only: the header hides Plan all / Apply all (.head-actions), this menu keeps them reachable -#}
+{% from "partials/icons.html" import icon %}
+<details class="menu phone-only">
+  <summary class="btn btn-icon" aria-label="More actions: plan all, apply all">{{ icon("dots") }}</summary>
+  <div class="menu-body">
+    <form method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
+    <form method="post" action="/runs/all?kind=apply"><button>Apply all</button></form>
+  </div>
+</details>

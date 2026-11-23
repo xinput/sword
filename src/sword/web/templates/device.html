@@ -13,6 +13,12 @@
   {% elif status.drift or status.updates %}
     <p class="hint">Found by the last check{% if status.stale %} (stale: device unreachable){% endif %}:</p>
     {% for i in status.drift + status.updates %}{% include "partials/change_row.html" %}{% endfor %}
+  {% elif plan_failed %}
+    <div class="note error" role="status">{{ icon("error", 18) }}<span><strong>The last plan {{ plan.status }}</strong>, so it is not known what Apply would change. <span class="muted">{{ plan.summary|plain_summary }}</span></span></div>
+    <div class="actions">
+      <form class="inline" method="post" action="{{ dev_url }}/run?kind=plan"><button class="primary">Plan again</button></form>
+      <a class="btn" href="/runs/{{ plan.id }}">Open run #{{ plan.id }}</a>
+    </div>
   {% elif plan %}
     <p>Nothing to change. {{ device.name }} matches profile {{ device.profile }}.</p>
   {% else %}
@@ -42,7 +48,7 @@
     <dt>Keyboard</dt><dd>{{ display_value(snapshot.ime, names) }}</dd>
     <dt>Apps</dt><dd>{{ profile_apps|join(" · ") or "none" }}</dd>
     <dt>App versions</dt>
-    <dd>{% for pkg, ver in (snapshot.app_versions or {}).items() %}{{ pkg }} {{ ver }}{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</dd>
+    <dd>{% for pkg, ver in (snapshot.app_versions or {}).items() %}{{ pkg }} {{ ver if ver else "not installed" }}{% if not loop.last %}<br>{% endif %}{% else %}–{% endfor %}</dd>
     <dt>Snapshot</dt><dd>{{ snapshot.taken_at|ts }}</dd>
   </dl>
   {% else %}<p class="hint">No snapshot yet. Run a plan.</p>{% endif %}

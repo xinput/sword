@@ -3,9 +3,10 @@
 {% block header %}
 <header class="page-head">
   <div class="title"><h1>Devices</h1><p>{{ rows|length }} device{{ "" if rows|length == 1 else "s" }}</p></div>
-  <div class="actions head-actions">
-    <form class="inline" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
-    <form class="inline" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
+  <div class="actions">
+    <form class="inline head-actions" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
+    <form class="inline head-actions" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
+    {% include "partials/all_runs_menu.html" %}
   </div>
 </header>
 {% endblock %}
@@ -33,8 +34,8 @@
 </table>
 </div>
 
-<section class="card">
-<h2>Add device</h2>
+<details class="card add-device"{% if errors or form or not rows %} open{% endif %}>
+<summary><h2>Add a device</h2></summary>
 <form class="stack" method="post" action="/devices">
   <label>Name <input name="name" required value="{{ form.get('name', '') }}"></label>
   <label>Host <input name="host" required value="{{ form.get('host', '') }}"></label>
@@ -47,5 +48,5 @@
   <label>Room (optional) <input name="room" maxlength="64" value="{{ form.get('room', '') }}"></label>
   <button class="primary">Add device</button>
 </form>
-</section>
+</details>
 {% endblock %}

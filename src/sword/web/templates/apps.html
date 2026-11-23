@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
 {% block title %}Apps - S.W.O.R.D.{% endblock %}
 {% block header %}
 <header class="page-head">
@@ -21,17 +22,28 @@
     </form>{% endfor %}</td>
   <td data-label="Package"><code>{{ r.app.package }}</code></td>
   <td data-label="Latest">{% if r.error %}<span title="{{ r.error }}">–</span>{% else %}{{ r.latest }}{% endif %}</td>
-  <td data-label="Installed">{% for dev, ver in r.installed %}{{ dev }}: {{ ver }}<br>{% else %}–{% endfor %}</td>
+  {%- set have = r.installed|rejectattr("1", "equalto", "–")|list %}
+  {%- set behind = have|rejectattr("1", "equalto", r.latest)|list if r.latest != "–" else [] %}
+  <td data-label="Installed">{% if r.installed %}
+    <details class="per-device"><summary><strong>{{ have|length }}</strong> of {{ r.installed|length }}{% if behind %} · <span class="text-warn">{{ behind|length }} behind</span>{% endif %}</summary>
+      <ul>{% for dev, ver in r.installed %}<li>{{ dev }}: <span class="mono">{{ ver }}</span></li>{% endfor %}</ul>
+    </details>{% else %}–{% endif %}</td>
   <td data-label="Profiles">{% for p, on in r.profiles %}
     <form class="inline" method="post" action="/profiles/{{ p|urlencode }}/apps">
       <input type="hidden" name="app" value="{{ r.id }}">
       <input type="hidden" name="action" value="{{ 'remove' if on else 'add' }}">
-      <button class="chip" aria-pressed="{{ 'true' if on else 'false' }}" title="{{ 'Remove from' if on else 'Add to' }} profile {{ p }}">{{ p }}</button>
+      <button class="chip" aria-pressed="{{ 'true' if on else 'false' }}" title="{{ 'Remove from' if on else 'Add to' }} profile {{ p }}">{% if on %}{{ icon("ok", 14) }}{% endif %}{{ p }}</button>
     </form>{% else %}–{% endfor %}</td>
-  <td class="nolabel"><div class="actions">
-    {% if r.rollback %}<a class="btn btn-small" href="/apps/{{ r.id|urlencode }}/rollback">Roll back</a>{% endif %}
-    <form class="inline" method="post" action="/apps/{{ r.id|urlencode }}/delete" data-confirm="Delete app {{ r.app.name }}?"><button class="btn-small danger">Delete</button></form>
-  </div></td>
+  <td class="nolabel row-menu">
+    <details class="menu">
+      <summary class="btn btn-icon" aria-label="Actions for {{ r.app.name }}">{{ icon("dots") }}</summary>
+      <div class="menu-body">
+        <a href="/apps/{{ r.id|urlencode }}/edit">Edit</a>
+        {% if r.rollback %}<a href="/apps/{{ r.id|urlencode }}/rollback">Roll back</a>{% endif %}
+        <form method="post" action="/apps/{{ r.id|urlencode }}/delete" data-confirm="Delete app {{ r.app.name }}?"><button class="danger">Delete</button></form>
+      </div>
+    </details>
+  </td>
 </tr>
 {% else %}
 <tr><td colspan="9">No apps yet.</td></tr>

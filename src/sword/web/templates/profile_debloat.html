@@ -27,9 +27,10 @@
 </div>
 <form id="debloat" method="post" action="/debloat">
   <input type="hidden" name="profile" value="{{ profile }}">
+  {#- the caption sits outside the table: a stacked table on phones squeezes a <caption> to one word per line #}
+  <p class="hint" id="debloat-caption">Packages of profile {{ profile }}{% if device %}, read from {{ device.name }}{% endif %}</p>
   <div class="table-wrap">
-  <table class="stack-sm">
-  <caption>Packages of profile {{ profile }}{% if device %}, read from {{ device.name }}{% endif %}</caption>
+  <table class="stack-sm" aria-describedby="debloat-caption">
   <thead><tr><th scope="col">Package</th><th scope="col">On devices</th><th scope="col">In profile</th></tr></thead>
   <tbody>
   {% for r in rows %}
@@ -57,7 +58,7 @@
   </tbody>
   </table>
   </div>
-  <div class="savebar">
+  <div class="savebar" id="savebar">
     <span id="unsaved" aria-live="polite">Save changes to profile {{ profile }}</span>
     <button type="reset">Discard</button>
     <button class="primary">Save</button>

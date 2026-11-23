@@ -8,6 +8,7 @@ pytestmark = pytest.mark.e2e
 
 def test_add_device_plan_apply(page: Page, live_url: str) -> None:
     page.goto(f"{live_url}/devices")
+    page.get_by_text("Add a device", exact=True).click()  # the form is folded once devices exist
     page.get_by_label("Name").fill("Test")
     page.get_by_label("Host").fill("test.lan")
     page.get_by_label("Profile").select_option("shield")
@@ -37,6 +38,7 @@ def test_child_profile_and_check(page: Page, live_url: str) -> None:
     expect(page).to_have_url(re.compile(r"/profiles/kid/debloat$"))
 
     page.goto(f"{live_url}/devices")
+    page.get_by_text("Add a device", exact=True).click()  # the form is folded once devices exist
     page.get_by_label("Name").fill("Kid")
     page.get_by_label("Host").fill("kid.lan")
     page.get_by_label("Profile").select_option("kid")
@@ -53,6 +55,7 @@ def test_child_profile_and_check(page: Page, live_url: str) -> None:
 
 def test_devtools_tabs(page: Page, live_url: str, tmp_path) -> None:
     page.goto(f"{live_url}/devices")
+    page.get_by_text("Add a device", exact=True).click()  # the form is folded once devices exist
     page.get_by_label("Name").fill("Tools")
     page.get_by_label("Host").fill("tools.lan")
     page.get_by_label("Profile").select_option("shield")
@@ -116,3 +119,16 @@ def test_app_form_shows_only_fields_of_the_source(page: Page, live_url: str) -> 
     expect(url).to_be_hidden()
     expect(advanced).to_be_hidden()
     expect(page.get_by_label("Package")).to_be_visible()
+
+
+def test_debloat_controls_fit_and_save_bar_waits_for_a_change(page: Page, live_url: str) -> None:
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto(f"{live_url}/profiles/shield/debloat")
+    labels = page.locator("fieldset.seg label")
+    heights = labels.evaluate_all("els => els.map(e => e.getBoundingClientRect().height)")
+    assert heights and max(heights) <= 44, max(heights)  # a wrapped "Kee/p" doubles the height
+    bar = page.locator("#savebar")
+    expect(bar).to_be_hidden()
+    page.locator("fieldset.seg").first.locator("label", has_text="Keep").click()
+    expect(bar).to_be_visible()
+    expect(page.locator("#unsaved")).to_have_text("1 unsaved change")

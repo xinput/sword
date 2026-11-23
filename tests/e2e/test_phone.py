@@ -54,7 +54,7 @@ def test_phone_debloat_filter_hides_rows(page: Page, live_url: str) -> None:
     expect(row).to_be_hidden()
 
 
-@pytest.mark.parametrize("path", ["/devices/Lounge", "/profiles/shield/debloat"])
+@pytest.mark.parametrize("path", ["/", "/devices", "/activity", "/devices/Lounge", "/profiles/shield/debloat"])
 def test_phone_menus_stay_on_screen(page: Page, live_url: str, path: str) -> None:
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(f"{live_url}{path}")

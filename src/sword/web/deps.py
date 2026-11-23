@@ -62,6 +62,7 @@ def _when(value: Any) -> str:
 
 
 templates.env.filters["when"] = _when
+templates.env.filters["plain_summary"] = labels.plain_failure
 templates.env.filters["action_label"] = lambda code: labels.ACTION_LABELS.get(code, code)
 templates.env.globals["describe_step"] = labels.describe
 templates.env.globals["display_value"] = labels.display

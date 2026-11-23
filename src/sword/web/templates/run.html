@@ -13,7 +13,7 @@
 </header>
 {% endblock %}
 {% block content %}
-{% if run.summary %}<p>{{ run.summary }}</p>{% endif %}
+{% if run.summary %}{% if run.status in ("failed", "unreachable", "aborted") %}<div class="note error" role="status">{{ icon("error", 18) }}<span>{{ run.summary }}</span></div>{% else %}<p>{{ run.summary }}</p>{% endif %}{% endif %}
 
 {% if run.status == "running" %}
 <section class="card">
@@ -36,6 +36,7 @@
 </section>
 {% endif %}
 
+{% if steps or run.status not in ("failed", "unreachable", "aborted") %}
 <section class="card">
 <h2>Steps</h2>
 <div class="table-wrap">
@@ -56,4 +57,5 @@
 </table>
 </div>
 </section>
+{% endif %}
 {% endblock %}

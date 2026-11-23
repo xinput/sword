@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
@@ -120,7 +121,10 @@ def _sources(st: AppState, config: Config, profile: str) -> dict[str, Source]:
     return out
 
 
-def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None]:
+def _pick(
+    config: Config, profile: str, device: str, has_snapshot: Callable[[str], bool] = lambda name: False
+) -> tuple[str, Device | None]:
+    """Profile and source device; without an explicit device, the first one that was ever read wins."""
     if not profile:
         profile = default_profile(config)
     if profile not in config.profiles:
@@ -134,7 +138,8 @@ def _pick(config: Config, profile: str, device: str) -> tuple[str, Device | None
         if chosen.profile != profile:
             raise HTTPException(400, f"device {device} does not use profile {profile}")
         return profile, chosen
-    return profile, (candidates[0] if candidates else None)
+    read = [d for d in candidates if has_snapshot(d.name)]
+    return profile, (read or candidates or [None])[0]
 
 
 GROUPS = {"keep": "kept", "disable": "disabled", "uninstall": "removed"}
@@ -239,7 +244,7 @@ def debloat(request: Request, profile: str, device: str = "") -> Response:
     config = st.config
     frame = profile_frame(config, profile)
     assert config is not None
-    profile, dev = _pick(config, profile, device)
+    profile, dev = _pick(config, profile, device, lambda name: _latest_snapshot(st, name) is not None)
     note = None
     src: Source | None = None
     if dev is not None:
