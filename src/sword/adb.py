@@ -150,6 +150,8 @@ class FakeAdb:
     def install(self, serial: str, apk: Path, downgrade: bool = False) -> Result:
         flag = ("-d",) if downgrade else ()
         self.calls.append(("install", serial, str(apk), *flag))
+        if not Path(apk).is_file():  # a real adb stats the APK first and gets no further
+            return Result(False, "", f"adb: failed to stat {apk}: No such file or directory", 1)
         key = " ".join(("install", serial, str(apk), *flag))
         if key in self.fail_on:
             return self._failed()

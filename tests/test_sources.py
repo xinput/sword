@@ -476,9 +476,11 @@ def test_fetch_url_source_serves_the_requested_version(sources, fake_apks, tmp_p
 # -- download staging files ---------------------------------------------------
 
 
-def test_store_removes_the_download_staging_file(sources):
-    # fetch_apk stages into cache/apk/<sha256>.apk; store() copies it into the versioned
-    # cache, so the staging copy must not stay behind for the life of the appliance
+def test_store_keeps_the_file_its_caller_goes_on_to_install(sources):
+    # Executor.install stores the fetched APK and then hands adb that same path, so store()
+    # must not consume it: deleting it made every update install die with
+    # "adb: failed to stat .../<sha256>.apk: No such file or directory".
+    # Staging files are swept by prune_downloads instead.
     url = "https://example.com/app.apk"
     staged = sources._apk_path(url)
     staged.parent.mkdir(parents=True, exist_ok=True)
@@ -486,7 +488,7 @@ def test_store_removes_the_download_staging_file(sources):
 
     sources.store("tvbro", "universal", staged, url)
 
-    assert not staged.exists()
+    assert staged.is_file()
     assert sources.cache.entries("tvbro")[0].path.is_file()
 
 

@@ -120,6 +120,7 @@ def test_fake_adb_records_and_replies(tmp_path):
     assert f.get_state("s") == "offline"
     assert f.get_state("s") == "device"
     assert f.get_state("s") == "device"
+    (tmp_path / "a.apk").write_text("apk")
     assert f.install("s", tmp_path / "a.apk").ok
     assert f.pull("s", "/r", tmp_path / "l").ok
     assert f.connect("s").ok
@@ -133,6 +134,7 @@ def test_fake_adb_records_and_replies(tmp_path):
 
 
 def test_adb_install_downgrade_flag(adb, tmp_path):
+    (tmp_path / "a.apk").write_text("apk")
     adb.install("h:5555", tmp_path / "a.apk", downgrade=True)
     adb.install("h:5555", tmp_path / "a.apk")
     lines = (tmp_path / "log.txt").read_text().splitlines()
@@ -152,6 +154,7 @@ def test_adb_install_downgrade_flag(adb, tmp_path):
 def test_fake_adb_install_reply_is_exact(tmp_path):
     f = FakeAdb()
     apk = tmp_path / "a.apk"
+    apk.write_text("apk")
     f.replies[f"install s {apk}"] = "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n"
     assert f.install("s", apk, downgrade=True).ok  # the plain install's reply does not answer -d
     assert f.install("s", apk).ok is False
@@ -185,3 +188,12 @@ def test_fake_adb_records_transfer_timeouts(tmp_path):
     f.pull("s", "/r", tmp_path / "l", timeout=120)
     f.push("s", tmp_path / "l", "/r")
     assert f.transfer_timeouts == [("pull", 120), ("push", None)]
+
+
+def test_fake_install_fails_when_the_apk_is_missing(tmp_path):
+    # a real adb cannot stat a file that is not there; the fake said ok and hid a bug
+    # where the APK was deleted between fetching it and installing it
+    f = FakeAdb()
+    r = f.install("S", tmp_path / "gone.apk")
+    assert not r.ok
+    assert "gone.apk" in r.stderr or "gone.apk" in r.stdout
