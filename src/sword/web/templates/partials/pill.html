@@ -7,5 +7,5 @@
 {{ {"ok": "ok", "changed": "ok", "partial": "warn", "running": "warn", "aborted": "warn", "planned": "warn", "failed": "error", "unreachable": "error"}.get(status, "muted") }}
 {%- endmacro %}
 {% macro badge_kind(css) -%}
-{{ {"ok": "ok", "drift": "warn", "updates": "warn", "unreachable": "error"}.get(css, "muted") }}
+{{ {"ok": "ok", "drift": "warn", "updates": "warn", "unreachable": "error", "failed": "error"}.get(css, "muted") }}
 {%- endmacro %}

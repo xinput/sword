@@ -518,3 +518,53 @@ def test_overview_facts_from_snapshot(make_client) -> None:
     add_ime_plan(client, "Study")
     t = client.get("/devices/Study").text
     assert "SHIELD Android TV" in t and "9.1.0 · Android 11" in t and "SmartTube" in t
+
+
+# -- failed plans and checks (UI review 2026-11) ---------------------------------
+
+
+def add_run(client, device, kind, status, summary="RuntimeError: no network"):
+    with state(client).sessions() as s:
+        run = Run(trigger="manual", kind=kind, device=device, status=status, summary=summary)
+        s.add(run)
+        s.commit()
+        return run.id
+
+
+def test_failed_plan_is_not_reported_as_in_sync(make_client) -> None:
+    client = make_client()
+    run_id = add_run(client, "Study", "plan", "failed")
+    t = client.get("/devices/Study").text
+    assert "Nothing to change." not in t
+    assert "The last plan failed" in t and f'href="/runs/{run_id}"' in t
+    assert "Unexpected error: no network" in t  # the exception class stays on the run page
+    row = re.search(
+        r"<tr>\s*<td[^>]*><a href=\"/devices/Study\">.*?</tr>", client.get("/devices").text, re.DOTALL
+    )
+    assert row is not None and 'data-pending=""' in row.group(0)
+
+
+def test_failed_check_shows_on_badge_and_overview(make_client) -> None:
+    client = make_client()
+    run_id = add_run(client, "Study", "check", "failed")
+    assert "check failed" in client.get("/devices/Study").text
+    t = client.get("/").text
+    assert "check failed" in t
+    assert f'last check <a href="/runs/{run_id}">failed' in t
+
+
+def test_check_failed_before_last_status_is_ignored(make_client) -> None:
+    client = make_client()
+    run_id = add_run(client, "Study", "check", "failed")
+    put_status(client, "Study", reachable=True, last_run_id=run_id + 1)
+    t = client.get("/devices/Study").text
+    assert "check failed" not in t and "in sync" in t
+
+
+def test_app_version_none_reads_not_installed(make_client) -> None:
+    client = make_client()
+    with state(client).sessions() as s:
+        s.add(Snapshot(device="Study", taken_at=datetime.now(UTC), app_versions={"smarttube": None}))
+        s.commit()
+    t = client.get("/devices/Study").text
+    assert "smarttube not installed" in t and "None" not in t

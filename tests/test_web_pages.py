@@ -1058,3 +1058,18 @@ def test_protected_row_with_non_keep_choice_posts_nothing(make_client) -> None:
     assert f'name="r:{KATNISS}"' not in page
     client.post("/debloat", data=form_values(page))
     assert KATNISS in profile_of(client).disable
+
+
+def test_debloat_defaults_to_a_device_that_was_read(make_client) -> None:
+    client = make_client()
+    with client.app.state.sword.sessions() as s:
+        s.add(Snapshot(device="Study", taken_at=datetime.now(UTC), packages={}))
+        s.commit()
+    t = client.get("/profiles/shield/debloat").text
+    assert "read from Study" in t
+    assert "<caption>" not in t  # a stacked table squeezes a caption on phones
+
+
+def test_protected_help_text_is_one_label_row(make_client) -> None:
+    t = make_client().get("/system").text
+    assert '<label><span>One package per line (a trailing <code class="nowrap">.*</code> matches a prefix)</span>' in t

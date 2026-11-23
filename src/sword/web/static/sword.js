@@ -28,6 +28,7 @@
     var chips = document.querySelectorAll(".chip[data-filter]");
     var search = document.getElementById("pkg-search");
     var unsaved = document.getElementById("unsaved");
+    var savebar = document.getElementById("savebar");
     var filter = "all";
 
     function apply() {
@@ -49,6 +50,8 @@
         if (changed) n++;
       });
       unsaved.textContent = n + " unsaved change" + (n === 1 ? "" : "s");
+      // without script the bar always shows; with it, only once something changed
+      if (savebar) savebar.hidden = n === 0;
     }
 
     chips.forEach(function (chip) {

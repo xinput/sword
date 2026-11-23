@@ -3,7 +3,7 @@
 {% block header %}<header class="page-head"><div class="title"><h1>System</h1><p>Schedule, drift checks, notifications, protected packages, import and export</p></div></header>{% endblock %}
 {% block content %}
 {% include "partials/errors.html" %}
-<div class="grid">
+<div class="grid two">
 {% if config %}
 <section class="card">
 <h2>Schedule</h2>
@@ -46,14 +46,15 @@
 <section class="card">
 <h2>Temporary keyboards</h2>
 <p class="hint">Input methods a remote or app switches to for a moment. Drift checks ignore them; Apply switches back.</p>
-<ul>{% for ime in config.temporary_imes %}<li><code>{{ ime }}</code></li>{% else %}<li>none</li>{% endfor %}</ul>
+<ul class="components">{% for ime in config.temporary_imes %}<li><code>{{ ime.split("/")|join("/<wbr>"|safe) }}</code></li>{% else %}<li>none</li>{% endfor %}</ul>
 </section>
 
 <section class="card wide">
 <h2>Protected packages</h2>
 <p class="hint">These are never disabled or uninstalled. Built in: {% for p in floor %}<code>{{ p }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
 <form class="stack wide" method="post" action="/config/protected">
-  <label>One package per line (a trailing <code class="nowrap">.*</code> matches a prefix)
+  {#- one span: a grid label would put each text node and the <code> on its own row #}
+  <label><span>One package per line (a trailing <code class="nowrap">.*</code> matches a prefix)</span>
     <textarea name="protected" rows="8">{{ form.protected if form.protected is defined else config.protected|join("\n") }}</textarea>
   </label>
   <button class="primary">Save protected list</button>
@@ -61,7 +62,7 @@
 </section>
 {% endif %}
 
-<section class="card">
+<section class="card wide">
 <h2>Export and import</h2>
 <p><a class="btn" href="/config/export">Download config.yaml</a></p>
 <form class="stack" method="post" action="/config/import" enctype="multipart/form-data" data-confirm="Replace the current config with the uploaded file?">

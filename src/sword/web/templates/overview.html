@@ -6,12 +6,13 @@
 <header class="page-head">
   <div class="title">
     <h1>Overview</h1>
-    <p>{{ cards|length }} device{{ "" if cards|length == 1 else "s" }}{% if profiles %} · profile {{ profiles|map(attribute="name")|join(", ") }}{% endif %} · last check {{ last_check|when if last_check else "never" }}</p>
+    <p>{{ cards|length }} device{{ "" if cards|length == 1 else "s" }}{% if profiles %} · profile {{ profiles|map(attribute="name")|join(", ") }}{% endif %} · last check {% if check_failed %}<a href="/runs/{{ check_failed.id }}">failed {{ check_failed.started_at|when }}</a>{% elif last_check %}{{ last_check|when }}{% else %}never{% endif %}</p>
   </div>
   <div class="actions">
     <form class="inline" method="post" action="/runs/all?kind=check"><button>Check all</button></form>
     <form class="inline head-actions" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
     <form class="inline head-actions" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
+    {% include "partials/all_runs_menu.html" %}
   </div>
 </header>
 {% endblock %}
@@ -24,19 +25,16 @@
       <div class="avatar">{{ icon("device", 26) }}</div>
       <div class="who">
         <a href="{{ dev_url }}">{{ c.device.name }}</a>
-        <span>{{ [c.snapshot.model if c.snapshot and c.snapshot.model else None, c.device.room]|select|join(" · ") or c.device.host }}</span>
+        <span title="{{ c.device.host }}">{{ [c.device.room, c.snapshot.model if c.snapshot and c.snapshot.model else None]|select|join(" · ") or c.device.host }}</span>
       </div>
       {% with b=c.badge %}{% include "partials/badge.html" %}{% endwith %}
     </div>
-    <dl class="mini" hx-get="{{ dev_url }}/card/live" hx-trigger="load, every 30s [document.visibilityState === 'visible']" hx-swap="outerHTML">
-      <div><dt>Foreground</dt><dd>&hellip;</dd></div>
-      <div><dt>CPU / GPU</dt><dd>&hellip;</dd></div>
-      <div><dt>Storage</dt><dd>&hellip;</dd></div>
-      <div><dt>Network</dt><dd>&hellip;</dd></div>
-    </dl>
+    <div class="live-facts" hx-get="{{ dev_url }}/card/live" hx-trigger="load, every 30s [document.visibilityState === 'visible']" hx-swap="outerHTML">
+      <p class="hint">Reading the device&hellip;</p>
+    </div>
     <dl class="mini">
       <div><dt>Firmware</dt><dd>{{ c.snapshot.firmware if c.snapshot and c.snapshot.firmware else "–" }}</dd></div>
-      <div><dt>Last run</dt><dd>{% if c.last %}<a href="/runs/{{ c.last.id }}">{{ c.last.kind|capitalize }} · {{ c.last.started_at|when }}</a>{% else %}–{% endif %}</dd></div>
+      <div class="span2"><dt>Last run</dt><dd>{% if c.last %}<a href="/runs/{{ c.last.id }}"{% if c.last.status in ("failed", "unreachable", "aborted") %} class="text-error"{% endif %}>{{ c.last.kind|capitalize }}{% if c.last.status in ("failed", "unreachable", "aborted") %} {{ c.last.status }}{% endif %} · {{ c.last.started_at|when }}</a>{% else %}–{% endif %}</dd></div>
     </dl>
     {% if c.reason %}<p class="note">{{ icon("warn", 18) }}<span>{{ c.reason }}</span></p>{% endif %}
     <div class="actions fill">

@@ -1,5 +1,6 @@
 """Plain-language labels for plan steps; the raw action codes stay available for debugging."""
 
+import re
 from typing import Any
 
 from sword.config import Config
@@ -64,10 +65,21 @@ def describe(action: str, target: str, after: str | None, names: Names) -> str:
     return f"{label} {target}"
 
 
+_EXCEPTION = re.compile(r"([A-Z]\w*(?:Error|Exception)): (.+)", re.DOTALL)
+
+
+def plain_failure(summary: str | None) -> str | None:
+    """A run summary without the Python exception class in front: the class stays on the run page."""
+    if not summary:
+        return summary
+    m = _EXCEPTION.fullmatch(summary)
+    return f"Unexpected error: {m.group(2)}" if m else summary
+
+
 def run_summary(run: Any, steps: list[Any], names: Names) -> str:
     """One line in plain words for the activity feed."""
     if run.status in ("failed", "unreachable", "aborted", "running"):
-        return run.summary or run.status
+        return plain_failure(run.summary) or run.status
     if run.kind in ("plan", "check"):
         if not steps:
             return "In sync, nothing to change"

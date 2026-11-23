@@ -102,3 +102,11 @@ def test_describe_grant_perm():
     names = {"smarttube": "SmartTube", "org.smarttube.stable": "SmartTube"}
     text = describe("grant_perm", "smarttube", "android.permission.WRITE_EXTERNAL_STORAGE", names)
     assert text == "Grant WRITE_EXTERNAL_STORAGE to SmartTube"
+
+
+def test_plain_failure_drops_the_exception_class() -> None:
+    from sword.web.labels import plain_failure
+
+    assert plain_failure("RuntimeError: no network") == "Unexpected error: no network"
+    assert plain_failure("device unreachable") == "device unreachable"
+    assert plain_failure(None) is None

@@ -32,9 +32,27 @@ def badge(row: DeviceStatus | None) -> tuple[str, str]:
     return "in sync", "ok"
 
 
-def _badge_ctx(row: DeviceStatus | None) -> dict:
+FAILED = ("failed", "unreachable", "aborted")  # run states that leave no usable result
+
+
+def plan_failed(plan: Run | None) -> bool:
+    return plan is not None and plan.status in FAILED
+
+
+def _badge_ctx(row: DeviceStatus | None, check: Run | None = None) -> dict:
+    """Badge of a device; a check that failed after the last stored status wins, else it stays "not checked"."""
+    if check is not None and check.status == "failed" and (row is None or (row.last_run_id or 0) < check.id):
+        return {"label": "check failed", "css": "failed", "run_id": check.id}
     label, css = badge(row)
     return {"label": label, "css": css, "run_id": row.last_run_id if row else None}
+
+
+def _last_check(s: Session, name: str) -> Run | None:
+    return s.scalars(select(Run).where(Run.device == name, Run.kind == "check").order_by(Run.id.desc())).first()
+
+
+def _status_ctx(s: Session, name: str) -> dict:
+    return _badge_ctx(s.get(DeviceStatus, name), _last_check(s, name))
 
 
 @router.get("/")
@@ -42,7 +60,7 @@ def overview(request: Request) -> Response:
     st = get_state(request)
     config = st.config
     if config is None:
-        return render(request, "overview.html", cards=[], recent=[], profiles=[], last_check=None)
+        return render(request, "overview.html", cards=[], recent=[], profiles=[], last_check=None, check_failed=None)
     names = labels.names_for(config)
     cards = []
     with st.sessions() as s:
@@ -53,10 +71,10 @@ def overview(request: Request) -> Response:
             cards.append(
                 {
                     "device": d,
-                    "badge": _badge_ctx(status),
+                    "badge": _badge_ctx(status, _last_check(s, d.name)),
                     "snapshot": latest_snapshot(s, d.name),
                     "last": last,
-                    "pending": None if plan is None else len(steps),
+                    "pending": None if plan is None or plan_failed(plan) else len(steps),
                     "reason": labels.drift_reason(json.loads(status.drift) if status else [], names),
                 }
             )
@@ -68,12 +86,22 @@ def overview(request: Request) -> Response:
             planned = list(s.scalars(select(StepRow).where(StepRow.run_id == r.id, StepRow.status == "planned")))
             recent.append({"run": r, "summary": labels.run_summary(r, planned, names)})
         last_check = s.scalar(select(func.max(DeviceStatus.checked_at)))
+        latest_check = s.scalars(select(Run).where(Run.kind == "check").order_by(Run.id.desc())).first()
+        check_failed = latest_check if latest_check is not None and latest_check.status == "failed" else None
     profiles = []
     for pname in dict.fromkeys(d.profile for d in config.devices):
         prof = resolve_profile(config, pname)
         counts = {"disabled": len(prof.disable), "removed": len(prof.uninstall), "apps": len(prof.apps)}
         profiles.append({"name": pname, **counts, "settings": len(prof.settings)})
-    return render(request, "overview.html", cards=cards, recent=recent, profiles=profiles, last_check=last_check)
+    return render(
+        request,
+        "overview.html",
+        cards=cards,
+        recent=recent,
+        profiles=profiles,
+        last_check=last_check,
+        check_failed=check_failed,
+    )
 
 
 def latest_snapshot(s: Session, name: str) -> Snapshot | None:
@@ -109,13 +137,13 @@ def device_frame(st: AppState, device: Device) -> dict:
         snap = latest_snapshot(s, device.name)
         last = s.scalars(select(Run).where(Run.device == device.name).order_by(Run.id.desc())).first()
         plan, steps = pending_steps(s, st, device.name)
-        badge_ctx = _badge_ctx(s.get(DeviceStatus, device.name))
+        badge_ctx = _status_ctx(s, device.name)
     return {
         "device": device,
         "badge": badge_ctx,
         "online": None if last is None else last.status != "unreachable",
         "snapshot": snap,
-        "pending": None if plan is None else len(steps),
+        "pending": None if plan is None or plan_failed(plan) else len(steps),
     }
 
 
@@ -128,10 +156,10 @@ def _device_rows(st: AppState) -> list[dict]:
             snap = latest_snapshot(s, d.name)
             last = s.scalars(select(Run).where(Run.device == d.name).order_by(Run.id.desc())).first()
             plan, steps = pending_steps(s, st, d.name)
-            pending = None if plan is None else len(steps)
+            pending = None if plan is None or plan_failed(plan) else len(steps)
             online = "–" if last is None else ("no" if last.status == "unreachable" else "yes")
             # only configured devices are listed, so a removed device's status row never shows
-            badge_ctx = _badge_ctx(s.get(DeviceStatus, d.name))
+            badge_ctx = _status_ctx(s, d.name)
             rows.append(
                 {"device": d, "snapshot": snap, "last": last, "pending": pending, "online": online, "badge": badge_ctx}
             )
@@ -185,7 +213,13 @@ def _snapshot_and_runs(st: AppState, name: str):
         updates = json.loads(status.updates) if status else []
         warnings = json.loads(status.warnings) if status else []
         stale = status is not None and not status.reachable
-        ctx = {"badge": _badge_ctx(status), "drift": drift, "updates": updates, "warnings": warnings, "stale": stale}
+        ctx = {
+            "badge": _badge_ctx(status, _last_check(s, name)),
+            "drift": drift,
+            "updates": updates,
+            "warnings": warnings,
+            "stale": stale,
+        }
         return snap, runs, ctx
 
 
@@ -216,6 +250,7 @@ def device_detail(request: Request, name: str) -> Response:
         runs=runs[:5],
         status=status,
         plan=plan,
+        plan_failed=plan_failed(plan),
         steps=steps,
         names=labels.names_for(config),
         temporary_ime=bool(
