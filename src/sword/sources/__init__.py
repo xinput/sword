@@ -122,12 +122,9 @@ class Sources:
         return path
 
     def store(self, app_id: str, abi: str, path: Path, url: str) -> CacheEntry:
-        entry = self.cache.store(app_id, abi, path, url)
-        if path != entry.path:
-            # the versioned cache has its own copy now: the download staging file would otherwise
-            # stay in cache/apk/ forever, since nothing else ever deletes it
-            path.unlink(missing_ok=True)
-        return entry
+        # `path` is left alone on purpose: the caller still installs from it (see Executor.install),
+        # and prune_downloads is what keeps staging files from piling up in cache/apk/
+        return self.cache.store(app_id, abi, path, url)
 
     def prune_downloads(self, max_age: float = DOWNLOAD_MAX_AGE) -> int:
         """Delete staging files in `cache/apk/` left by downloads that were never stored. Returns the count."""
