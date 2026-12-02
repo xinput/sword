@@ -100,9 +100,16 @@ async def _failed(state: AppState, ip: str) -> None:
     await run_in_threadpool(_log_failure, state, ip)
 
 
+def _replace_session(request: Request, state: AppState, ip: str) -> str:
+    old = request.cookies.get(COOKIE)
+    if old:  # logging in again with a cookie: end that session rather than leave its row behind
+        state.auth.end_session(old)
+    return state.auth.new_session(request.headers.get("user-agent", "")[:200], ip)
+
+
 async def _start_session(request: Request, state: AppState, ip: str, target: str) -> Response:
     state.limiter.succeeded(ip)
-    token = await run_in_threadpool(state.auth.new_session, request.headers.get("user-agent", "")[:200], ip)
+    token = await run_in_threadpool(_replace_session, request, state, ip)
     resp = _redirect(request, target)
     set_session_cookie(resp, request, token)
     return resp

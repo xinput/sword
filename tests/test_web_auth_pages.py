@@ -174,3 +174,26 @@ def test_attempt_counted_up_front_and_cleared_by_success(anon_claimed, clock):
     for _ in range(5):  # count starts over
         assert anon_claimed.post("/login", data=creds("wrong-wrong-wrong")).status_code == 401
     assert anon_claimed.post("/login", data=creds()).status_code == 429
+
+
+def _session_count(client):
+    from sword.db import AuthSession
+
+    with state(client).sessions() as s:
+        return len(s.scalars(select(AuthSession)).all())
+
+
+def test_login_again_ends_presented_session(make_client):
+    c = make_client()
+    old = c.cookies.get(COOKIE)
+    r = c.post("/login", data=creds())
+    assert r.status_code == 303
+    assert not state(c).auth.session_valid(old) and _session_count(c) == 1
+
+
+def test_setup_ends_presented_session(anon, tmp_settings):
+    stale = state(anon).auth.new_session("A", "ip")
+    anon.cookies.set(COOKIE, stale)
+    code = (tmp_settings.data_dir / "setup-code").read_text().strip()
+    assert anon.post("/setup", data=setup_form(code)).status_code == 303
+    assert not state(anon).auth.session_valid(stale) and _session_count(anon) == 1
