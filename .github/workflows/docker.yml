@@ -15,7 +15,7 @@ env:
 
 jobs:
   build:
-    runs-on: [self-hosted, linux, x64, docker]
+    runs-on: ubuntu-latest
     if: github.actor != 'dependabot[bot]'
     permissions:
       contents: read

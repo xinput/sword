@@ -25,26 +25,8 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_commit.author.email != '41898282+github-actions[bot]@users.noreply.github.com'
-    runs-on: [self-hosted, linux, x64, docker]
+    runs-on: ubuntu-latest
     steps:
-      - name: Ensure git and GitHub CLI are installed
-        run: |
-          set -euo pipefail
-          if ! command -v git >/dev/null || ! command -v gh >/dev/null; then
-            SUDO=""
-            command -v sudo >/dev/null && SUDO=sudo
-            $SUDO apt-get update -y
-            command -v git >/dev/null || $SUDO apt-get install -y git
-            if ! command -v gh >/dev/null; then
-              $SUDO apt-get install -y curl gnupg
-              curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | $SUDO tee /usr/share/keyrings/githubcli-archive-keyring.gpg > /dev/null
-              $SUDO chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg
-              echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | $SUDO tee /etc/apt/sources.list.d/github-cli.list > /dev/null
-              $SUDO apt-get update -y
-              $SUDO apt-get install -y gh
-            fi
-          fi
-
       - name: Checkout
         uses: actions/checkout@v7
         with:
