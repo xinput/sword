@@ -1,9 +1,10 @@
 import json
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import Response
+from pydantic import ValidationError
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
@@ -210,15 +211,20 @@ def add_device(
 ) -> Response:
     st = get_state(request)
     try:
-        st.update_config(
-            lambda c: _with(
-                c, lambda c: c.devices.append(Device(name=name, host=host, port=port, profile=profile, room=room))
-            )
-        )
+        device = _device(name=name, host=host, port=port, profile=profile, room=room)
+        st.update_config(lambda c: _with(c, lambda c: c.devices.append(device)))
     except ConfigError as e:
         form = {"name": name, "host": host, "port": port, "profile": profile, "room": room}
         return _list_page(request, 400, e.errors, form)
     return redirect("/devices", f"added device {name}")
+
+
+def _device(**fields: Any) -> Device:
+    """A Device from form fields; a field the model rejects (host, port) becomes a form error, not a 500."""
+    try:
+        return Device(**fields)
+    except ValidationError as e:
+        raise ConfigError([f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}" for err in e.errors()]) from e
 
 
 def _with(c: Config, fn) -> Config:
@@ -322,13 +328,11 @@ def edit_device(
         raise HTTPException(404, "unknown device") from None
 
     def edit(c: Config) -> Config:
-        c.devices = [
-            Device(name=new_name, host=host, port=port, profile=profile, room=room) if d.name == name else d
-            for d in c.devices
-        ]
+        c.devices = [device if d.name == name else d for d in c.devices]
         return c
 
     try:
+        device = _device(name=new_name, host=host, port=port, profile=profile, room=room)
         st.update_config(edit)
     except ConfigError as e:
         return _settings_page(request, name, 400, e.errors)

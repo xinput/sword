@@ -704,3 +704,8 @@ def test_edit_keeps_blocked_versions_and_permissions(client) -> None:
         ["1.0"],
         ["android.permission.WRITE_EXTERNAL_STORAGE"],
     )
+
+
+def test_add_app_rejects_a_repo_path(client) -> None:
+    r = client.post("/apps", data=form(kind="github", repo="../../user?", assets="x", url=""))
+    assert r.status_code == 400 and "owner/repo" in r.text

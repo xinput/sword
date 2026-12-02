@@ -37,6 +37,10 @@ ACTIVITY_RE = re.compile(r"^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$")
 # a permission name: `android.permission.X` or an app's own `org.example.app.X`
 PERMISSION_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$")
 KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+# GitHub owner/repo: goes into the API path, so no `..`, `?` or extra segments
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# a device host goes into `adb connect host:port` as an argument: a host name or IPv4 address, never `-...`
+HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 
 
 class ConfigError(Exception):
@@ -59,6 +63,14 @@ class GithubSource(_Model):
     github: str
     assets: list[str]
     extract: str | None = None
+
+    @field_validator("github")
+    @classmethod
+    def _repo(cls, v: str) -> str:
+        v = v.strip()
+        if not REPO_RE.fullmatch(v) or any(part in (".", "..") for part in v.split("/")):
+            raise ValueError(f"{v!r} is not a GitHub owner/repo")
+        return v
 
 
 class UrlSource(_Model):
@@ -138,9 +150,17 @@ class Profile(_Model):
 class Device(_Model):
     name: str
     host: str
-    port: int = 5555
+    port: int = Field(default=5555, ge=1, le=65535)
     profile: str
     room: str | None = Field(default=None, max_length=64)  # shown in the UI only
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        v = v.strip()
+        if not HOST_RE.fullmatch(v):
+            raise ValueError(f"{v!r} is not a host name or IPv4 address")
+        return v
 
     @field_validator("room", mode="before")
     @classmethod

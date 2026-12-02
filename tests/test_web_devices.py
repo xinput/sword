@@ -639,3 +639,12 @@ def test_empty_check_after_an_apply_reports_in_sync(make_client) -> None:
     add_run(client, "Study", "apply", "changed", summary="2 changed")
     add_check(client, "Study", steps=0)
     assert "Nothing to change." in client.get("/devices/Study").text
+
+
+def test_add_device_rejects_an_option_like_host(make_client) -> None:
+    client = make_client()
+    profile = state(client).config.devices[0].profile
+    r = client.post("/devices", data={"name": "Bad", "host": "-a", "port": "5555", "profile": profile})
+    assert r.status_code == 400 and "host name" in r.text
+    r = client.post("/devices", data={"name": "Bad", "host": "tv", "port": "70000", "profile": profile})
+    assert r.status_code == 400
