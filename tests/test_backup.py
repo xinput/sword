@@ -113,7 +113,8 @@ def test_oldest_values(tmp_path: Path):
     _file(d, "20260101-000000.txt", "## settings list global\nk=old\n")
     _file(d, "20260201-000000.txt", "## settings list global\nk=new\nj=2\n")
     got = oldest_values(tmp_path, "shield", [("global", "k"), ("global", "j"), ("global", "zz")])
-    assert got == {("global", "k"): "old", ("global", "j"): "2", ("global", "zz"): None}
+    # j first showed up after the oldest backup (sword set it), so a restore deletes it
+    assert got == {("global", "k"): "old", ("global", "j"): None, ("global", "zz"): None}
 
 
 def test_oldest_values_no_backups(tmp_path: Path):

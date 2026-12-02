@@ -109,15 +109,11 @@ def list_backups(backups_dir: Path, device_name: str) -> list[Path]:
 def oldest_values(
     backups_dir: Path, device_name: str, keys: list[tuple[str, str]] | set[tuple[str, str]]
 ) -> dict[tuple[str, str], str | None]:
-    """Value of each setting in the oldest backup that has it (None if no backup does)."""
-    result: dict[tuple[str, str], str | None] = {k: None for k in keys}
-    pending = set(result)
-    for path in reversed(list_backups(backups_dir, device_name)):
-        if not pending:
-            break
-        settings = parse_backup(path).settings
-        for k in list(pending):
-            if k in settings:
-                result[k] = settings[k]
-                pending.discard(k)
-    return result
+    """Value of each setting in the oldest backup, None where that backup does not have it.
+
+    Only the oldest backup counts: a key absent there was added later, often by sword itself (a profile that sets
+    private DNS), and every newer backup holds sword's value. Falling back to them would restore that value.
+    """
+    backups = list_backups(backups_dir, device_name)
+    settings = parse_backup(backups[-1]).settings if backups else {}
+    return {k: settings.get(k) for k in keys}
