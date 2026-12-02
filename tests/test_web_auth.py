@@ -10,23 +10,21 @@ def state(client):
 
 
 @pytest.mark.parametrize(
-    "path",
+    ("path", "status", "location"),
     [
-        "/login",
-        "/setup",
-        "/healthz",
-        "/static/sword.css",
-        "/manifest.webmanifest",
-        "/sw.js",
-        "/offline",
-        "/favicon.ico",
+        ("/login", 303, "/setup"),  # unclaimed: the login page sends to setup
+        ("/setup", 200, None),
+        ("/healthz", 200, None),
+        ("/static/sword.css", 200, None),
+        ("/manifest.webmanifest", 200, None),
+        ("/sw.js", 200, None),
+        ("/offline", 200, None),
+        ("/favicon.ico", 301, "/static/icons/favicon-32.png"),
     ],
 )
-def test_allowlist_open(anon, path):
+def test_allowlist_open(anon, path, status, location):
     r = anon.get(path)
-    assert r.status_code != 401
-    # /login and /setup redirect to each other by claim state; the gate itself only redirects with ?next=
-    assert r.status_code != 303 or r.headers["location"] in ("/login", "/setup")
+    assert (r.status_code, r.headers.get("location")) == (status, location)
 
 
 def all_routes(routes, prefix=""):

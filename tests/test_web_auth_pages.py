@@ -63,6 +63,13 @@ def test_secure_cookie_when_forced(anon_claimed):
     assert "Secure" in r.headers["set-cookie"]
 
 
+def test_secure_cookie_over_https(anon_claimed):
+    from fastapi.testclient import TestClient
+
+    https = TestClient(anon_claimed.app, base_url="https://testserver", follow_redirects=False)
+    assert "Secure" in https.post("/login", data=creds()).headers["set-cookie"]
+
+
 def test_login_wrong_password(anon_claimed):
     r = anon_claimed.post("/login", data=creds("nope-nope-nope"))
     assert r.status_code == 401 and "sword_session" not in r.headers.get("set-cookie", "")
@@ -139,7 +146,9 @@ def test_logout_ends_session(make_client):
     token = c.cookies.get(COOKIE)
     r = c.post("/logout")
     assert r.status_code == 303 and r.headers["location"] == "/login"
-    assert "sword_session=" in r.headers["set-cookie"]
+    cookie = r.headers["set-cookie"]
+    assert cookie.startswith(('sword_session="";', "sword_session=;"))
+    assert "Max-Age=0" in cookie and "expires=" in cookie
     assert not state(c).auth.session_valid(token)
 
 

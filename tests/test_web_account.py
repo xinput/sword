@@ -48,13 +48,23 @@ def test_change_password_mismatch_and_short(make_client):
 
 def test_change_password_counts_against_limiter(make_client):
     c = make_client()
-    for _ in range(50):
-        r = c.post("/account/password", data=pw_form(current="wrong-wrong-wrong"))
-        if r.status_code == 429:
-            break
-    assert r.status_code == 429 and "Retry-After" in r.headers
+    for _ in range(5):
+        assert c.post("/account/password", data=pw_form(current="wrong-wrong-wrong")).status_code == 400
+    r = c.post("/account/password", data=pw_form(current="wrong-wrong-wrong"))
+    assert r.status_code == 429 and "Retry-After" in r.headers  # the sixth attempt is the first one held back
     assert state(c).auth.check_login("admin", ADMIN_PASSWORD)  # still the old password
     assert c.post("/account/password", data=pw_form()).status_code == 429  # even the right one waits
+
+
+def test_right_current_password_clears_limiter(make_client):
+    c = make_client()
+    for _ in range(4):
+        c.post("/account/password", data=pw_form(current="wrong-wrong-wrong"))
+    # right current password, form error after it: still clears the count
+    assert c.post("/account/password", data=pw_form(new2="x" * 12)).status_code == 400
+    for _ in range(5):
+        assert c.post("/account/password", data=pw_form(current="wrong-wrong-wrong")).status_code == 400
+    assert c.post("/account/password", data=pw_form(current="wrong-wrong-wrong")).status_code == 429
 
 
 def test_logout_others(make_client):
