@@ -1,13 +1,13 @@
 """APK helpers: manifest info and member extraction from archives."""
 
 import logging
-import shutil
 import tarfile
 import zipfile
 import zlib
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 from pyaxmlparser import APK
 
@@ -51,6 +51,18 @@ def extract_member(archive: Path, pattern: str, dest: Path) -> None:
         raise SourceError(f"cannot extract {pattern!r} from the downloaded archive: {e}") from e
 
 
+MAX_MEMBER = 2 * 2**30  # an archive member larger than this is a zip bomb, not an APK
+
+
+def _copy_capped(src: BinaryIO, out: BinaryIO) -> None:
+    total = 0
+    while chunk := src.read(1 << 20):
+        total += len(chunk)
+        if total > MAX_MEMBER:
+            raise SourceError(f"the archive member is larger than {MAX_MEMBER // 2**20} MiB")
+        out.write(chunk)
+
+
 def _extract_member(archive: Path, pattern: str, dest: Path) -> None:
     if tarfile.is_tarfile(archive):
         with tarfile.open(archive) as tar:
@@ -59,14 +71,14 @@ def _extract_member(archive: Path, pattern: str, dest: Path) -> None:
                     src = tar.extractfile(member)
                     if src is not None:
                         with src, dest.open("wb") as out:
-                            shutil.copyfileobj(src, out)
+                            _copy_capped(src, out)
                         return
     elif zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
             for info in z.infolist():
                 if not info.is_dir() and fnmatch(PurePosixPath(info.filename).name, pattern):
                     with z.open(info) as src, dest.open("wb") as out:
-                        shutil.copyfileobj(src, out)
+                        _copy_capped(src, out)
                     return
     else:
         raise SourceError(f"download is not a .tar.gz or .zip archive but extract {pattern!r} is set")

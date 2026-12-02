@@ -21,7 +21,7 @@ def test_shell_strips_cr(adb, monkeypatch):
     assert r.stdout == "a\nb\n"
 
 
-@pytest.mark.parametrize("mode", ["failure", "error", "exception"])
+@pytest.mark.parametrize("mode", ["failure", "error", "exception", "security", "notallowed"])
 def test_failure_in_stdout_counts_as_failed(adb, monkeypatch, mode):
     monkeypatch.setenv("FAKE_ADB_MODE", mode)
     r = adb.shell("h:5555", "pm", "x")

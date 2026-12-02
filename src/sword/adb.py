@@ -16,10 +16,19 @@ def serial(host: str, port: int) -> str:
     return f"{host}:{port}"
 
 
+# pm/am/settings report many refusals on stdout with exit code 0 when adb has no shell_v2 (older devices)
+FAILURE_PREFIXES = (
+    "Failure",
+    "Error:",
+    "Security exception:",  # pm grant/revoke of a permission the app does not request
+    "Operation not allowed:",  # pm grant of a non-runtime permission
+)
+
+
 def _looks_failed(text: str) -> bool:
     for line in text.splitlines():
         s = line.strip()
-        if s.startswith(("Failure", "Error:")) or "Exception occurred" in s:
+        if s.startswith(FAILURE_PREFIXES) or "Exception occurred" in s:
             return True
     return False
 

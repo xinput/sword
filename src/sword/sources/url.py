@@ -11,6 +11,9 @@ import httpx
 from .apk import extract_member
 from .models import SourceError
 
+# far above any TV app; stops a wrong URL or an endless response from filling the disk
+MAX_DOWNLOAD = 2 * 2**30
+
 
 def download(client: httpx.Client, url: str, dest: Path, extract: str | None, headers: dict[str, str] | None = None):
     """GET `url` into `dest` (extracting a member if `extract`). Returns response headers, or None on 304."""
@@ -34,7 +37,11 @@ def _download(client: httpx.Client, url: str, dest: Path, extract: str | None, h
                     raise SourceError(f"download of {url} failed: HTTP {resp.status_code}")
                 with os.fdopen(fd, "wb") as f:
                     fd = -1
+                    size = 0
                     for chunk in resp.iter_bytes():
+                        size += len(chunk)
+                        if size > MAX_DOWNLOAD:
+                            raise SourceError(f"download of {url} is larger than {MAX_DOWNLOAD // 2**20} MiB")
                         f.write(chunk)
                 resp_headers = resp.headers
         except httpx.HTTPError as e:

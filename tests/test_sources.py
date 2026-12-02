@@ -588,3 +588,28 @@ def test_a_304_keeps_the_staging_file_from_being_pruned(sources):
     sources.resolve("u", app, "x86")
     assert sources.prune_downloads() == 0
     assert path.is_file()
+
+
+@respx.mock
+def test_oversized_download_is_refused(sources, monkeypatch):
+    import sword.sources.url as url_mod
+
+    monkeypatch.setattr(url_mod, "MAX_DOWNLOAD", 1000)
+    url = "https://example.org/huge.apk"
+    respx.get(url).respond(content=b"x" * 5000)
+    app = App(name="x", package="p.q", source=UrlSource(url=url))
+    with pytest.raises(SourceError, match="larger than"):
+        sources.resolve("x", app, "x86")
+    assert not any(p.name.startswith(".dl.") for p in (sources.cache_dir / "apk").iterdir())
+
+
+@respx.mock
+def test_oversized_archive_member_is_refused(sources, monkeypatch):
+    import sword.sources.apk as apk_mod
+
+    monkeypatch.setattr(apk_mod, "MAX_MEMBER", 100)  # test.apk is 384 bytes
+    respx.get(api("edde746/plezy")).respond(json=gh_fixture("plezy"))
+    respx.get(url__regex=r".*plezy-android-arm64-v8a\.tar\.gz").respond(content=TARBALL.read_bytes())
+    app = github_app("edde746/plezy", ["/plezy-android-{abi}\\.tar\\.gz$"], extract="*.apk")
+    with pytest.raises(SourceError, match="larger than"):
+        sources.resolve("plezy", app, "arm64-v8a")
