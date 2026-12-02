@@ -23,7 +23,10 @@ def state(client):
     ],
 )
 def test_allowlist_open(anon, path):
-    assert anon.get(path).status_code not in (401, 303)
+    r = anon.get(path)
+    assert r.status_code != 401
+    # /login and /setup redirect to each other by claim state; the gate itself only redirects with ?next=
+    assert r.status_code != 303 or r.headers["location"] in ("/login", "/setup")
 
 
 def all_routes(routes, prefix=""):

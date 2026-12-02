@@ -21,6 +21,7 @@ from sword.settings import Settings
 from sword.sources import Sources
 from sword.web import (
     routes_apps,
+    routes_auth,
     routes_backups,
     routes_config,
     routes_debloat,
@@ -138,6 +139,7 @@ def create_app(
         routes_logs,
         routes_config,
         routes_pwa,
+        routes_auth,
         routes_nav,
     ):
         app.include_router(module.router)
