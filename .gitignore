@@ -7,3 +7,5 @@ __pycache__/
 *.egg-info/
 dist/
 .DS_STORE
+# design notes and plans stay local
+docs/superpowers/

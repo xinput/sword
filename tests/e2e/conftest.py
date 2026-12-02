@@ -4,9 +4,11 @@ import shlex
 import socket
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -139,15 +141,28 @@ def make_adb() -> FakeAdb:
 
 
 @contextmanager
-def running_sword(tmp_path: Path):
-    """Start a sword on a free port with the e2e config; yields (app, base URL). No admin exists yet."""
+def running_sword(
+    tmp_path: Path,
+    adb: FakeAdb | None = None,
+    sources: Callable[[Path], Any] | None = None,
+):
+    """Start a sword on a free port with the e2e config; yields (app, base URL). No admin exists yet.
+
+    By default the device is `make_adb()` and the sources fail: the example config's app installs are left out.
+    With `sources` (a factory taking the cache directory) the profile keeps its apps, keyboard and launcher.
+    """
     settings = Settings(data_dir=tmp_path, adb_key_file=tmp_path / "adbkey")
-    # The example config minus app installs: no network sources in the e2e run, so only disable/uninstall/settings steps remain.
     cfg = yaml.safe_load((ROOT / "examples/config.shield.yaml").read_text())
-    for key in ("apps", "keyboard", "launcher"):
-        cfg["profiles"]["shield"].pop(key, None)
+    if sources is None:
+        # The example config minus app installs: no network sources in the e2e run, so only disable/uninstall/settings
+        # steps remain.
+        for key in ("apps", "keyboard", "launcher"):
+            cfg["profiles"]["shield"].pop(key, None)
+        sources = StubSources
     settings.config_path.write_text(yaml.safe_dump(cfg))
-    app = create_app(settings, adb=make_adb(), sources=StubSources(settings.cache_dir), notifier_factory=lambda c: None)
+    app = create_app(
+        settings, adb=adb or make_adb(), sources=sources(settings.cache_dir), notifier_factory=lambda c: None
+    )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -170,6 +185,12 @@ def running_sword(tmp_path: Path):
     finally:
         server.should_exit = True
         thread.join(timeout=10)
+
+
+@pytest.fixture
+def start_sword(tmp_path: Path) -> Callable:
+    """`running_sword` bound to the test's tmp_path, for tests that bring their own device and sources."""
+    return lambda **kwargs: running_sword(tmp_path, **kwargs)
 
 
 @pytest.fixture

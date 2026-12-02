@@ -52,9 +52,7 @@ def test_df(model, mounts):
     assert [m.mount for m in db.parse_df(read(model, "df"))] == mounts
 
 
-@pytest.mark.parametrize(
-    ("model", "net"), [("darcy", ("wlan0", "192.0.2.58")), ("mdarcy", ("eth0", "192.0.2.149"))]
-)
+@pytest.mark.parametrize(("model", "net"), [("darcy", ("wlan0", "192.0.2.58")), ("mdarcy", ("eth0", "192.0.2.149"))])
 def test_ip(model, net):
     assert [(n.iface, n.ipv4) for n in db.parse_ip(read(model, "ip"))] == [net]
 

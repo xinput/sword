@@ -539,9 +539,7 @@ def test_failed_plan_is_not_reported_as_in_sync(make_client) -> None:
     assert "Nothing to change." not in t
     assert "The last plan failed" in t and f'href="/runs/{run_id}"' in t
     assert "Unexpected error: no network" in t  # the exception class stays on the run page
-    row = re.search(
-        r"<tr>\s*<td[^>]*><a href=\"/devices/Study\">.*?</tr>", client.get("/devices").text, re.DOTALL
-    )
+    row = re.search(r"<tr>\s*<td[^>]*><a href=\"/devices/Study\">.*?</tr>", client.get("/devices").text, re.DOTALL)
     assert row is not None and 'data-pending=""' in row.group(0)
 
 
