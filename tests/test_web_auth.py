@@ -197,3 +197,15 @@ def test_authenticated_responses_not_cached(make_client):
 def test_route_cache_control_kept(make_client):
     c = make_client()
     assert c.post("/account/token").headers["cache-control"] == "no-store"
+
+
+def test_root_path_redirects(anon_claimed):
+    from fastapi.testclient import TestClient
+
+    behind = TestClient(anon_claimed.app, root_path="/sword", follow_redirects=False)
+    r = behind.get("/sword/devices?x=1", headers={"Sec-Fetch-Mode": "navigate"})
+    assert r.headers["location"] == "/sword/login?next=%2Fdevices%3Fx%3D1"
+    assert behind.get("/sword/devices", headers={"HX-Request": "true"}).headers["hx-redirect"] == "/sword/login"
+    r = behind.post("/sword/login", data={"username": "admin", "password": "test-password-123", "next": "/devices"})
+    assert r.status_code == 303 and r.headers["location"] == "/sword/devices"
+    assert behind.post("/sword/logout").headers["location"] == "/sword/login"

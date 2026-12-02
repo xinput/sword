@@ -139,12 +139,14 @@ class AuthGate:
 
     @staticmethod
     def _refuse(scope: Scope, headers: Headers, target: str) -> Response:
+        # `target` and `next` are app paths; the browser needs them under the root path sword is mounted at
+        root = scope.get("root_path", "").rstrip("/")
         if is_navigation(headers):
-            url = target
+            url = root + target
             if target == "/login" and scope["method"] == "GET":
                 query = scope.get("query_string", b"").decode("latin-1")
-                url += "?next=" + quote(scope["path"] + ("?" + query if query else ""), safe="")
+                url += "?next=" + quote(get_route_path(scope) + ("?" + query if query else ""), safe="")
             return RedirectResponse(url, status_code=303)
         if "hx-request" in headers:
-            return PlainTextResponse("login required", status_code=401, headers={"HX-Redirect": target})
+            return PlainTextResponse("login required", status_code=401, headers={"HX-Redirect": root + target})
         return PlainTextResponse("login required", status_code=401)

@@ -65,8 +65,9 @@ def _no_store(response: Response) -> Response:
     return response
 
 
-def _redirect(url: str) -> Response:
-    return _no_store(RedirectResponse(url, status_code=303))
+def _redirect(request: Request, path: str) -> Response:
+    """303 to an app path (as `safe_next` returns it), under the root path sword is mounted at."""
+    return _no_store(RedirectResponse(request.scope.get("root_path", "").rstrip("/") + path, status_code=303))
 
 
 def _page(request: Request, template: str, status: int = 200, headers: dict[str, str] | None = None, **ctx) -> Response:
@@ -102,7 +103,7 @@ async def _failed(state: AppState, ip: str) -> None:
 async def _start_session(request: Request, state: AppState, ip: str, target: str) -> Response:
     state.limiter.succeeded(ip)
     token = await run_in_threadpool(state.auth.new_session, request.headers.get("user-agent", "")[:200], ip)
-    resp = _redirect(target)
+    resp = _redirect(request, target)
     set_session_cookie(resp, request, token)
     return resp
 
@@ -111,10 +112,10 @@ async def _start_session(request: Request, state: AppState, ip: str, target: str
 def login_page(request: Request, next: str = "") -> Response:
     state = get_state(request)
     if not state.auth.claimed():
-        return _redirect("/setup")
+        return _redirect(request, "/setup")
     token = request.cookies.get(COOKIE)
     if token is not None and state.auth.session_valid(token):
-        return _redirect(safe_next(next))
+        return _redirect(request, safe_next(next))
     return _page(request, "login.html", next=safe_next(next) if next else "", error=None, username="")
 
 
@@ -127,7 +128,7 @@ async def login(
 ) -> Response:
     state = get_state(request)
     if not await run_in_threadpool(state.auth.claimed):
-        return _redirect("/setup")
+        return _redirect(request, "/setup")
     ip = client_ip(request)
     ctx = {"next": safe_next(next) if next else "", "username": username}
     wait = state.limiter.attempt(ip)
@@ -143,7 +144,7 @@ async def login(
 @router.get("/setup")
 def setup_page(request: Request) -> Response:
     if get_state(request).auth.claimed():
-        return _redirect("/login")
+        return _redirect(request, "/login")
     return _page(request, "setup.html", error=None, username="")
 
 
@@ -157,7 +158,7 @@ async def setup(
 ) -> Response:
     state = get_state(request)
     if await run_in_threadpool(state.auth.claimed):
-        return _redirect("/login")
+        return _redirect(request, "/login")
     ip = client_ip(request)
     ctx = {"username": username}
     wait = state.limiter.attempt(ip)
@@ -178,7 +179,7 @@ async def setup(
     except PasswordError as e:
         return _page(request, "setup.html", 400, error=str(e), **ctx)
     if not await run_in_threadpool(state.auth.create_admin, username, password):  # lost a race with another setup
-        return _redirect("/login")
+        return _redirect(request, "/login")
     await run_in_threadpool(clear_setup_code, state.settings.data_dir)
     return await _start_session(request, state, ip, "/")
 
@@ -188,7 +189,7 @@ def logout(request: Request) -> Response:
     token = session_token(request)
     if token is not None:
         get_state(request).auth.end_session(token)
-    resp = _redirect("/login")
+    resp = _redirect(request, "/login")
     resp.delete_cookie(COOKIE, path="/", secure=_cookie_secure(request), httponly=True, samesite="lax")
     return resp
 
