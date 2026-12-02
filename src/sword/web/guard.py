@@ -1,6 +1,7 @@
 """Request guard: refuses cross-site writes and unknown Host headers, and adds security headers.
 
-sword has no login, so anything that can make the browser send a request to it can drive adb. Two ways in:
+The login session is a cookie the browser sends on its own, so a page that can make the logged-in browser send a
+request to sword can drive adb with it. The guard (which runs before the login gate) closes two ways in:
 
 - CSRF: any web page can auto-submit a form to sword. Writes are refused unless the browser says the request
   came from sword's own pages (`Sec-Fetch-Site`, with `Origin` as the fallback for older browsers).
