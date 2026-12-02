@@ -6,6 +6,8 @@ to date, which preinstalled apps are disabled, which settings, keyboard and laun
 
 *Describe your TVs once. Plan, apply, check, roll back.*
 
+![Overview with two TVs, drift badges and recent runs](docs/screenshots/overview.png)
+
 ## Why
 
 Android TV boxes drift. A firmware update re-enables the bloat you disabled, a sideloaded app needs updating by hand
@@ -18,6 +20,26 @@ the profile weekly, drift checks tell you (optionally through ntfy) when a devic
 apps are updated from GitHub releases or a URL, with rollback to an older version when a release breaks something.
 
 It grew out of a shell script for a few NVIDIA Shields and still reads that script's backups.
+
+## Screenshots
+
+The screenshots use two simulated NVIDIA Shields fed with recorded device output; the
+[Screenshots workflow](.github/workflows/screenshots.yml) makes them.
+
+| | |
+|---|---|
+| ![Device page with what Apply would change](docs/screenshots/device.png) | ![Plan run with every step before and after](docs/screenshots/run.png) |
+| ![Live view: foreground app, RAM, network, storage and temperatures](docs/screenshots/live.png) | ![Package explorer of a device](docs/screenshots/packages.png) |
+| ![Debloat tab of a profile: keep, disable or remove per package](docs/screenshots/debloat.png) | ![App catalog with sources, versions and rollback](docs/screenshots/apps.png) |
+| ![Activity with the runs of all devices](docs/screenshots/activity.png) | ![System: schedule, drift checks and ntfy](docs/screenshots/system.png) |
+
+On a phone, S.W.O.R.D. installs as an app with a bottom tab bar:
+
+<p align="center">
+  <img src="docs/screenshots/mobile-overview.png" alt="Overview on a phone" width="250">
+  <img src="docs/screenshots/mobile-device.png" alt="Device page on a phone" width="250">
+  <img src="docs/screenshots/mobile-run.png" alt="Run page on a phone" width="250">
+</p>
 
 ## Features
 
