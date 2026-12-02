@@ -52,4 +52,7 @@ asyncio_mode = "auto"
 # behaviour to that instead of the current implicit "fixture" scope.
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-m 'not e2e'"
-markers = ["e2e: browser end-to-end tests (run with -m e2e)"]
+markers = [
+    "e2e: browser end-to-end tests (run with -m e2e)",
+    "screenshots: README screenshots, run only with SCREENSHOT_DIR set (the Screenshots workflow)",
+]
