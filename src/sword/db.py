@@ -10,11 +10,11 @@ from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Tex
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 Trigger = Literal["schedule", "manual"]
-Kind = Literal["apply", "plan", "backup", "restore"]
+Kind = Literal["plan", "check", "apply", "backup", "restore", "rollback"]
 RunStatus = Literal["running", "ok", "changed", "partial", "failed", "unreachable", "aborted"]
 StepStatus = Literal["ok", "skipped", "failed", "planned"]
 
-_BACKUP_NAME = re.compile(r"^\d{8}-\d{6}\.txt$")
+_BACKUP_NAME = re.compile(r"^\d{8}-\d{6}Z?\.txt$")
 
 
 def _now() -> datetime:
@@ -118,7 +118,9 @@ class DeviceStatus(Base):
 
 
 def init_db(path: Path) -> sessionmaker[Session]:
-    engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
+    # up to 32 run threads write log and step rows at once; sqlite3's default 5 s wait for the write lock is short
+    # enough that a burst (or the nightly retention) fails a step write mid-apply, after the device changed
+    engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False, "timeout": 30})
 
     @event.listens_for(engine, "connect")
     def _pragmas(dbapi_conn, _record) -> None:
@@ -141,9 +143,13 @@ def retention(
     session: Session, backups_dir: Path, days: int, keep_backups: int, devices: AbstractSet[str] | None = None
 ) -> None:
     cutoff = _now() - timedelta(days=days)
+    # one commit per table: a single transaction over all of them holds the write lock long enough to stall runs
     session.execute(delete(Run).where(Run.started_at < cutoff))
+    session.commit()
     session.execute(delete(LogRow).where(LogRow.ts < cutoff))
+    session.commit()
     session.execute(delete(Snapshot).where(Snapshot.taken_at < cutoff))
+    session.commit()
     if devices is not None:
         session.execute(delete(DeviceStatus).where(DeviceStatus.device.not_in(devices)))
     if backups_dir.is_dir():

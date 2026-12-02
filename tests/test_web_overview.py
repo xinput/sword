@@ -21,7 +21,7 @@ def test_home_renders_overview(make_client):
 def test_run_all_check(make_client):
     client = make_client()
     kinds = []
-    state(client).manager.start_all = lambda kind, trigger: kinds.append(kind) or [1]
+    state(client).manager.start_all = lambda kind, trigger, busy=None: kinds.append(kind) or [1]
     r = client.post("/runs/all?kind=check")
     assert r.status_code == 303 and r.headers["location"] == "/activity" and kinds == ["check"]
 

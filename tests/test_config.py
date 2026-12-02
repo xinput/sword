@@ -349,3 +349,30 @@ def test_permissions_validation(perms, msg):
     with pytest.raises(ConfigError) as e:
         parse(_perm_doc(perms))
     assert msg in "\n".join(e.value.errors)
+
+
+@pytest.mark.parametrize("repo", ["../../x?", "a/b/c", "a", "a/..", "./b", "a b/c", "a/b?x=1"])
+def test_github_repo_is_owner_slash_repo(repo):
+    from sword.config import GithubSource
+
+    with pytest.raises(ValueError, match="owner/repo"):
+        GithubSource(github=repo, assets=["x"])
+    assert GithubSource(github=" yuliskov/SmartTube ", assets=["x"]).github == "yuliskov/SmartTube"
+
+
+@pytest.mark.parametrize("host", ["-s", "--help", "a b", "h:5555", "", "x;y", "h."])
+def test_device_host_is_a_plain_name(host):
+    from sword.config import Device
+
+    with pytest.raises(ValueError):
+        Device(name="d", host=host, profile="p")
+    for ok in ("192.0.2.58", "shield-lounge.lan", "tv"):
+        assert Device(name="d", host=ok, profile="p").host == ok
+
+
+@pytest.mark.parametrize("port", [0, -1, 65536])
+def test_device_port_range(port):
+    from sword.config import Device
+
+    with pytest.raises(ValueError):
+        Device(name="d", host="tv", profile="p", port=port)

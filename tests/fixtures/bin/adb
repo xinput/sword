@@ -6,6 +6,8 @@ crlf) printf 'a\r\nb\r\n' ;;
 failure) echo 'Failure [DELETE_FAILED_INTERNAL_ERROR]' ;;
 error) echo 'Error: something broke' ;;
 exception) echo 'Exception occurred while executing' ;;
+security) echo 'Security exception: Package org.x has not requested permission android.permission.X' ;;
+notallowed) echo 'Operation not allowed: java.lang.SecurityException: Permission android.permission.X is not a changeable permission type' ;;
 sleep) sleep 5 ;;
 keyenv) printf '%s' "$ADB_VENDOR_KEYS" ;;
 exit1) echo 'boom' >&2; exit 1 ;;

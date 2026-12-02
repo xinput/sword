@@ -3,7 +3,7 @@
 import os
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sword.adb import Adb, FakeAdb
@@ -23,6 +23,16 @@ class BackupData:
     disabled: frozenset[str]
     home: str | None
     settings: dict[tuple[str, str], str]
+
+
+def backup_name(when: datetime) -> str:
+    """`20261202-051500Z.txt`: UTC, so names sort in time order across DST changes (a naive `when` counts as UTC).
+
+    Older backups are named in local time without the `Z`.
+    """
+    if when.tzinfo is not None:
+        when = when.astimezone(UTC)
+    return f"{when.strftime('%Y%m%d-%H%M%S')}Z.txt"
 
 
 def _check_name(device_name: str) -> None:
@@ -57,7 +67,7 @@ def write_backup(
 
     d = backups_dir / device_name
     d.mkdir(parents=True, exist_ok=True)
-    target = d / f"{(now or datetime.now()).strftime('%Y%m%d-%H%M%S')}.txt"
+    target = d / backup_name(now or datetime.now(UTC))
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".backup-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
@@ -109,15 +119,11 @@ def list_backups(backups_dir: Path, device_name: str) -> list[Path]:
 def oldest_values(
     backups_dir: Path, device_name: str, keys: list[tuple[str, str]] | set[tuple[str, str]]
 ) -> dict[tuple[str, str], str | None]:
-    """Value of each setting in the oldest backup that has it (None if no backup does)."""
-    result: dict[tuple[str, str], str | None] = {k: None for k in keys}
-    pending = set(result)
-    for path in reversed(list_backups(backups_dir, device_name)):
-        if not pending:
-            break
-        settings = parse_backup(path).settings
-        for k in list(pending):
-            if k in settings:
-                result[k] = settings[k]
-                pending.discard(k)
-    return result
+    """Value of each setting in the oldest backup, None where that backup does not have it.
+
+    Only the oldest backup counts: a key absent there was added later, often by sword itself (a profile that sets
+    private DNS), and every newer backup holds sword's value. Falling back to them would restore that value.
+    """
+    backups = list_backups(backups_dir, device_name)
+    settings = parse_backup(backups[-1]).settings if backups else {}
+    return {k: settings.get(k) for k in keys}

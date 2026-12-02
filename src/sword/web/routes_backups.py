@@ -13,10 +13,10 @@ from sword.backup import list_backups
 from sword.config import Config, ConfigError
 from sword.executor import RestoreSpec, RunRequest
 from sword.runs import RunBusy
-from sword.web.deps import AppState, get_state, redirect, render, require_config
+from sword.web.deps import AppState, get_state, local, redirect, render, require_config
 
 router = APIRouter()
-BACKUP_NAME_RE = re.compile(r"^\d{8}-\d{6}\.txt$")
+BACKUP_NAME_RE = re.compile(r"^\d{8}-\d{6}Z?\.txt$")
 
 
 def _safe_file(st: AppState, device: str, file: str) -> Path:
@@ -33,7 +33,11 @@ def _safe_file(st: AppState, device: str, file: str) -> Path:
 
 
 def _stamp(name: str) -> str:
+    """Local time of a backup file name: `...Z` names are UTC, older ones already local."""
+    name = name.removesuffix(".txt")
     try:
+        if name.endswith("Z"):
+            return local(datetime.strptime(name[:-1], "%Y%m%d-%H%M%S")).strftime("%Y-%m-%d %H:%M:%S")
         return datetime.strptime(name, "%Y%m%d-%H%M%S").strftime("%Y-%m-%d %H:%M:%S")
     except ValueError:
         return name

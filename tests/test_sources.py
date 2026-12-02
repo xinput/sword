@@ -506,3 +506,110 @@ def test_prune_downloads_drops_only_stale_staging_files(sources):
     assert sources.prune_downloads(max_age=24 * 3600) == 1
     assert not stale.exists()
     assert fresh.is_file()
+
+
+@respx.mock
+def test_truncated_archive_is_source_error(sources):
+    # a cut-off .tar.gz raises EOFError deep inside tarfile; it must fail the app, not the run
+    respx.get(api("edde746/plezy")).respond(json=gh_fixture("plezy"))
+    respx.get(url__regex=r".*plezy-android-arm64-v8a\.tar\.gz").respond(content=TARBALL.read_bytes()[:-200])
+    app = github_app("edde746/plezy", ["/plezy-android-{abi}\\.tar\\.gz$"], extract="*.apk")
+    with pytest.raises(SourceError, match="cannot extract"):
+        sources.resolve("plezy", app, "arm64-v8a")
+
+
+@respx.mock
+def test_disk_error_while_downloading_is_source_error(sources, monkeypatch):
+    url = "https://example.org/app.apk"
+    respx.get(url).respond(content=APK.read_bytes())
+
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("sword.sources.url.tempfile.mkstemp", full)
+    app = App(name="x", package="org.example.test", source=UrlSource(url=url))
+    with pytest.raises(SourceError, match="No space left"):
+        sources.resolve("x", app, "x86")
+
+
+@respx.mock
+def test_parallel_devices_download_a_url_source_once(sources):
+    # a scheduled apply resolves every device at once; the second must get a 304, not a second download
+    url = "https://example.org/app.apk"
+
+    def reply(request):
+        time.sleep(0.2)  # long enough for the other threads to arrive while the first downloads
+        if "If-None-Match" in request.headers:
+            return httpx.Response(304)
+        return httpx.Response(200, content=APK.read_bytes(), headers={"ETag": '"abc"'})
+
+    route = respx.get(url).mock(side_effect=reply)
+    app = App(name="x", package="p.q", source=UrlSource(url=url))
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(4) as pool:
+        got = list(pool.map(lambda _: sources.resolve("u", app, "x86").version, range(4)))
+    assert got == ["1.2.3"] * 4
+    assert sum("If-None-Match" not in c.request.headers for c in route.calls) == 1
+
+
+def test_parallel_version_writes_keep_every_entry(sources, monkeypatch):
+    # unlocked read-modify-write of versions.json lost entries when devices resolved apps at once
+    import sword.sources as mod
+
+    real_read = mod.read_json
+
+    def slow_read(path):
+        data = real_read(path)
+        time.sleep(0.01)
+        return data
+
+    monkeypatch.setattr(mod, "read_json", slow_read)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda i: sources._remember("versions.json", f"u{i}", str(i)), range(16)))
+    assert len(json.loads((sources.cache_dir / "versions.json").read_text())) == 16
+
+
+@respx.mock
+def test_a_304_keeps_the_staging_file_from_being_pruned(sources):
+    # pruned staging file -> no conditional GET -> a full download of every URL source after each retention run
+    import os
+
+    url = "https://example.org/app.apk"
+    route = respx.get(url)
+    route.side_effect = [httpx.Response(200, content=APK.read_bytes(), headers={"ETag": '"abc"'}), httpx.Response(304)]
+    app = App(name="x", package="p.q", source=UrlSource(url=url))
+    sources.resolve("u", app, "x86")
+    path = sources._apk_path(url)
+    old = time.time() - 3 * 24 * 3600
+    os.utime(path, (old, old))
+    sources.resolve("u", app, "x86")
+    assert sources.prune_downloads() == 0
+    assert path.is_file()
+
+
+@respx.mock
+def test_oversized_download_is_refused(sources, monkeypatch):
+    import sword.sources.url as url_mod
+
+    monkeypatch.setattr(url_mod, "MAX_DOWNLOAD", 1000)
+    url = "https://example.org/huge.apk"
+    respx.get(url).respond(content=b"x" * 5000)
+    app = App(name="x", package="p.q", source=UrlSource(url=url))
+    with pytest.raises(SourceError, match="larger than"):
+        sources.resolve("x", app, "x86")
+    assert not any(p.name.startswith(".dl.") for p in (sources.cache_dir / "apk").iterdir())
+
+
+@respx.mock
+def test_oversized_archive_member_is_refused(sources, monkeypatch):
+    import sword.sources.apk as apk_mod
+
+    monkeypatch.setattr(apk_mod, "MAX_MEMBER", 100)  # test.apk is 384 bytes
+    respx.get(api("edde746/plezy")).respond(json=gh_fixture("plezy"))
+    respx.get(url__regex=r".*plezy-android-arm64-v8a\.tar\.gz").respond(content=TARBALL.read_bytes())
+    app = github_app("edde746/plezy", ["/plezy-android-{abi}\\.tar\\.gz$"], extract="*.apk")
+    with pytest.raises(SourceError, match="larger than"):
+        sources.resolve("plezy", app, "arm64-v8a")

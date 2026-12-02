@@ -344,6 +344,20 @@ def test_dependent_skipped(env, tmp_path):
     assert not any(m.startswith("ime ") for m in mutating(adb))
 
 
+def test_disk_error_fails_only_that_step(env, tmp_path):
+    # a full disk while downloading one app must not end the run before the other steps
+    adb = make_adb(home=[STOCK_HOME, STOCK_HOME, PROJ_HOME, PROJ_HOME])
+    sources = default_sources(tmp_path)
+    sources.fetch_errors["leankey"] = OSError(28, "No space left on device")
+    status, _ = go(env, adb, sources)
+    assert status == "partial"
+    rows = steps(env[1])
+    assert rows["install_apk:leankey"].status == "failed"
+    assert "No space left" in rows["install_apk:leankey"].output
+    assert rows["install_apk:smarttube"].status == "ok"
+    assert rows["put_setting:global/anim"].status == "ok"
+
+
 def test_apk_package_mismatch(env, tmp_path):
     adb = make_adb(home=[STOCK_HOME, STOCK_HOME, PROJ_HOME, PROJ_HOME])
     sources = default_sources(tmp_path)

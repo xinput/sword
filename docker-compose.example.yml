@@ -7,6 +7,8 @@ services:
       - "8000:8000"
     environment:
       TZ: Europe/Berlin
+      # Host names the UI answers to; blocks DNS rebinding.
+      SWORD_ALLOWED_HOSTS: sword.example.com,localhost
       NTFY_TOKEN: ${NTFY_TOKEN:-}
       # Optional: raises the GitHub API rate limit for release lookups.
       # GITHUB_TOKEN: ${GITHUB_TOKEN:-}

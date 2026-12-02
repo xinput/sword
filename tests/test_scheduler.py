@@ -184,3 +184,11 @@ def test_scheduler_never_starts_a_rollback(env):
         if job.id != "retention":
             job.func()
     assert mgr.calls and all(kind in ("apply", "check") for kind, _ in mgr.calls)
+
+
+def test_late_jobs_still_run_once(env):
+    # the 1 s default grace dropped a nightly job whenever it fired a little late
+    sch, _mgr, _state, _ = env
+    sch.start()
+    for job in sch._scheduler.get_jobs():
+        assert job.misfire_grace_time == 3600 and job.coalesce is True

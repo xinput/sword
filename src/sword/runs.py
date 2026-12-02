@@ -3,9 +3,10 @@
 import asyncio
 import logging
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -57,6 +58,7 @@ class RunManager:
         self.settings = settings
         self.notifier_factory = notifier_factory
         self._pool = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="sword-run")
+        self._stopping = threading.Event()  # set by shutdown: queued runs never start, lock waits give up
         self._guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
         self._active: dict[str, int] = {}
@@ -75,12 +77,20 @@ class RunManager:
             return abort_running(session)
 
     def shutdown(self, wait: bool = False) -> None:
-        self._pool.shutdown(wait=wait)
+        """Stop taking runs. Queued runs are cancelled; runs already on a device finish (with `wait`, awaited)."""
+        self._stopping.set()
+        self._pool.shutdown(wait=wait, cancel_futures=True)
         if wait:
             with self._guard:
                 waiters = list(self._waiters)
             for t in waiters:
                 t.join()
+            # every started run has finished, so a row still `running` belongs to a cancelled one
+            try:
+                with self.session_factory() as session:
+                    abort_running(session)
+            except Exception:
+                log.exception("cannot mark cancelled runs as aborted")
 
     def _spawn(self, target: Callable[..., None], *args: Any) -> None:
         t = threading.Thread(target=target, args=args, daemon=True)
@@ -121,7 +131,7 @@ class RunManager:
         if req.kind in NOTIFY_KINDS:
             self._spawn(self._notify, [future], req.kind)
         if req.kind == "check":
-            self._spawn(self._notify_drift, [future])
+            self._spawn(self._notify_drift, [future], req.trigger == "schedule")
         return run_id
 
     def start_many(self, reqs: list[RunRequest]) -> tuple[list[int], list[str]]:
@@ -145,10 +155,12 @@ class RunManager:
             self._spawn(self._notify, futures, kind)
         return ids, busy
 
-    def start_all(self, kind: str, trigger: str) -> list[int]:
+    def start_all(self, kind: str, trigger: str, busy: list[str] | None = None) -> list[int]:
         """Start one run per configured device, in parallel; one notification when all are done.
 
-        A check skips a busy device (no run row); other kinds wait for it as in v1.
+        A check skips a busy device (no run row, a log entry); a scheduled apply waits for it; a manual run skips it.
+        Skipped devices are appended to `busy` when given. A device whose run cannot be started never holds back
+        the others.
         """
         config = self.get_config()
         ids: list[int] = []
@@ -158,21 +170,38 @@ class RunManager:
             held = False
             if kind == "check":
                 if not self._lock(device.name).acquire(blocking=False):
-                    log.info("check skipped on %s: a run is active", device.name)
+                    self._note("warn", device.name, f"{trigger} check skipped: a run is active on {device.name}")
+                    if busy is not None:
+                        busy.append(device.name)
                     continue
                 held = True
             try:
                 run_id, future = self._submit(req, held)
             except RunBusy as e:
                 log.warning("%s", e)
+                if busy is not None:
+                    busy.append(device.name)
+                continue
+            except Exception:
+                log.exception("cannot start the %s run on %s", kind, device.name)
                 continue
             ids.append(run_id)
             futures.append(future)
         if kind in NOTIFY_KINDS and futures:
             self._spawn(self._notify, futures, kind)
         if (kind == "check" or (kind == "apply" and trigger == "schedule")) and futures:
-            self._spawn(self._notify_drift, futures)
+            self._spawn(self._notify_drift, futures, kind == "check" and trigger == "schedule")
         return ids
+
+    def _note(self, level: str, device: str, message: str) -> None:
+        """A log entry outside any run, shown on the logs page (Python's log alone is easy to miss)."""
+        log.warning("%s", message)
+        try:
+            with self.session_factory() as session:
+                session.add(LogRow(ts=datetime.now(UTC), level=level, run_id=None, device=device, message=message))
+                session.commit()
+        except Exception:
+            log.exception("cannot write log row for %s", device)
 
     def _submit(self, req: RunRequest, held: bool = False) -> tuple[int, Future[tuple[str, str]]]:
         """Create the run row and queue the run. With `held` the caller already holds the device lock."""
@@ -211,9 +240,10 @@ class RunManager:
         status = "failed"
         try:
             if not held:
-                held = lock.acquire(timeout=SCHEDULE_LOCK_TIMEOUT)
+                held = self._wait_for(lock)
             if not held:
-                status = self._fail(run_id, req, "lock timeout")
+                reason = "sword is shutting down" if self._stopping.is_set() else "lock timeout"
+                status = self._fail(run_id, req, reason)
                 return req.device, status
             with self._guard:
                 self._active[req.device] = run_id
@@ -239,6 +269,19 @@ class RunManager:
             self._finish(run_id)
         return req.device, status
 
+    def _wait_for(self, lock: threading.Lock) -> bool:
+        """Wait up to SCHEDULE_LOCK_TIMEOUT for a busy device; give up at once when shutting down."""
+        deadline = time.monotonic() + SCHEDULE_LOCK_TIMEOUT
+        while not self._stopping.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            if lock.acquire(timeout=min(1.0, left)):
+                if not self._stopping.is_set():
+                    return True
+                lock.release()  # shutdown began while waiting: do not start on the device now
+        return False
+
     def _fail(self, run_id: int, req: RunRequest, reason: str) -> str:
         try:
             with self.session_factory() as session:
@@ -255,7 +298,7 @@ class RunManager:
 
     def _notify(self, futures: list[Future[tuple[str, str]]], kind: str) -> None:
         try:
-            results = dict(f.result() for f in futures)
+            results = dict(_finished(futures))
             notifier = self.notifier_factory(self.get_config())
             if notifier is None:
                 return
@@ -266,10 +309,16 @@ class RunManager:
         except Exception:
             log.exception("notification failed")
 
-    def _notify_drift(self, futures: list[Future[tuple[str, str]]]) -> None:
-        """Send the drift notices of each device once the runs are done (check runs, scheduled applies)."""
+    def _notify_drift(self, futures: list[Future[tuple[str, str]]], report_failed: bool = False) -> None:
+        """Send the drift notices of each device once the runs are done (check runs, scheduled applies).
+
+        With `report_failed` (scheduled checks) a check that failed is also reported: it records no drift state,
+        so the drift notices alone would say nothing, night after night.
+        """
         try:
-            devices = [f.result()[0] for f in futures]
+            results = _finished(futures)
+            devices = [device for device, _ in results]
+            failed = [device for device, status in results if status == "failed"] if report_failed else []
             config = self.get_config()
             notifier = self.notifier_factory(config)
         except Exception:
@@ -284,6 +333,15 @@ class RunManager:
                         drift.send_notices(session, device, notifier, config.notify_updates)
                 except Exception:  # one device's failure must not hold back the others
                     log.exception("drift notification of %s failed", device)
+            if failed:
+                try:
+                    notifier.send(
+                        f"S.W.O.R.D.: check failed on {len(failed)} device(s)",
+                        "\n".join(f"{d}: check failed" for d in failed) + "\nSee Activity for the reason.",
+                        "high",
+                    )
+                except Exception:
+                    log.exception("failed-check notification failed")
 
     # -- event bus ------------------------------------------------------------
 
@@ -349,3 +407,14 @@ class RunManager:
             with self._guard:
                 if sub in bus.subs:
                     bus.subs.remove(sub)
+
+
+def _finished(futures: list[Future[tuple[str, str]]]) -> list[tuple[str, str]]:
+    """Results of the runs that ran; a run cancelled by shutdown has none."""
+    out = []
+    for f in futures:
+        try:
+            out.append(f.result())
+        except CancelledError:
+            continue
+    return out

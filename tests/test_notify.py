@@ -69,9 +69,17 @@ def test_send_swallows_http_errors():
 
 def test_notifier_from_config(monkeypatch):
     assert notifier_from_config(Config()) is None
-    monkeypatch.setenv("MY_TOK", "abc")
-    n = notifier_from_config(Config(ntfy=Ntfy(url=URL, token_env="MY_TOK")))
+    monkeypatch.setenv("NTFY_MY_TOK", "abc")
+    n = notifier_from_config(Config(ntfy=Ntfy(url=URL, token_env="NTFY_MY_TOK")))
     assert n is not None and n.token == "abc" and n.url == URL
-    monkeypatch.delenv("MY_TOK")
-    n = notifier_from_config(Config(ntfy=Ntfy(url=URL, token_env="MY_TOK")))
+    monkeypatch.delenv("NTFY_MY_TOK")
+    n = notifier_from_config(Config(ntfy=Ntfy(url=URL, token_env="NTFY_MY_TOK")))
     assert n is not None and n.token is None
+
+
+def test_notifier_refuses_a_token_env_outside_ntfy(monkeypatch):
+    # an imported config must not turn the notifier into a way to send GITHUB_TOKEN to any URL
+    monkeypatch.setenv("GITHUB_TOKEN", "secret")
+    n = notifier_from_config(Config(ntfy=Ntfy(url=URL, token_env="GITHUB_TOKEN")))
+    assert n is not None and n.token is None
+    n.close()

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from sword.adb import Adb, FakeAdb, Result, ensure_pubkey, serial
+from sword.adb import Adb, FakeAdb, Result, ensure_pubkey, install_timeout, serial
 
 FAKE_BIN = str(Path(__file__).parent / "fixtures" / "bin" / "adb")
 
@@ -21,7 +21,7 @@ def test_shell_strips_cr(adb, monkeypatch):
     assert r.stdout == "a\nb\n"
 
 
-@pytest.mark.parametrize("mode", ["failure", "error", "exception"])
+@pytest.mark.parametrize("mode", ["failure", "error", "exception", "security", "notallowed"])
 def test_failure_in_stdout_counts_as_failed(adb, monkeypatch, mode):
     monkeypatch.setenv("FAKE_ADB_MODE", mode)
     r = adb.shell("h:5555", "pm", "x")
@@ -197,3 +197,22 @@ def test_fake_install_fails_when_the_apk_is_missing(tmp_path):
     r = f.install("S", tmp_path / "gone.apk")
     assert not r.ok
     assert "gone.apk" in r.stderr or "gone.apk" in r.stdout
+
+
+def test_install_timeout_scales_with_the_apk(tmp_path):
+    small, big = tmp_path / "s.apk", tmp_path / "b.apk"
+    small.write_bytes(b"x" * 1000)
+    with big.open("wb") as f:
+        f.truncate(400_000_000)  # sparse: 400 MB
+    assert install_timeout(small) == 300
+    assert install_timeout(big) == 520
+    assert install_timeout(tmp_path / "missing.apk") == 300
+
+
+def test_install_uses_the_install_timeout(adb, monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(adb, "_run", lambda args, timeout=None: seen.setdefault("t", timeout))
+    apk = tmp_path / "a.apk"
+    apk.write_bytes(b"x")
+    adb.install("h:5555", apk)
+    assert seen["t"] == 300

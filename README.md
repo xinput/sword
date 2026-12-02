@@ -5,7 +5,8 @@ disabled packages), and back up and restore apps and settings. The desired state
 edit in the UI.
 
 There is no built-in login. Run it behind an authenticating reverse proxy (for example Authentik) and do not expose
-it to the internet.
+it to the internet. sword refuses changes sent from other web sites (CSRF), and answers only the host names in
+`SWORD_ALLOWED_HOSTS` once that is set.
 
 ## Features (v1)
 
@@ -69,10 +70,11 @@ Open http://localhost:8000. Health check: `GET /healthz`. A full example config 
 | --- | --- | --- |
 | `SWORD_DATA` | `/data` | Data directory. |
 | `ADB_KEY_FILE` | `/data/adbkey` | Path to the ADB private key. |
-| `NTFY_TOKEN` | unset | ntfy access token. The variable name is configurable with `ntfy.token_env` in the config. |
+| `NTFY_TOKEN` | unset | ntfy access token. The variable name is configurable with `ntfy.token_env` in the config; it must start with `NTFY_`, so the config cannot point it at another secret such as `GITHUB_TOKEN`. |
 | `GITHUB_TOKEN` | unset | Optional. Raises the GitHub API rate limit. |
 | `SWORD_RETENTION_DAYS` | `180` | Days to keep run history. |
 | `SWORD_KEEP_BACKUPS` | `50` | Newest backups to keep per device. The oldest backup is always kept as well: it is the baseline for a restore to the profile's original values. |
+| `SWORD_ALLOWED_HOSTS` | `*` | Host names the web UI answers to, comma-separated, for example `sword.example.com,192.168.1.10`. A name starting with `.` also allows its subdomains. Set it: with `*`, a web page can reach sword through DNS rebinding. |
 | `TZ` | `UTC` | Time zone for schedule times. |
 
 Secrets are read from the environment only. They are never written to the config, the database or the logs.

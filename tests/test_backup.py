@@ -29,7 +29,7 @@ def make_adb() -> FakeAdb:
 
 def test_round_trip(tmp_path: Path):
     p = write_backup(make_adb(), SER, "shield", tmp_path, now=datetime(2026, 1, 2, 3, 4, 5))
-    assert p == tmp_path / "shield" / "20260102-030405.txt"
+    assert p == tmp_path / "shield" / "20260102-030405Z.txt"
     text = p.read_text()
     assert text.splitlines()[0] == "# SHIELD Android TV 9.1.1"
     heads = [ln for ln in text.splitlines() if ln.startswith("## ")]
@@ -56,7 +56,7 @@ def test_round_trip(tmp_path: Path):
 def test_default_filename_format(tmp_path: Path):
     p = write_backup(make_adb(), SER, "shield", tmp_path)
     assert p.parent == tmp_path / "shield"
-    datetime.strptime(p.stem, "%Y%m%d-%H%M%S")
+    datetime.strptime(p.stem, "%Y%m%d-%H%M%SZ")
     assert p.suffix == ".txt"
 
 
@@ -113,9 +113,20 @@ def test_oldest_values(tmp_path: Path):
     _file(d, "20260101-000000.txt", "## settings list global\nk=old\n")
     _file(d, "20260201-000000.txt", "## settings list global\nk=new\nj=2\n")
     got = oldest_values(tmp_path, "shield", [("global", "k"), ("global", "j"), ("global", "zz")])
-    assert got == {("global", "k"): "old", ("global", "j"): "2", ("global", "zz"): None}
+    # j first showed up after the oldest backup (sword set it), so a restore deletes it
+    assert got == {("global", "k"): "old", ("global", "j"): None, ("global", "zz"): None}
 
 
 def test_oldest_values_no_backups(tmp_path: Path):
     assert oldest_values(tmp_path, "x", [("global", "k")]) == {("global", "k"): None}
     assert os.listdir(tmp_path) == []
+
+
+def test_backup_name_is_utc():
+    from datetime import UTC, timedelta, timezone
+
+    from sword.backup import backup_name
+
+    berlin_summer = timezone(timedelta(hours=2))
+    assert backup_name(datetime(2026, 7, 1, 12, 0, 0, tzinfo=berlin_summer)) == "20260701-100000Z.txt"
+    assert backup_name(datetime(2026, 7, 1, 12, 0, 0, tzinfo=UTC)) == "20260701-120000Z.txt"
