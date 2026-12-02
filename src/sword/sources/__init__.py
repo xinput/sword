@@ -3,7 +3,10 @@
 import hashlib
 import logging
 import re
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +45,25 @@ class Sources:
         self.github_token = github_token
         self.client = client or httpx.Client(timeout=30, follow_redirects=True)
         self.cache = ApkCache(self.cache_dir / "apk")
+        # a scheduled apply resolves every device in parallel through this one instance:
+        # versions.json and urls.json are read-modify-written under one lock, each URL is downloaded by one thread
+        self._json_lock = threading.Lock()
+        self._url_locks: dict[str, threading.Lock] = {}
+        self._url_locks_guard = threading.Lock()
+
+    @contextmanager
+    def _url_lock(self, url: str) -> Iterator[None]:
+        with self._url_locks_guard:
+            lock = self._url_locks.setdefault(url, threading.Lock())
+        with lock:
+            yield
+
+    def _remember(self, name: str, key: str, value: object) -> None:
+        path = self.cache_dir / name
+        with self._json_lock:
+            data = read_json(path)
+            data[key] = value
+            write_json(path, data)
 
     # -- public API ---------------------------------------------------------
 
@@ -97,9 +119,7 @@ class Sources:
                 # unknown until downloaded: read it once and remember it
                 path = self.fetch_apk(Release(app_id, None, h.url, h.tag), source.extract)
                 version = apk_info(path).version_name
-                versions = read_json(versions_path)
-                versions[h.url] = version
-                write_json(versions_path, versions)
+                self._remember("versions.json", h.url, version)
                 if version in app.skip and path == self._apk_path(h.url):
                     path.unlink(missing_ok=True)  # a blocked download is never installed: do not keep it
             if version not in app.skip:
@@ -117,8 +137,9 @@ class Sources:
             if same and self.cache.verify(e):
                 return e.path
         path = self._apk_path(release.url)
-        if not path.exists():
-            download(self.client, release.url, path, extract)
+        with self._url_lock(release.url):
+            if not path.exists():
+                download(self.client, release.url, path, extract)
         return path
 
     def store(self, app_id: str, abi: str, path: Path, url: str) -> CacheEntry:
@@ -167,13 +188,16 @@ class Sources:
         if not isinstance(version, str):
             release = Release(app_id, None, url, tag)
             version = apk_info(self.fetch_apk(release, source.extract)).version_name
-            versions = read_json(versions_path)
-            versions[url] = version
-            write_json(versions_path, versions)
+            self._remember("versions.json", url, version)
         return Release(app_id, version, url, tag)
 
     def _resolve_url(self, app_id: str, source: UrlSource) -> Release:
         url = str(source.url)
+        # held across the whole check: the next device waiting here then gets a 304 instead of a second download
+        with self._url_lock(url):
+            return self._resolve_url_locked(app_id, source, url)
+
+    def _resolve_url_locked(self, app_id: str, source: UrlSource, url: str) -> Release:
         state_path = self.cache_dir / "urls.json"
         state = read_json(state_path)
         entry = state.get(url) if isinstance(state.get(url), dict) else {}
@@ -188,13 +212,12 @@ class Sources:
         if resp_headers is None:
             return Release(app_id, entry["version"], url, None)
         version = apk_info(path).version_name
-        state = read_json(state_path)
-        state[url] = {
+        entry = {
             "etag": resp_headers.get("ETag"),
             "last_modified": resp_headers.get("Last-Modified"),
             "version": version,
         }
-        write_json(state_path, state)
+        self._remember("urls.json", url, entry)
         return Release(app_id, version, url, None)
 
 

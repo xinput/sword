@@ -530,3 +530,43 @@ def test_disk_error_while_downloading_is_source_error(sources, monkeypatch):
     app = App(name="x", package="org.example.test", source=UrlSource(url=url))
     with pytest.raises(SourceError, match="No space left"):
         sources.resolve("x", app, "x86")
+
+
+@respx.mock
+def test_parallel_devices_download_a_url_source_once(sources):
+    # a scheduled apply resolves every device at once; the second must get a 304, not a second download
+    url = "https://example.org/app.apk"
+
+    def reply(request):
+        time.sleep(0.2)  # long enough for the other threads to arrive while the first downloads
+        if "If-None-Match" in request.headers:
+            return httpx.Response(304)
+        return httpx.Response(200, content=APK.read_bytes(), headers={"ETag": '"abc"'})
+
+    route = respx.get(url).mock(side_effect=reply)
+    app = App(name="x", package="p.q", source=UrlSource(url=url))
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(4) as pool:
+        got = list(pool.map(lambda _: sources.resolve("u", app, "x86").version, range(4)))
+    assert got == ["1.2.3"] * 4
+    assert sum("If-None-Match" not in c.request.headers for c in route.calls) == 1
+
+
+def test_parallel_version_writes_keep_every_entry(sources, monkeypatch):
+    # unlocked read-modify-write of versions.json lost entries when devices resolved apps at once
+    import sword.sources as mod
+
+    real_read = mod.read_json
+
+    def slow_read(path):
+        data = real_read(path)
+        time.sleep(0.01)
+        return data
+
+    monkeypatch.setattr(mod, "read_json", slow_read)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda i: sources._remember("versions.json", f"u{i}", str(i)), range(16)))
+    assert len(json.loads((sources.cache_dir / "versions.json").read_text())) == 16
