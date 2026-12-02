@@ -147,3 +147,14 @@ def test_retention_deletes_status_of_unknown_devices(sm, tmp_path: Path):
         assert [d.device for d in s.scalars(select(DeviceStatus))] == ["tv"]
         retention(s, tmp_path / "backups", days=180, keep_backups=50)  # no set: keep everything
         assert len(s.scalars(select(DeviceStatus)).all()) == 1
+
+
+def test_engine_waits_for_the_write_lock(tmp_path):
+    sm = init_db(tmp_path / "x.db")
+    engine = sm.kw["bind"]
+    raw = engine.raw_connection()
+    try:
+        # sqlite3 exposes the busy timeout through this pragma, in milliseconds
+        assert raw.cursor().execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+    finally:
+        raw.close()
