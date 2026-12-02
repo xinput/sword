@@ -24,6 +24,19 @@ def _looks_failed(text: str) -> bool:
     return False
 
 
+def install_timeout(apk: Path) -> float:
+    """Seconds for `adb install`: the push at about 1 MB/s plus time to verify and optimize, 5 to 60 minutes.
+
+    Killing adb mid-install fails the step while the device may still finish it, and in a rollback that already
+    uninstalled the app it leaves the app missing, so this errs long.
+    """
+    try:
+        size = apk.stat().st_size
+    except OSError:
+        size = 0
+    return min(3600, max(300, size / 1_000_000 + 120))
+
+
 class Adb:
     def __init__(self, key_file: Path, binary: str = "adb", timeout: float = 60):
         self.key_file = key_file
@@ -65,7 +78,8 @@ class Adb:
 
     def install(self, serial: str, apk: Path, downgrade: bool = False) -> Result:
         # -d lets Android accept an older versionCode (only rollback runs ask for it)
-        return self._run(["-s", serial, "install", "-r", *(["-d"] if downgrade else []), str(apk)])
+        args = ["-s", serial, "install", "-r", *(["-d"] if downgrade else []), str(apk)]
+        return self._run(args, install_timeout(apk))
 
     def pull(self, serial: str, remote: str, local: Path, timeout: float | None = None) -> Result:
         return self._run(["-s", serial, "pull", remote, str(local)], timeout)
