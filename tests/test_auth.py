@@ -193,3 +193,33 @@ def test_setup_code(tmp_path):
     assert setup_code_valid(tmp_path, code.lower()) is False and setup_code_valid(tmp_path, code)
     clear_setup_code(tmp_path)
     assert not setup_code_valid(tmp_path, code)
+
+
+def test_scrypt_runs_at_most_two_at_once(monkeypatch):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sword import auth
+
+    running = peak = 0
+    lock = threading.Lock()
+    real = auth.hashlib.scrypt
+
+    def counting(*a, **kw):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.02)
+        try:
+            return real(*a, **kw)
+        finally:
+            with lock:
+                running -= 1
+
+    monkeypatch.setattr(auth.hashlib, "scrypt", counting)
+    stored = auth.hash_password("x" * 12)
+    with ThreadPoolExecutor(8) as pool:
+        assert all(pool.map(lambda _: auth.verify_password("x" * 12, stored), range(8)))
+    assert peak == 2

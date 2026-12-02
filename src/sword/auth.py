@@ -9,6 +9,7 @@ import os
 import secrets
 import string
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -29,6 +30,8 @@ SETUP_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _N, _R, _P = 2**15, 8, 1
 _SALT_BYTES, _KEY_BYTES = 16, 32
 _MAXMEM = 64 * 2**20
+# each scrypt call takes 32 MiB and ~0.1 s of CPU: bound how many run at once, whatever the number of requests
+_SCRYPT_SLOTS = threading.BoundedSemaphore(2)
 
 
 class PasswordError(ValueError):
@@ -46,7 +49,8 @@ def check_password_rules(pw: str) -> None:
 
 
 def _scrypt(pw: str, salt: bytes, n: int, r: int, p: int, dklen: int) -> bytes:
-    return hashlib.scrypt(pw.encode(), salt=salt, n=n, r=r, p=p, maxmem=_MAXMEM, dklen=dklen)
+    with _SCRYPT_SLOTS:
+        return hashlib.scrypt(pw.encode(), salt=salt, n=n, r=r, p=p, maxmem=_MAXMEM, dklen=dklen)
 
 
 def hash_password(pw: str) -> str:

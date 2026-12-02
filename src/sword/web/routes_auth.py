@@ -1,14 +1,15 @@
 """Login, first-run setup and logout pages."""
 
+import asyncio
 import logging
 import math
-import time
 from datetime import UTC, datetime
 from typing import Annotated
 from urllib.parse import unquote, urlsplit
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from sword.auth import COOKIE, SESSION_DAYS, PasswordError, check_password_rules, clear_setup_code, setup_code_valid
 from sword.db import LogRow
@@ -19,6 +20,10 @@ from sword.web.routes_config import _page as system_page
 log = logging.getLogger(__name__)
 router = APIRouter()
 FAIL_DELAY = 0.5  # seconds every failed attempt waits, on top of the limiter
+
+# The credential-checking routes are async: the failure delay is an asyncio sleep, not a worker thread held for it,
+# and the blocking parts (scrypt, database, files) run in the threadpool. The limiter counts each attempt before
+# the check, so concurrent requests cannot run past the free ones.
 
 
 def safe_next(value: str | None) -> str:
@@ -81,18 +86,22 @@ def _throttled(request: Request, template: str, wait: float, **ctx) -> Response:
     )
 
 
-def _failed(state: AppState, ip: str) -> None:
-    state.limiter.failed(ip)
-    time.sleep(FAIL_DELAY)
+def _log_failure(state: AppState, ip: str) -> None:
     log.warning("login failed from %s", ip)
     with state.sessions() as s:
         s.add(LogRow(ts=datetime.now(UTC), level="warn", run_id=None, device=None, message=f"login failed from {ip}"))
         s.commit()
 
 
-def _start_session(request: Request, state: AppState, ip: str, target: str) -> Response:
+async def _failed(state: AppState, ip: str) -> None:
+    """The attempt was already counted by `limiter.attempt`; wait, then log it."""
+    await asyncio.sleep(FAIL_DELAY)
+    await run_in_threadpool(_log_failure, state, ip)
+
+
+async def _start_session(request: Request, state: AppState, ip: str, target: str) -> Response:
     state.limiter.succeeded(ip)
-    token = state.auth.new_session(request.headers.get("user-agent", "")[:200], ip)
+    token = await run_in_threadpool(state.auth.new_session, request.headers.get("user-agent", "")[:200], ip)
     resp = _redirect(target)
     set_session_cookie(resp, request, token)
     return resp
@@ -110,25 +119,25 @@ def login_page(request: Request, next: str = "") -> Response:
 
 
 @router.post("/login")
-def login(
+async def login(
     request: Request,
     username: Annotated[str, Form()] = "",
     password: Annotated[str, Form()] = "",
     next: Annotated[str, Form()] = "",
 ) -> Response:
     state = get_state(request)
-    if not state.auth.claimed():
+    if not await run_in_threadpool(state.auth.claimed):
         return _redirect("/setup")
     ip = client_ip(request)
     ctx = {"next": safe_next(next) if next else "", "username": username}
-    wait = state.limiter.retry_after(ip)
+    wait = state.limiter.attempt(ip)
     if wait > 0:
         return _throttled(request, "login.html", wait, **ctx)
     username = username.strip()
-    if not state.auth.check_login(username, password):
-        _failed(state, ip)
+    if not await run_in_threadpool(state.auth.check_login, username, password):
+        await _failed(state, ip)
         return _page(request, "login.html", 401, error="Wrong username or password.", **ctx)
-    return _start_session(request, state, ip, safe_next(next))
+    return await _start_session(request, state, ip, safe_next(next))
 
 
 @router.get("/setup")
@@ -139,7 +148,7 @@ def setup_page(request: Request) -> Response:
 
 
 @router.post("/setup")
-def setup(
+async def setup(
     request: Request,
     code: Annotated[str, Form()] = "",
     username: Annotated[str, Form()] = "",
@@ -147,16 +156,17 @@ def setup(
     password2: Annotated[str, Form()] = "",
 ) -> Response:
     state = get_state(request)
-    if state.auth.claimed():
+    if await run_in_threadpool(state.auth.claimed):
         return _redirect("/login")
     ip = client_ip(request)
     ctx = {"username": username}
-    wait = state.limiter.retry_after(ip)
+    wait = state.limiter.attempt(ip)
     if wait > 0:
         return _throttled(request, "setup.html", wait, **ctx)
-    if not setup_code_valid(state.settings.data_dir, code.strip().upper()):
-        _failed(state, ip)
+    if not await run_in_threadpool(setup_code_valid, state.settings.data_dir, code.strip().upper()):
+        await _failed(state, ip)
         return _page(request, "setup.html", 400, error="Wrong setup code.", **ctx)
+    state.limiter.succeeded(ip)  # the code was right: form mistakes below are not guesses
     username = username.strip()
     ctx = {"username": username}
     if not username:
@@ -167,10 +177,10 @@ def setup(
         check_password_rules(password)
     except PasswordError as e:
         return _page(request, "setup.html", 400, error=str(e), **ctx)
-    if not state.auth.create_admin(username, password):  # lost a race with another setup
+    if not await run_in_threadpool(state.auth.create_admin, username, password):  # lost a race with another setup
         return _redirect("/login")
-    clear_setup_code(state.settings.data_dir)
-    return _start_session(request, state, ip, "/")
+    await run_in_threadpool(clear_setup_code, state.settings.data_dir)
+    return await _start_session(request, state, ip, "/")
 
 
 @router.post("/logout")
@@ -191,8 +201,13 @@ def require_session(request: Request) -> str:
     return token
 
 
+def _current_password_ok(state: AppState, current: str) -> bool:
+    admin = state.auth.admin()
+    return admin is not None and state.auth.check_login(admin.username, current)
+
+
 @router.post("/account/password")
-def change_password(
+async def change_password(
     request: Request,
     token: Annotated[str, Depends(require_session)],
     current: Annotated[str, Form()] = "",
@@ -201,24 +216,25 @@ def change_password(
 ) -> Response:
     state = get_state(request)
     ip = client_ip(request)
-    wait = state.limiter.retry_after(ip)
+    wait = state.limiter.attempt(ip)
     if wait > 0:
         seconds = max(1, math.ceil(wait))
-        resp = system_page(request, 429, [f"Too many attempts. Try again in {seconds} seconds."])
+        resp = await run_in_threadpool(
+            system_page, request, 429, [f"Too many attempts. Try again in {seconds} seconds."]
+        )
         resp.headers["Retry-After"] = str(seconds)
         return _no_store(resp)
-    admin = state.auth.admin()
-    if admin is None or not state.auth.check_login(admin.username, current):
-        _failed(state, ip)
-        return _no_store(system_page(request, 400, ["The current password is wrong."]))
+    if not await run_in_threadpool(_current_password_ok, state, current):
+        await _failed(state, ip)
+        return _no_store(await run_in_threadpool(system_page, request, 400, ["The current password is wrong."]))
     state.limiter.succeeded(ip)
     if password != password2:
-        return _no_store(system_page(request, 400, ["The new passwords do not match."]))
+        return _no_store(await run_in_threadpool(system_page, request, 400, ["The new passwords do not match."]))
     try:
         check_password_rules(password)
     except PasswordError as e:
-        return _no_store(system_page(request, 400, [str(e)]))
-    state.auth.set_password(password, keep_session=token)
+        return _no_store(await run_in_threadpool(system_page, request, 400, [str(e)]))
+    await run_in_threadpool(state.auth.set_password, password, keep_session=token)
     return _no_store(redirect("/system", "password changed; other sessions signed out"))
 
 

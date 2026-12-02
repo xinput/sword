@@ -146,3 +146,31 @@ def test_logout_ends_session(make_client):
 def test_no_store(anon_claimed):
     assert anon_claimed.get("/login").headers["cache-control"] == "no-store"
     assert anon_claimed.post("/login", data=creds("nope-nope-nope")).headers["cache-control"] == "no-store"
+
+
+def test_concurrent_wrong_logins_are_throttled(anon_claimed, monkeypatch):
+    # attempts are counted before the password check, so a burst cannot run past the 5 free ones
+    monkeypatch.setattr(routes_auth, "FAIL_DELAY", 0.2)
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    n = 20
+    barrier = Barrier(n)
+
+    def attempt(_):
+        barrier.wait()
+        return anon_claimed.post("/login", data=creds("wrong-wrong-wrong")).status_code
+
+    with ThreadPoolExecutor(n) as pool:
+        codes = list(pool.map(attempt, range(n)))
+    assert sorted(codes) == [401] * 5 + [429] * 15
+
+
+def test_attempt_counted_up_front_and_cleared_by_success(anon_claimed, clock):
+    state(anon_claimed).limiter = LoginLimiter(clock=clock)
+    for _ in range(4):
+        anon_claimed.post("/login", data=creds("wrong-wrong-wrong"))
+    assert anon_claimed.post("/login", data=creds()).status_code == 303  # 5th attempt, right password
+    for _ in range(5):  # count starts over
+        assert anon_claimed.post("/login", data=creds("wrong-wrong-wrong")).status_code == 401
+    assert anon_claimed.post("/login", data=creds()).status_code == 429
