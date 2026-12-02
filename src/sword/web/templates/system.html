@@ -82,7 +82,7 @@
 <p class="hint">For scripts: send it as <code>Authorization: Bearer ...</code>. It can read and run everything but cannot change the account. Only a hash is stored.</p>
 {% if new_token %}
 <p class="hint">Copy the token now. It is not shown again.</p>
-<p><code data-token="{{ new_token }}">{{ new_token }}</code> <button type="button" data-copy="{{ new_token }}">Copy</button></p>
+<p><input type="text" id="api-token" readonly size="45" aria-label="API token" value="{{ new_token }}" data-token="{{ new_token }}"> <button type="button" data-copy="{{ new_token }}" data-select="api-token">Copy</button></p>
 {% endif %}
 <form class="inline" method="post" action="/account/token"{% if has_api_token and not new_token %} data-confirm="Replace the current token? Scripts using it stop working."{% endif %}><button>{{ "Regenerate token" if has_api_token else "Create token" }}</button></form>
 {% if has_api_token %}
