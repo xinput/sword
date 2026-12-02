@@ -243,7 +243,7 @@ class _Runner:
                     else:
                         release = self.sources.resolve_unblocked(app_id, app, state.abi) or blocked
                 self.releases[app_id] = release
-            except SourceError as e:
+            except (SourceError, OSError) as e:
                 if not record_failures:
                     self.event("warn", f"{app_id}: {e}")
                     continue
@@ -321,7 +321,7 @@ class _Runner:
         try:
             path = self.sources.fetch_apk(release, step.data.get("extract"))
             info = self.sources.apk_info(path)
-        except SourceError as e:
+        except (SourceError, OSError) as e:
             return False, str(e)
         if info.package != expected:
             return False, f"APK package {info.package} does not match {expected}"
@@ -494,7 +494,7 @@ class _Runner:
         try:
             path = self.rollback_apk(spec, app)
             info = self.sources.apk_info(path)
-        except SourceError as e:
+        except (SourceError, OSError) as e:
             raise self.fail_step(step, str(e)) from e
         step = dataclasses.replace(step, after=info.version_name)
         if info.package != pkg:

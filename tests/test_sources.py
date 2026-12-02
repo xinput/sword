@@ -506,3 +506,27 @@ def test_prune_downloads_drops_only_stale_staging_files(sources):
     assert sources.prune_downloads(max_age=24 * 3600) == 1
     assert not stale.exists()
     assert fresh.is_file()
+
+
+@respx.mock
+def test_truncated_archive_is_source_error(sources):
+    # a cut-off .tar.gz raises EOFError deep inside tarfile; it must fail the app, not the run
+    respx.get(api("edde746/plezy")).respond(json=gh_fixture("plezy"))
+    respx.get(url__regex=r".*plezy-android-arm64-v8a\.tar\.gz").respond(content=TARBALL.read_bytes()[:-200])
+    app = github_app("edde746/plezy", ["/plezy-android-{abi}\\.tar\\.gz$"], extract="*.apk")
+    with pytest.raises(SourceError, match="cannot extract"):
+        sources.resolve("plezy", app, "arm64-v8a")
+
+
+@respx.mock
+def test_disk_error_while_downloading_is_source_error(sources, monkeypatch):
+    url = "https://example.org/app.apk"
+    respx.get(url).respond(content=APK.read_bytes())
+
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("sword.sources.url.tempfile.mkstemp", full)
+    app = App(name="x", package="org.example.test", source=UrlSource(url=url))
+    with pytest.raises(SourceError, match="No space left"):
+        sources.resolve("x", app, "x86")

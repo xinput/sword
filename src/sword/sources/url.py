@@ -14,6 +14,14 @@ from .models import SourceError
 
 def download(client: httpx.Client, url: str, dest: Path, extract: str | None, headers: dict[str, str] | None = None):
     """GET `url` into `dest` (extracting a member if `extract`). Returns response headers, or None on 304."""
+    try:
+        return _download(client, url, dest, extract, headers)
+    except OSError as e:
+        # a full disk or a permission problem fails this step, not the whole run
+        raise SourceError(f"download of {url} failed: {e}") from e
+
+
+def _download(client: httpx.Client, url: str, dest: Path, extract: str | None, headers: dict[str, str] | None):
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=".dl.", suffix=".tmp")
     tmp = Path(tmp_name)

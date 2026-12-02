@@ -4,6 +4,7 @@ import logging
 import shutil
 import tarfile
 import zipfile
+import zlib
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
@@ -43,6 +44,14 @@ def _label(apk: APK) -> str:
 
 def extract_member(archive: Path, pattern: str, dest: Path) -> None:
     """Copy the first file whose basename matches the fnmatch `pattern` out of a .tar.gz or .zip."""
+    try:
+        _extract_member(archive, pattern, dest)
+    except (OSError, EOFError, tarfile.TarError, zipfile.BadZipFile, zlib.error) as e:
+        # a truncated download or a full disk fails this step, not the whole run
+        raise SourceError(f"cannot extract {pattern!r} from the downloaded archive: {e}") from e
+
+
+def _extract_member(archive: Path, pattern: str, dest: Path) -> None:
     if tarfile.is_tarfile(archive):
         with tarfile.open(archive) as tar:
             for member in tar:
