@@ -236,3 +236,10 @@ def test_scrypt_runs_at_most_two_at_once(monkeypatch):
     with ThreadPoolExecutor(8) as pool:
         assert all(pool.map(lambda _: auth.verify_password("x" * 12, stored), range(8)))
     assert peak == 2
+
+
+def test_empty_setup_code_file_accepts_nothing(tmp_path):
+    (tmp_path / "setup-code").write_text("\n")
+    assert not setup_code_valid(tmp_path, "")
+    new_setup_code(tmp_path)
+    assert not setup_code_valid(tmp_path, "")

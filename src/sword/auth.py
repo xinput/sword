@@ -229,6 +229,8 @@ def setup_code_valid(data_dir: Path, code: str) -> bool:
         stored = setup_code_path(data_dir).read_text().strip()
     except OSError:
         return False
+    if not stored or not code:  # an empty (truncated) file must not accept an empty code
+        return False
     return hmac.compare_digest(stored.encode(), code.encode())
 
 
