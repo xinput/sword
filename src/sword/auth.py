@@ -1,10 +1,14 @@
 """Single-admin login: scrypt password hashes, hashed session and API tokens, first-start setup code."""
 
+import argparse
 import base64
+import getpass
 import hashlib
 import hmac
 import os
 import secrets
+import string
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -12,7 +16,8 @@ from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from sword.db import Admin, AuthSession
+from sword.db import Admin, AuthSession, init_db
+from sword.settings import Settings
 
 SESSION_DAYS = 30
 REFRESH_AFTER = timedelta(hours=1)
@@ -222,3 +227,77 @@ def setup_code_valid(data_dir: Path, code: str) -> bool:
 
 def clear_setup_code(data_dir: Path) -> None:
     setup_code_path(data_dir).unlink(missing_ok=True)
+
+
+RANDOM_PASSWORD_LENGTH = 20
+
+
+def _fail(message: str) -> int:
+    print(f"error: {message}", file=sys.stderr)
+    return 1
+
+
+def _read_password(random: bool) -> tuple[str, bool]:
+    """The new password and whether it was generated (and so has to be shown)."""
+    if random:
+        alphabet = string.ascii_letters + string.digits
+        return "".join(secrets.choice(alphabet) for _ in range(RANDOM_PASSWORD_LENGTH)), True
+    first = getpass.getpass("New password: ")
+    if getpass.getpass("Repeat password: ") != first:
+        raise PasswordError("Passwords do not match")
+    return first, False
+
+
+def _set_password(store: AuthStore, data_dir: Path, args: argparse.Namespace) -> int:
+    password, generated = _read_password(args.random)
+    check_password_rules(password)
+    if store.claimed():
+        store.set_password(password)
+        action = "Password changed"
+    else:
+        username = (args.username or input("Username [admin]: ")).strip() or "admin"
+        if not store.create_admin(username, password):
+            return _fail("an admin was created concurrently; run the command again")
+        clear_setup_code(data_dir)
+        action = f"Admin '{username}' created"
+    store.end_sessions()
+    store.revoke_api_token()
+    print(f"{action}. All sessions ended and the API token revoked.")
+    if generated:
+        print(f"Password: {password}")
+    return 0
+
+
+def _logout_all(store: AuthStore) -> int:
+    if not store.claimed():
+        return _fail("no admin exists yet")
+    count = store.end_sessions()
+    store.revoke_api_token()
+    print(f"Ended {count} session(s) and revoked the API token. The password is unchanged.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m sword.auth", description="Sword admin recovery")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sp = sub.add_parser("set-password", help="set the admin password (creates the admin if none exists)")
+    sp.add_argument("--username", help="admin name when creating it (default: prompt, else 'admin')")
+    sp.add_argument("--random", action="store_true", help="generate and print a 20-character password")
+    sub.add_parser("logout-all", help="end every session and revoke the API token")
+    args = parser.parse_args(argv)
+
+    settings = Settings()
+    sm = init_db(settings.db_path)
+    try:
+        store = AuthStore(sm)
+        if args.command == "set-password":
+            return _set_password(store, settings.data_dir, args)
+        return _logout_all(store)
+    except PasswordError as exc:
+        return _fail(str(exc))
+    finally:
+        sm.kw["bind"].dispose()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
