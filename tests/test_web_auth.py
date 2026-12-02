@@ -185,3 +185,15 @@ def test_untrusted_forwarded_for_warns_once(anon_claimed, caplog):
     for _ in range(2):
         anon_claimed.get("/healthz", headers={"X-Forwarded-For": "9.9.9.9"})
     assert caplog.text.count("FORWARDED_ALLOW_IPS") == 1
+
+
+def test_authenticated_responses_not_cached(make_client):
+    c = make_client()
+    assert c.get("/devices").headers["cache-control"] == "private, no-store"
+    assert c.get("/manifest.webmanifest").headers.get("cache-control") != "private, no-store"  # allowlisted
+    assert c.get("/static/sword.css").headers.get("cache-control") != "private, no-store"
+
+
+def test_route_cache_control_kept(make_client):
+    c = make_client()
+    assert c.post("/account/token").headers["cache-control"] == "no-store"

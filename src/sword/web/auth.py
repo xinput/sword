@@ -1,17 +1,18 @@
 """Deny-by-default login gate: every path outside a short allowlist needs the API token or a session cookie.
 
 Pure ASGI (SSE responses must not be buffered); it runs inside `Guard`. How the request was authenticated is left in
-`scope["state"]["auth"]` ("session" or "token"), so account routes can refuse the API token.
+`scope["state"]["auth"]` ("session" or "token"), so account routes can refuse the API token. Authenticated responses
+get `Cache-Control: private, no-store` unless the route set its own, so no shared or disk cache keeps them.
 """
 
 import logging
 from urllib.parse import quote
 
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.requests import Request, cookie_parser
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 try:
     from starlette._utils import get_route_path  # what Starlette's router matches on: root_path stripped
@@ -124,7 +125,15 @@ class AuthGate:
         kind, claimed = await run_in_threadpool(_check, app_state.auth, _bearer(headers), _cookie(headers))
         if kind is not None:
             scope.setdefault("state", {})["auth"] = kind
-            await self.app(scope, receive, send)
+
+            async def send_no_store(message: Message) -> None:
+                if message["type"] == "http.response.start":  # headers only: streamed bodies pass untouched
+                    headers = MutableHeaders(scope=message)
+                    if "cache-control" not in headers:
+                        headers["Cache-Control"] = "private, no-store"
+                await send(message)
+
+            await self.app(scope, receive, send_no_store)
             return
         await self._refuse(scope, headers, "/login" if claimed else "/setup")(scope, receive, send)
 
