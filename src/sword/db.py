@@ -10,11 +10,11 @@ from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Tex
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 Trigger = Literal["schedule", "manual"]
-Kind = Literal["apply", "plan", "backup", "restore"]
+Kind = Literal["plan", "check", "apply", "backup", "restore", "rollback"]
 RunStatus = Literal["running", "ok", "changed", "partial", "failed", "unreachable", "aborted"]
 StepStatus = Literal["ok", "skipped", "failed", "planned"]
 
-_BACKUP_NAME = re.compile(r"^\d{8}-\d{6}\.txt$")
+_BACKUP_NAME = re.compile(r"^\d{8}-\d{6}Z?\.txt$")
 
 
 def _now() -> datetime:

@@ -3,7 +3,7 @@
 import os
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sword.adb import Adb, FakeAdb
@@ -23,6 +23,16 @@ class BackupData:
     disabled: frozenset[str]
     home: str | None
     settings: dict[tuple[str, str], str]
+
+
+def backup_name(when: datetime) -> str:
+    """`20261202-051500Z.txt`: UTC, so names sort in time order across DST changes (a naive `when` counts as UTC).
+
+    Older backups are named in local time without the `Z`.
+    """
+    if when.tzinfo is not None:
+        when = when.astimezone(UTC)
+    return f"{when.strftime('%Y%m%d-%H%M%S')}Z.txt"
 
 
 def _check_name(device_name: str) -> None:
@@ -57,7 +67,7 @@ def write_backup(
 
     d = backups_dir / device_name
     d.mkdir(parents=True, exist_ok=True)
-    target = d / f"{(now or datetime.now()).strftime('%Y%m%d-%H%M%S')}.txt"
+    target = d / backup_name(now or datetime.now(UTC))
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".backup-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
