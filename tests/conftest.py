@@ -54,3 +54,21 @@ def make_client(tmp_settings: Settings):
     for c in stack:
         c.app.state.sword.manager.shutdown(wait=True)  # let run threads release their DB connections
         c.__exit__(None, None, None)
+
+
+class FakeClock:
+    """Callable returning a float; `advance(seconds)` moves it forward."""
+
+    def __init__(self, start: float = 1000.0):
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
