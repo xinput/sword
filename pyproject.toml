@@ -3,6 +3,8 @@ name = "sword"
 version = "0.1.25"
 description = "S.W.O.R.D.: manage Android TV devices over ADB from a web UI"
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 authors = [
     { name = "xinput", email = "xinput@proton.me" }
 ]

@@ -588,6 +588,8 @@ dispatches the image build. Never bump the version by hand.
 
 ## Credits and license
 
+S.W.O.R.D. is free software under the [GNU General Public License v3.0](LICENSE) or later.
+
 - The Shield debloat and protected-package lists in `examples/` build on
   [CleanYourTV](https://github.com/Gathin23/cleanyourtv) (MIT).
 - Fonts: Inter, Space Grotesk and JetBrains Mono, self-hosted under the SIL Open Font License
