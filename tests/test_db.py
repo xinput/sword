@@ -158,3 +158,4 @@ def test_engine_waits_for_the_write_lock(tmp_path):
         assert raw.cursor().execute("PRAGMA busy_timeout").fetchone()[0] == 30000
     finally:
         raw.close()
+        engine.dispose()  # an undisposed pool leaves the connection for GC; CI runs with -W error
