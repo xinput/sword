@@ -7,13 +7,14 @@ from datetime import UTC, datetime
 from typing import Annotated
 from urllib.parse import unquote, urlsplit
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 
 from sword.auth import COOKIE, SESSION_DAYS, PasswordError, check_password_rules, clear_setup_code, setup_code_valid
 from sword.db import LogRow
-from sword.web.auth import session_token
-from sword.web.deps import AppState, get_state, templates
+from sword.web.auth import auth_kind, session_token
+from sword.web.deps import AppState, get_state, redirect, templates
+from sword.web.routes_config import _page as system_page
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -37,8 +38,12 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _cookie_secure(request: Request) -> bool:
+    return get_state(request).settings.secure_cookies == "true" or request.url.scheme == "https"
+
+
 def set_session_cookie(response: Response, request: Request, token: str) -> None:
-    secure = get_state(request).settings.secure_cookies == "true" or request.url.scheme == "https"
+    secure = _cookie_secure(request)
     response.set_cookie(
         COOKIE,
         token,
@@ -119,6 +124,7 @@ def login(
     wait = state.limiter.retry_after(ip)
     if wait > 0:
         return _throttled(request, "login.html", wait, **ctx)
+    username = username.strip()
     if not state.auth.check_login(username, password):
         _failed(state, ip)
         return _page(request, "login.html", 401, error="Wrong username or password.", **ctx)
@@ -173,5 +179,62 @@ def logout(request: Request) -> Response:
     if token is not None:
         get_state(request).auth.end_session(token)
     resp = _redirect("/login")
-    resp.delete_cookie(COOKIE, path="/")
+    resp.delete_cookie(COOKIE, path="/", secure=_cookie_secure(request), httponly=True, samesite="lax")
     return resp
+
+
+def require_session(request: Request) -> str:
+    """The session token; 403 for a request that came with the API token (anonymous ones never get here)."""
+    token = session_token(request)
+    if token is None or auth_kind(request) != "session":
+        raise HTTPException(403, "this needs a login session, not the API token")
+    return token
+
+
+@router.post("/account/password")
+def change_password(
+    request: Request,
+    token: Annotated[str, Depends(require_session)],
+    current: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
+    password2: Annotated[str, Form()] = "",
+) -> Response:
+    state = get_state(request)
+    ip = client_ip(request)
+    wait = state.limiter.retry_after(ip)
+    if wait > 0:
+        seconds = max(1, math.ceil(wait))
+        resp = system_page(request, 429, [f"Too many attempts. Try again in {seconds} seconds."])
+        resp.headers["Retry-After"] = str(seconds)
+        return _no_store(resp)
+    admin = state.auth.admin()
+    if admin is None or not state.auth.check_login(admin.username, current):
+        _failed(state, ip)
+        return _no_store(system_page(request, 400, ["The current password is wrong."]))
+    state.limiter.succeeded(ip)
+    if password != password2:
+        return _no_store(system_page(request, 400, ["The new passwords do not match."]))
+    try:
+        check_password_rules(password)
+    except PasswordError as e:
+        return _no_store(system_page(request, 400, [str(e)]))
+    state.auth.set_password(password, keep_session=token)
+    return _no_store(redirect("/system", "password changed; other sessions signed out"))
+
+
+@router.post("/account/logout-others")
+def logout_others(request: Request, token: Annotated[str, Depends(require_session)]) -> Response:
+    n = get_state(request).auth.end_sessions(except_token=token)
+    return _no_store(redirect("/system", f"signed out {n} other session{'' if n == 1 else 's'}"))
+
+
+@router.post("/account/token")
+def create_token(request: Request, _: Annotated[str, Depends(require_session)]) -> Response:
+    raw = get_state(request).auth.new_api_token()
+    return _no_store(system_page(request, new_token=raw))
+
+
+@router.post("/account/token/revoke")
+def revoke_token(request: Request, _: Annotated[str, Depends(require_session)]) -> Response:
+    get_state(request).auth.revoke_api_token()
+    return _no_store(redirect("/system", "API token revoked"))

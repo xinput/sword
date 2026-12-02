@@ -123,7 +123,7 @@ def test_setup_password_mismatch_and_short(anon, tmp_settings):
     r = anon.post("/setup", data=setup_form(code, pw2="different-password"))
     assert r.status_code == 400 and "do not match" in r.text
     r = anon.post("/setup", data=setup_form(code, pw="short"))
-    assert r.status_code == 400 and "12" in r.text
+    assert r.status_code == 400 and "Password must be 12 to 256 characters" in r.text
     assert not state(anon).auth.claimed()
 
 

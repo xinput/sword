@@ -7,6 +7,11 @@
     if (m && !confirm(m)) e.preventDefault();
   });
 
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-copy]");
+    if (b && navigator.clipboard) navigator.clipboard.writeText(b.dataset.copy).then(function () { b.textContent = "Copied"; });
+  });
+
   // close open menus on outside click or Escape
   document.addEventListener("click", function (e) {
     document.querySelectorAll("details.menu[open]").forEach(function (d) {
@@ -91,7 +96,16 @@
       live.scrollTop = live.scrollHeight;
     };
     es.addEventListener("end", function () { es.close(); location.reload(); });
-    es.onerror = function () { es.close(); };
+    var probed = false;
+    es.onerror = function () {
+      es.close();
+      if (probed) return;
+      probed = true;
+      // a dead login session ends the stream too: reload so the login redirect shows
+      fetch(location.href, { method: "HEAD", redirect: "manual" }).then(function (r) {
+        if (r.status === 401 || r.type === "opaqueredirect") location.reload();
+      }).catch(function () {});
+    };
   }
 
   // no zoom: iOS ignores user-scalable=no, so cancel pinch gestures here
