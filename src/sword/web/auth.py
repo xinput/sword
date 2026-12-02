@@ -13,6 +13,17 @@ from starlette.requests import Request, cookie_parser
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+try:
+    from starlette._utils import get_route_path  # what Starlette's router matches on: root_path stripped
+except ImportError:  # private helper; same logic if a Starlette release drops it
+
+    def get_route_path(scope: Scope) -> str:
+        path, root = scope["path"], scope.get("root_path", "")
+        if root and path.startswith(root) and path[len(root) : len(root) + 1] in ("/", ""):
+            return path[len(root) :]
+        return path
+
+
 from sword.auth import COOKIE, AuthStore
 
 log = logging.getLogger(__name__)
@@ -25,6 +36,19 @@ PUBLIC_PREFIXES = ("/static/",)
 
 def is_public(path: str) -> bool:
     return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
+
+
+def forwarded_untrusted(scope: Scope, headers: Headers) -> bool:
+    """True when the request carries X-Forwarded-For that uvicorn did not apply.
+
+    uvicorn keeps the header either way. For a trusted proxy it replaces `scope["client"]` with one of the
+    forwarded addresses; for an untrusted one the client stays the proxy's own address.
+    """
+    forwarded = headers.get("x-forwarded-for")
+    if forwarded is None:
+        return False
+    client = scope.get("client")
+    return client is None or client[0] not in {h.strip() for h in forwarded.split(",")}
 
 
 def auth_kind(request: Request) -> str | None:
@@ -78,15 +102,13 @@ class AuthGate:
             await send({"type": "websocket.close", "code": 1008})
             return
         headers = Headers(scope=scope)
-        if "x-forwarded-for" in headers and not self._warned_forwarded:
-            # uvicorn removes the header when it trusts the proxy, so seeing it means it did not
+        if not self._warned_forwarded and forwarded_untrusted(scope, headers):
             self._warned_forwarded = True
             log.warning(
                 "requests carry X-Forwarded-For from a proxy uvicorn does not trust: client IPs (and the login "
                 "slow-down) see the proxy's address; set FORWARDED_ALLOW_IPS to the proxy's IP"
             )
-        path = scope["path"]
-        if is_public(path):
+        if is_public(get_route_path(scope)):
             await self.app(scope, receive, send)
             return
 

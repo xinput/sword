@@ -153,6 +153,24 @@ def test_setup_code_logged_on_unclaimed_start(make_client, caplog, tmp_settings)
     assert code in caplog.text and "/setup" in caplog.text
 
 
+def test_trusted_forwarded_for_does_not_warn(anon_claimed, caplog):
+    # a trusted proxy: uvicorn set the client to a forwarded address but kept the header
+    from fastapi.testclient import TestClient
+
+    trusted = TestClient(anon_claimed.app, client=("9.9.9.9", 1))
+    assert trusted.get("/healthz", headers={"X-Forwarded-For": "9.9.9.9"}).status_code == 200
+    assert trusted.get("/healthz", headers={"X-Forwarded-For": "8.8.8.8, 9.9.9.9"}).status_code == 200
+    assert "FORWARDED_ALLOW_IPS" not in caplog.text
+
+
+def test_root_path_allowlist(anon_claimed):
+    from fastapi.testclient import TestClient
+
+    behind = TestClient(anon_claimed.app, root_path="/sword", follow_redirects=False)
+    assert behind.get("/sword/healthz").status_code == 200
+    assert behind.get("/sword/devices", headers={"Accept": "application/json"}).status_code == 401
+
+
 def test_untrusted_forwarded_for_warns_once(anon_claimed, caplog):
     for _ in range(2):
         anon_claimed.get("/healthz", headers={"X-Forwarded-For": "9.9.9.9"})

@@ -198,13 +198,13 @@ class AuthStore:
             return res.rowcount
 
 
-def _code_file(data_dir: Path) -> Path:
+def setup_code_path(data_dir: Path) -> Path:
     return data_dir / "setup-code"
 
 
 def new_setup_code(data_dir: Path) -> str:
     code = "".join(secrets.choice(SETUP_ALPHABET) for _ in range(10))
-    path = _code_file(data_dir)
+    path = setup_code_path(data_dir)
     path.unlink(missing_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as fh:
@@ -214,11 +214,11 @@ def new_setup_code(data_dir: Path) -> str:
 
 def setup_code_valid(data_dir: Path, code: str) -> bool:
     try:
-        stored = _code_file(data_dir).read_text().strip()
+        stored = setup_code_path(data_dir).read_text().strip()
     except OSError:
         return False
     return hmac.compare_digest(stored.encode(), code.encode())
 
 
 def clear_setup_code(data_dir: Path) -> None:
-    _code_file(data_dir).unlink(missing_ok=True)
+    setup_code_path(data_dir).unlink(missing_ok=True)

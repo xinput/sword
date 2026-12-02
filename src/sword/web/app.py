@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from sword import config as cfg
 from sword.adb import Adb, ensure_pubkey
-from sword.auth import AuthStore, new_setup_code
+from sword.auth import AuthStore, new_setup_code, setup_code_path
 from sword.config import Config, ConfigError, PlaystoreSource
 from sword.db import init_db
 from sword.devtools import files
@@ -87,7 +87,7 @@ def create_app(
             log.warning(
                 "sword is not set up yet: open /setup and enter the setup code %s (also in %s)",
                 code,
-                settings.data_dir / "setup-code",
+                setup_code_path(settings.data_dir),
             )
         holder: dict[str, AppState] = {}
         manager = RunManager(
