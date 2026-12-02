@@ -570,3 +570,21 @@ def test_parallel_version_writes_keep_every_entry(sources, monkeypatch):
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda i: sources._remember("versions.json", f"u{i}", str(i)), range(16)))
     assert len(json.loads((sources.cache_dir / "versions.json").read_text())) == 16
+
+
+@respx.mock
+def test_a_304_keeps_the_staging_file_from_being_pruned(sources):
+    # pruned staging file -> no conditional GET -> a full download of every URL source after each retention run
+    import os
+
+    url = "https://example.org/app.apk"
+    route = respx.get(url)
+    route.side_effect = [httpx.Response(200, content=APK.read_bytes(), headers={"ETag": '"abc"'}), httpx.Response(304)]
+    app = App(name="x", package="p.q", source=UrlSource(url=url))
+    sources.resolve("u", app, "x86")
+    path = sources._apk_path(url)
+    old = time.time() - 3 * 24 * 3600
+    os.utime(path, (old, old))
+    sources.resolve("u", app, "x86")
+    assert sources.prune_downloads() == 0
+    assert path.is_file()

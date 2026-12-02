@@ -138,7 +138,9 @@ class Sources:
                 return e.path
         path = self._apk_path(release.url)
         with self._url_lock(release.url):
-            if not path.exists():
+            if path.exists():
+                _touch(path)
+            else:
                 download(self.client, release.url, path, extract)
         return path
 
@@ -210,6 +212,7 @@ class Sources:
                 headers["If-Modified-Since"] = entry["last_modified"]
         resp_headers = download(self.client, url, path, source.extract, headers)
         if resp_headers is None:
+            _touch(path)  # still current: keep prune_downloads from deleting what the next 304 relies on
             return Release(app_id, entry["version"], url, None)
         version = apk_info(path).version_name
         entry = {
@@ -219,6 +222,14 @@ class Sources:
         }
         self._remember("urls.json", url, entry)
         return Release(app_id, version, url, None)
+
+
+def _touch(path: Path) -> None:
+    """Mark a staging file as in use; prune_downloads deletes those untouched for a day."""
+    try:
+        path.touch()
+    except OSError as e:
+        log.warning("cannot touch %s: %s", path.name, e)
 
 
 def _cache_url(entry: CacheEntry) -> str:
