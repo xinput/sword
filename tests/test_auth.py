@@ -127,6 +127,19 @@ def test_check_login_rehashes_weak_hash(store, sm):
     assert store.check_login("admin", "a" * 12)
 
 
+def test_rehash_does_not_undo_a_concurrent_password_change(store, monkeypatch):
+    store.create_admin("admin", "a" * 12)
+
+    def changed_meanwhile(stored):  # the password changes between the check and the rehash
+        store.set_password("n" * 12)
+        return True
+
+    monkeypatch.setattr(auth, "needs_rehash", changed_meanwhile)
+    assert store.check_login("admin", "a" * 12)
+    monkeypatch.undo()
+    assert store.check_login("admin", "n" * 12) and not store.check_login("admin", "a" * 12)
+
+
 def test_session_lifecycle_and_hash_only(store, sm):
     tok = store.new_session("UA", "1.2.3.4")
     assert store.session_valid(tok) and not store.session_valid(tok + "x")

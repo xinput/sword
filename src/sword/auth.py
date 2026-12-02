@@ -130,7 +130,12 @@ class AuthStore:
             return False
         if needs_rehash(stored):
             with self._sessions() as s:
-                s.execute(update(Admin).where(Admin.id == 1).values(password_hash=hash_password(password)))
+                # only if the hash is still the one just checked: a password change in between must not be undone
+                s.execute(
+                    update(Admin)
+                    .where(Admin.id == 1, Admin.password_hash == stored)
+                    .values(password_hash=hash_password(password))
+                )
                 s.commit()
         return True
 
