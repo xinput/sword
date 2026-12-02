@@ -444,8 +444,10 @@ def test_scheduled_check_skips_busy_device(mk):
     busy = m.start(req())
     assert fake.started["a"].wait(5)
     fake.gate("b").set()
-    ids = m.start_all("check", "schedule")
+    skipped: list[str] = []
+    ids = m.start_all("check", "schedule", skipped)
     assert len(ids) == 1 and row(sm, ids[0]).device == "b" and row(sm, ids[0]).kind == "check"
+    assert skipped == ["a"]
     with sm() as s:
         assert [r.id for r in s.scalars(select(Run).where(Run.device == "a"))] == [busy]
     fake.gates["a"].set()

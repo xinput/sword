@@ -543,6 +543,7 @@ def rollback_submit(
     if missing:
         # nothing to roll back there; refused before any skip entry is written or any run starts
         raise HTTPException(400, f"{app.name} is not installed on {', '.join(missing)}; an apply installs it")
+    new: list[str] = []
     if block:
         new = [
             v
@@ -551,6 +552,8 @@ def rollback_submit(
         ]
         new = list(dict.fromkeys(new))
         if new:
+            # written before the runs start: their config copy must already block it, or the re-read after the
+            # rollback reports the newer version as an update
             try:
                 st.update_config(lambda c: _add_skip(c, app_id, new))
             except ConfigError as e:
@@ -558,6 +561,12 @@ def rollback_submit(
     spec = RollbackSpec(app_id, target, bool(allow_data_loss))
     reqs = [RunRequest(kind="rollback", device=n, trigger="manual", rollback=spec) for n in names]
     ids, busy = st.manager.start_many(reqs)
+    if not ids and new:
+        # every device was busy: nothing rolled back, so nothing may stay blocked
+        try:
+            st.update_config(lambda c: _drop_skip(c, app_id, new))
+        except ConfigError:
+            log.exception("cannot take the rollback block of %s back out", app_id)
     msg = f"rolling {app_id} back to {chosen['version']} on {len(ids)} device(s)"
     if busy:
         msg += f"; busy, skipped: {', '.join(busy)}"
@@ -566,6 +575,11 @@ def rollback_submit(
 
 def _add_skip(c: Config, app_id: str, versions: list[str]) -> Config:
     c.apps[app_id].skip += [v for v in versions if v not in c.apps[app_id].skip]
+    return c
+
+
+def _drop_skip(c: Config, app_id: str, versions: list[str]) -> Config:
+    c.apps[app_id].skip = [v for v in c.apps[app_id].skip if v not in versions]
     return c
 
 

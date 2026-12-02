@@ -145,3 +145,16 @@ def test_kind_check_filter_shows_empty_checks(make_client) -> None:
     empty, full = seed_checks(client)
     r = client.get("/activity?kind=check")
     assert f'href="/runs/{empty}"' in r.text and f'href="/runs/{full}"' in r.text
+
+
+def test_run_all_reports_busy_devices(make_client) -> None:
+    client = make_client()
+    m = state(client).manager
+
+    def start_all(kind, trigger, busy=None):
+        busy.append("Lounge")
+        return [1]
+
+    m.start_all = start_all
+    client.post("/runs/all?kind=apply")
+    assert "busy, skipped: Lounge" in client.get("/activity").text

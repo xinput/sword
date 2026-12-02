@@ -145,11 +145,12 @@ class RunManager:
             self._spawn(self._notify, futures, kind)
         return ids, busy
 
-    def start_all(self, kind: str, trigger: str) -> list[int]:
+    def start_all(self, kind: str, trigger: str, busy: list[str] | None = None) -> list[int]:
         """Start one run per configured device, in parallel; one notification when all are done.
 
         A check skips a busy device (no run row, a log entry); a scheduled apply waits for it; a manual run skips it.
-        A device whose run cannot be started never holds back the others.
+        Skipped devices are appended to `busy` when given. A device whose run cannot be started never holds back
+        the others.
         """
         config = self.get_config()
         ids: list[int] = []
@@ -160,12 +161,16 @@ class RunManager:
             if kind == "check":
                 if not self._lock(device.name).acquire(blocking=False):
                     self._note("warn", device.name, f"{trigger} check skipped: a run is active on {device.name}")
+                    if busy is not None:
+                        busy.append(device.name)
                     continue
                 held = True
             try:
                 run_id, future = self._submit(req, held)
             except RunBusy as e:
                 log.warning("%s", e)
+                if busy is not None:
+                    busy.append(device.name)
                 continue
             except Exception:
                 log.exception("cannot start the %s run on %s", kind, device.name)

@@ -54,8 +54,12 @@ def runs(
 def run_all(request: Request, kind: Annotated[str, Query()], _: Annotated[Config, Depends(require_config)]) -> Response:
     if kind not in ("plan", "apply", "check"):
         raise HTTPException(400, "kind must be plan, apply or check")
-    ids = get_state(request).manager.start_all(kind, "manual")
-    return redirect("/activity", f"started {len(ids)} {kind} run{'s' if len(ids) != 1 else ''}")
+    busy: list[str] = []
+    ids = get_state(request).manager.start_all(kind, "manual", busy)
+    msg = f"started {len(ids)} {kind} run{'s' if len(ids) != 1 else ''}"
+    if busy:
+        msg += f"; busy, skipped: {', '.join(busy)}"
+    return redirect("/activity", msg)
 
 
 @router.get("/runs/{run_id}")

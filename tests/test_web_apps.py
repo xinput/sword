@@ -602,6 +602,14 @@ def test_rollback_submit_busy_device_reported(rb) -> None:
     assert "Study" in page.text and "busy" in page.text
 
 
+def test_rollback_with_every_device_busy_blocks_nothing(rb) -> None:
+    # nothing rolled back, so the newer version must stay installable
+    patch_start(rb, busy={"Lounge", "Study"})
+    r = rb.post("/apps/smarttube/rollback", data={"target": "29.0", "device": ["Lounge", "Study"], "block": "1"})
+    assert r.status_code == 303
+    assert yaml.safe_load(state(rb).settings.config_path.read_text())["apps"]["smarttube"].get("skip", []) == []
+
+
 def test_rollback_submit_rejects_unknown_target(rb) -> None:
     calls = patch_start(rb)
     for target in (
