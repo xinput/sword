@@ -109,6 +109,8 @@ for a one-time setup code. Read it from the log:
 docker logs sword 2>&1 | grep "setup code"
 ```
 
+<img src="docs/screenshots/setup.png" alt="Setup page asking for the one-time code" width="560">
+
 Enter the code, pick a username and a password of at least 12 characters, and you are logged in. The code only
 works once. It proves that you control the host, so nobody else on your network can claim the install first.
 
