@@ -557,7 +557,7 @@ def test_rollback_sends_summary_notification(mk):
 
 def test_scheduled_check_failure_is_notified(mk, noticed):
     # a failed check records no drift state, so without this a device can fail every night unnoticed
-    make, fake, spy, sm, _ = mk
+    make, fake, spy, _sm, _ = mk
     m = make()
     fake.gate("a").set()
     fake.gate("b").set()
@@ -570,7 +570,7 @@ def test_scheduled_check_failure_is_notified(mk, noticed):
 
 
 def test_manual_check_failure_is_not_notified(mk, noticed):
-    make, fake, spy, sm, _ = mk
+    make, fake, spy, _sm, _ = mk
     m = make()
     fake.gate("a").set()
     fake.status = {"a": "failed"}
@@ -598,7 +598,7 @@ def test_skipped_scheduled_check_is_logged(mk):
 
 
 def test_start_all_survives_one_device_failing_to_start(mk, monkeypatch):
-    make, fake, spy, sm, _ = mk
+    make, fake, _spy, sm, _ = mk
     m = make()
     fake.gate("a").set()
     fake.gate("b").set()
