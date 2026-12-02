@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from sword import config as cfg
 from sword.adb import Adb, ensure_pubkey
+from sword.auth import AuthStore, new_setup_code
 from sword.config import Config, ConfigError, PlaystoreSource
 from sword.db import init_db
 from sword.devtools import files
@@ -32,8 +33,10 @@ from sword.web import (
     routes_runs,
     routes_settings,
 )
+from sword.web.auth import AuthGate
 from sword.web.deps import WEB_DIR, AppState, ConfigInvalid, render
 from sword.web.guard import Guard, parse_hosts
+from sword.web.limiter import LoginLimiter
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +81,14 @@ def create_app(
             _migrate_v1_cache(real_sources, settings.cache_dir, config)
 
         sessions = init_db(settings.db_path)
+        auth = AuthStore(sessions)
+        if not auth.claimed():
+            code = new_setup_code(settings.data_dir)
+            log.warning(
+                "sword is not set up yet: open /setup and enter the setup code %s (also in %s)",
+                code,
+                settings.data_dir / "setup-code",
+            )
         holder: dict[str, AppState] = {}
         manager = RunManager(
             lambda: holder["state"].config,  # type: ignore[arg-type,return-value]
@@ -88,7 +99,9 @@ def create_app(
             notifier_factory or notifier_from_config,
         )
         scheduler = Scheduler(manager, lambda: holder["state"].config)  # type: ignore[arg-type,return-value]
-        state = AppState(settings, config, config_error, manager, scheduler, sessions, real_sources)
+        state = AppState(
+            settings, config, config_error, manager, scheduler, sessions, real_sources, auth, LoginLimiter()
+        )
         holder["state"] = state
         app.state.sword = state
 
@@ -108,6 +121,8 @@ def create_app(
     allowed_hosts = parse_hosts(settings.allowed_hosts)
     if "*" in allowed_hosts:
         log.warning("SWORD_ALLOWED_HOSTS is not set: any host name is accepted, which allows DNS rebinding")
+    # the last middleware added is the outermost: Guard must run before the login gate
+    app.add_middleware(AuthGate)
     app.add_middleware(Guard, allowed_hosts=allowed_hosts)
     app.state.settings = settings
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")

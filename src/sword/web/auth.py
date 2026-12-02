@@ -1,0 +1,115 @@
+"""Deny-by-default login gate: every path outside a short allowlist needs the API token or a session cookie.
+
+Pure ASGI (SSE responses must not be buffered); it runs inside `Guard`. How the request was authenticated is left in
+`scope["state"]["auth"]` ("session" or "token"), so account routes can refuse the API token.
+"""
+
+import logging
+from urllib.parse import quote
+
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
+from starlette.requests import Request, cookie_parser
+from starlette.responses import PlainTextResponse, RedirectResponse, Response
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from sword.auth import COOKIE, AuthStore
+
+log = logging.getLogger(__name__)
+
+PUBLIC_PATHS = frozenset(
+    {"/login", "/setup", "/healthz", "/manifest.webmanifest", "/sw.js", "/offline", "/favicon.ico"}
+)
+PUBLIC_PREFIXES = ("/static/",)
+
+
+def is_public(path: str) -> bool:
+    return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
+
+
+def auth_kind(request: Request) -> str | None:
+    """How the middleware authenticated this request: "session", "token" or None."""
+    return request.scope.get("state", {}).get("auth")
+
+
+def session_token(request: Request) -> str | None:
+    """The raw session token of a request authenticated by its session cookie, else None."""
+    return request.cookies.get(COOKIE) if auth_kind(request) == "session" else None
+
+
+def is_navigation(headers: Headers) -> bool:
+    """A top-level browser page load or plain form submit (as opposed to fetch, htmx, SSE or a script)."""
+    mode = headers.get("sec-fetch-mode")
+    if mode is not None:
+        return mode == "navigate"
+    return "text/html" in headers.get("accept", "") and "hx-request" not in headers
+
+
+def _bearer(headers: Headers) -> str | None:
+    scheme, _, token = headers.get("authorization", "").partition(" ")
+    token = token.strip()
+    return token if scheme.lower() == "bearer" and token else None
+
+
+def _cookie(headers: Headers) -> str | None:
+    # the parser behind `request.cookies`, so the middleware and `session_token` read the same value
+    return cookie_parser(headers.get("cookie", "")).get(COOKIE) or None
+
+
+def _check(auth: AuthStore, bearer: str | None, cookie: str | None) -> tuple[str | None, bool]:
+    """(auth kind or None, claimed). Blocking DB calls: run in a worker thread."""
+    if bearer is not None and auth.api_token_valid(bearer):
+        return "token", True
+    if cookie is not None and auth.session_valid(cookie):
+        return "session", True
+    return None, auth.claimed()
+
+
+class AuthGate:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self._warned_forwarded = False
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":  # no websocket route checks credentials yet: refuse rather than let it through
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        headers = Headers(scope=scope)
+        if "x-forwarded-for" in headers and not self._warned_forwarded:
+            # uvicorn removes the header when it trusts the proxy, so seeing it means it did not
+            self._warned_forwarded = True
+            log.warning(
+                "requests carry X-Forwarded-For from a proxy uvicorn does not trust: client IPs (and the login "
+                "slow-down) see the proxy's address; set FORWARDED_ALLOW_IPS to the proxy's IP"
+            )
+        path = scope["path"]
+        if is_public(path):
+            await self.app(scope, receive, send)
+            return
+
+        app_state = getattr(scope["app"].state, "sword", None)
+        if app_state is None:  # lifespan has not run: fail closed
+            await PlainTextResponse("not ready", status_code=503)(scope, receive, send)
+            return
+
+        kind, claimed = await run_in_threadpool(_check, app_state.auth, _bearer(headers), _cookie(headers))
+        if kind is not None:
+            scope.setdefault("state", {})["auth"] = kind
+            await self.app(scope, receive, send)
+            return
+        await self._refuse(scope, headers, "/login" if claimed else "/setup")(scope, receive, send)
+
+    @staticmethod
+    def _refuse(scope: Scope, headers: Headers, target: str) -> Response:
+        if is_navigation(headers):
+            url = target
+            if target == "/login" and scope["method"] == "GET":
+                query = scope.get("query_string", b"").decode("latin-1")
+                url += "?next=" + quote(scope["path"] + ("?" + query if query else ""), safe="")
+            return RedirectResponse(url, status_code=303)
+        if "hx-request" in headers:
+            return PlainTextResponse("login required", status_code=401, headers={"HX-Redirect": target})
+        return PlainTextResponse("login required", status_code=401)

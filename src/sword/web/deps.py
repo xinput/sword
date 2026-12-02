@@ -17,11 +17,13 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, sessionmaker
 
 from sword import config as cfg
+from sword.auth import AuthStore
 from sword.config import Config, ConfigError
 from sword.runs import RunManager
 from sword.scheduler import Scheduler
 from sword.settings import Settings
 from sword.web import labels
+from sword.web.limiter import LoginLimiter
 
 WEB_DIR = Path(__file__).parent
 APP_VERSION = version("sword")  # versions the static URLs and the service worker cache
@@ -99,6 +101,8 @@ class AppState:
     scheduler: Scheduler
     sessions: sessionmaker[Session]
     sources: Any
+    auth: AuthStore
+    limiter: LoginLimiter
     catalog_cache: CatalogCache = field(default_factory=CatalogCache)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 

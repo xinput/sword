@@ -64,7 +64,7 @@ def test_startup_migrates_v1_cache_once(tmp_settings: Settings) -> None:
         assert len(sources.cache.entries("t")) == 1
 
 
-def test_shutdown_waits_for_notification_waiters(tmp_settings: Settings, monkeypatch) -> None:
+def test_shutdown_waits_for_notification_waiters(tmp_settings: Settings, login, monkeypatch) -> None:
     # the lifespan disposes the DB engine right after shutting the manager down: it must join the
     # notification waiters first, or a run finishing during a restart loses its notification
     import threading
@@ -107,6 +107,7 @@ def test_shutdown_waits_for_notification_waiters(tmp_settings: Settings, monkeyp
 
     app = create_app(tmp_settings, adb=FakeAdb(), notifier_factory=lambda c: SlowNotifier())
     with TestClient(app) as client:
+        login(client)
         r = client.post("/devices/a/run?kind=apply", follow_redirects=False)
         assert r.status_code == 303, r.text
         assert started.wait(5)

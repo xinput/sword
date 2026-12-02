@@ -99,8 +99,10 @@ PULL = """async (dy) => {
 }"""
 
 
-def test_phone_pull_to_reload(browser: Browser, live_url: str) -> None:
+def test_phone_pull_to_reload(browser: Browser, live_server) -> None:
+    live_url, cookie = live_server
     ctx = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    ctx.add_cookies([cookie])
     page = ctx.new_page()
     page.goto(f"{live_url}/devices")
     page.wait_for_load_state("networkidle")

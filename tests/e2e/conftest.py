@@ -12,6 +12,7 @@ import uvicorn
 import yaml
 
 from sword.adb import FakeAdb
+from sword.auth import COOKIE
 from sword.devtools.dashboard import SECTIONS
 from sword.devtools.packages import LIST_SECTIONS
 from sword.settings import Settings
@@ -136,7 +137,8 @@ def make_adb() -> FakeAdb:
 
 
 @pytest.fixture
-def live_url(tmp_path: Path):
+def live_server(tmp_path: Path):
+    """A running sword with an admin account: yields (base URL, session cookie for Playwright's `add_cookies`)."""
     settings = Settings(data_dir=tmp_path, adb_key_file=tmp_path / "adbkey")
     # The example config minus app installs: no network sources in the e2e run, so only disable/uninstall/settings steps remain.
     cfg = yaml.safe_load((ROOT / "examples/config.shield.yaml").read_text())
@@ -162,6 +164,17 @@ def live_url(tmp_path: Path):
             server.should_exit = True
             raise RuntimeError("server did not start")
         time.sleep(0.05)
-    yield url
+    auth = app.state.sword.auth
+    auth.create_admin("admin", "test-password-123")
+    cookie = {"name": COOKIE, "value": auth.new_session("e2e", "127.0.0.1"), "url": url}
+    yield url, cookie
     server.should_exit = True
     thread.join(timeout=10)
+
+
+@pytest.fixture
+def live_url(live_server, context) -> str:
+    """Base URL of a running sword; the test's browser context is logged in."""
+    url, cookie = live_server
+    context.add_cookies([cookie])
+    return url
