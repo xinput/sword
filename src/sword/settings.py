@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     github_token: str | None = Field(None, validation_alias=AliasChoices("github_token", "GITHUB_TOKEN"))
     retention_days: int = Field(180, validation_alias=AliasChoices("retention_days", "SWORD_RETENTION_DAYS"))
     keep_backups: int = Field(50, validation_alias=AliasChoices("keep_backups", "SWORD_KEEP_BACKUPS"))
+    # Host names the web UI answers to (comma-separated, `.example.com` includes subdomains). `*` answers any
+    # name, which leaves sword open to DNS rebinding; see sword.web.guard.
+    allowed_hosts: str = Field("*", validation_alias=AliasChoices("allowed_hosts", "SWORD_ALLOWED_HOSTS"))
 
     @property
     def config_path(self) -> Path:

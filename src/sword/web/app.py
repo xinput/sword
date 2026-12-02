@@ -33,6 +33,7 @@ from sword.web import (
     routes_settings,
 )
 from sword.web.deps import WEB_DIR, AppState, ConfigInvalid, render
+from sword.web.guard import Guard, parse_hosts
 
 log = logging.getLogger(__name__)
 
@@ -104,6 +105,10 @@ def create_app(
             sessions.kw["bind"].dispose()
 
     app = FastAPI(title="S.W.O.R.D.", lifespan=lifespan)
+    allowed_hosts = parse_hosts(settings.allowed_hosts)
+    if "*" in allowed_hosts:
+        log.warning("SWORD_ALLOWED_HOSTS is not set: any host name is accepted, which allows DNS rebinding")
+    app.add_middleware(Guard, allowed_hosts=allowed_hosts)
     app.state.settings = settings
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
     app.include_router(routes_devices.router)

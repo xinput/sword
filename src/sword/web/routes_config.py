@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from sword import config as cfg
 from sword.config import PROTECTED_FLOOR, Config, ConfigError, Ntfy
+from sword.notify import TOKEN_ENV_PREFIX, token_env_allowed
 from sword.web.deps import get_state, moved, redirect, render, require_config
 
 log = logging.getLogger(__name__)
@@ -105,6 +106,8 @@ def save_ntfy(
         return _page(
             request, 400, [f"token variable name {token_env!r} is not a valid environment variable name"], form
         )
+    if url and not token_env_allowed(token_env):
+        return _page(request, 400, [f"token variable name {token_env!r} must start with {TOKEN_ENV_PREFIX}"], form)
 
     def apply(c: Config) -> Config:
         c.ntfy = Ntfy(url=url, token_env=token_env) if url else None  # type: ignore[arg-type]

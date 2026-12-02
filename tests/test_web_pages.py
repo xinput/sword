@@ -745,17 +745,18 @@ def test_schedule_invalid_is_400_and_unchanged(make_client) -> None:
 
 
 def test_ntfy_save_and_token_never_shown(make_client, monkeypatch) -> None:
-    monkeypatch.setenv("TOPSECRET_ENV", "tok-value-123")
+    monkeypatch.setenv("NTFY_TOPSECRET", "tok-value-123")
     client = make_client()
-    r = client.post("/config/ntfy", data={"url": "https://ntfy.example/topic", "token_env": "TOPSECRET_ENV"})
+    r = client.post("/config/ntfy", data={"url": "https://ntfy.example/topic", "token_env": "NTFY_TOPSECRET"})
     assert r.status_code == 303
     assert str(state(client).config.ntfy.url) == "https://ntfy.example/topic"
-    assert state(client).config.ntfy.token_env == "TOPSECRET_ENV"
+    assert state(client).config.ntfy.token_env == "NTFY_TOPSECRET"
     page = client.get("/system").text
-    assert "TOPSECRET_ENV" in page and "tok-value-123" not in page
+    assert "NTFY_TOPSECRET" in page and "tok-value-123" not in page
     assert "tok-value-123" not in config_text(client).decode()
     assert client.post("/config/ntfy", data={"url": "not a url", "token_env": "X"}).status_code == 400
     assert client.post("/config/ntfy", data={"url": "https://a.b/c", "token_env": "bad name"}).status_code == 400
+    assert client.post("/config/ntfy", data={"url": "https://a.b/c", "token_env": "GITHUB_TOKEN"}).status_code == 400
     client.post("/config/ntfy", data={"url": "", "token_env": "X"})
     assert state(client).config.ntfy is None
 

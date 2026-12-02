@@ -58,8 +58,20 @@ def summarize(results: dict[str, str]) -> tuple[str, str, Priority] | None:
     return title, body, "high" if failed else "low"
 
 
+TOKEN_ENV_PREFIX = "NTFY_"
+
+
+def token_env_allowed(name: str) -> bool:
+    """The config names the token variable, so it must not name another secret (GITHUB_TOKEN) to send it away."""
+    return name.startswith(TOKEN_ENV_PREFIX)
+
+
 def notifier_from_config(config: Config) -> Notifier | None:
     if config.ntfy is None:
         return None
-    token = os.environ.get(config.ntfy.token_env) or None
+    token = None
+    if token_env_allowed(config.ntfy.token_env):
+        token = os.environ.get(config.ntfy.token_env) or None
+    else:
+        log.warning("ntfy.token_env must start with %s; sending without a token", TOKEN_ENV_PREFIX)
     return Notifier(str(config.ntfy.url), token, httpx.Client(timeout=10))
