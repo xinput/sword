@@ -1,25 +1,197 @@
 # S.W.O.R.D.
 
-Web app that manages Android TV devices over ADB: inspect a device, plan and apply a desired state (apps, settings,
-disabled packages), and back up and restore apps and settings. The desired state lives in one YAML file that you
-edit in the UI.
+S.W.O.R.D. is a self-hosted web app that keeps a fleet of Android TV devices (NVIDIA Shield, Chromecast with Google
+TV and other Android TV boxes) in the state you want, over ADB on your network: which apps are installed and kept up
+to date, which preinstalled apps are disabled, which settings, keyboard and launcher are set.
 
-S.W.O.R.D. has a built-in login with one admin account. For exposure to the internet, put it behind a reverse proxy
-with TLS (HTTPS); the proxy is not needed for authentication any more. sword refuses changes sent from other web
-sites (CSRF), and answers only the host names in `SWORD_ALLOWED_HOSTS` once that is set. See [Login](#login).
+*Describe your TVs once. Plan, apply, check, roll back.*
 
-## Features (v1)
+## Why
 
-- Device overview with current state read over ADB.
-- Plan and apply: preview every change before it runs, with live progress.
-- Backups and restore per device, with retention.
-- Device tools: live view, package explorer and file browser per device (see below).
-- Scheduled runs (cron expression in the config) and optional ntfy notifications.
-- App updates force-stop the app first; configured runtime permissions are granted and kept.
-- App releases fetched from GitHub, cached for one hour.
-- Versioned APK cache, blocked app versions and rollback to an older version (see below).
-- YAML config editor with validation, atomic save and `.bak` copy. A first start creates an empty config.
-- Dark, phone-friendly web UI that installs as an app (PWA, see below).
+Android TV boxes drift. A firmware update re-enables the bloat you disabled, a sideloaded app needs updating by hand
+on every box, the keyboard switches back, the launcher you picked loses to the stock one. Fixing that over `adb shell`
+on three TVs, again after every update, gets old.
+
+S.W.O.R.D. keeps the desired state in one YAML file, organised in profiles that devices share. It reads each device,
+shows exactly what it would change, and changes only that, with a backup first and live progress. A schedule applies
+the profile weekly, drift checks tell you (optionally through ntfy) when a device no longer matches, and sideloaded
+apps are updated from GitHub releases or a URL, with rollback to an older version when a release breaks something.
+
+It grew out of a shell script for a few NVIDIA Shields and still reads that script's backups.
+
+## Features
+
+- **Profiles:** apps to install, packages to disable or uninstall, Android settings (`global`, `secure`, `system`),
+  keyboard and launcher. Child profiles change a shared profile without copying it.
+- **Plan and apply:** a preview of every step before anything runs, live progress, a backup of the device before the
+  first change, and restore from any backup.
+- **Sideloaded apps:** latest release from GitHub (asset patterns per ABI, archives supported) or a direct URL, a
+  versioned APK cache, blocked versions and rollback. Runtime permissions are granted and kept; a running app is
+  force-stopped before it is updated, so it cannot lose its settings mid-write.
+- **Schedules and drift checks:** a cron schedule for applies, a separate one for read-only checks, and ntfy messages
+  for drift, updates and unreachable devices.
+- **Device tools:** a live view (foreground app, RAM, storage, Wi-Fi, temperatures), a package explorer with launch,
+  force-stop and debloat choices, and a file browser for `/sdcard` with upload and download.
+- **Config editor:** forms for profiles, apps and devices, plus import and export of the YAML file. Every save is
+  validated, atomic and keeps a `.bak` copy.
+- **Login:** one admin account, claimed on first start with a one-time code; API token for scripts; CSRF and
+  DNS-rebinding protection.
+- **Installable web app:** dark, phone-friendly UI that installs on a phone or desktop (PWA).
+- **Docker:** one container, images for `amd64` and `arm64`.
+
+## Self-hosting with Docker Compose
+
+You need:
+
+- a machine with Docker and Docker Compose on the same network as the TVs (a Raspberry Pi 4/5 works);
+- network access from that machine to each TV on TCP port 5555;
+- Android TV devices with developer options turned on (see step 4).
+
+### 1. Create an ADB key
+
+S.W.O.R.D. talks to the TVs with an ADB key pair, and each TV is told once to trust that key. Use a key of its own,
+not the one on your laptop:
+
+```bash
+mkdir sword && cd sword
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/k" --entrypoint adb \
+  ghcr.io/xinput/sword:latest keygen /k/adbkey
+chmod 600 adbkey
+```
+
+This writes `adbkey` and `adbkey.pub`. If you already have the Android platform tools, `adb keygen adbkey` does the
+same. Keep `adbkey` private: anyone with it can control every TV that trusts it.
+
+### 2. Start S.W.O.R.D.
+
+```bash
+curl -o docker-compose.yml https://raw.githubusercontent.com/xinput/sword/main/docker-compose.example.yml
+mkdir data && sudo chown 1000:1000 data adbkey
+docker compose up -d
+```
+
+The container runs as uid/gid 1000, so `./data` must be writable for it and `adbkey` readable. Before the first start,
+edit `docker-compose.yml`:
+
+- `TZ`: your time zone (for example `America/New_York`). Schedules run in it.
+- `SWORD_ALLOWED_HOSTS`: every host name or IP address you open S.W.O.R.D. with, for example
+  `sword.example.com,192.168.1.10,localhost`. Requests for any other host name are refused, which blocks DNS
+  rebinding attacks from web pages you visit.
+
+### 3. Claim your install
+
+Open `http://<your-host>:8000`. A new install has no account yet, so every page goes to the setup page, which asks
+for a one-time setup code. Read it from the log:
+
+```bash
+docker logs sword 2>&1 | grep "setup code"
+```
+
+Enter the code, pick a username and a password of at least 12 characters, and you are logged in. The code only
+works once. It proves that you control the host, so nobody else on your network can claim the install first.
+
+### 4. Pair the TVs
+
+On each TV:
+
+1. Settings › Device Preferences › About: select **Build** seven times to turn on developer options.
+2. Settings › Device Preferences › Developer options: turn on **Network debugging** (on some models **USB
+   debugging** plus **ADB over network**). Note the TV's IP address; give it a fixed DHCP lease in your router.
+3. In S.W.O.R.D., open **Devices**, add the TV with its name, IP address and a profile.
+4. Run **Check** on the device. The TV shows "Allow network debugging?" with the key's fingerprint: tick **Always
+   allow from this computer** and confirm.
+
+Once a device answers, its page shows live data and what Apply would change.
+
+### 5. First steps
+
+1. **Start from the example:** `examples/config.shield.yaml` (also inside the image at `/app/examples/`) is a full
+   configuration for NVIDIA Shields: debloat list, protected packages, SmartTube, a keyboard and a launcher. Import it
+   under System › Export and import, then edit devices, profiles and apps in the UI. Or build a profile from scratch
+   under Profiles.
+2. **Plan, then apply:** **Plan** on a device lists every step and changes nothing. **Apply** runs the steps,
+   after a backup. The run page shows each step live.
+3. **Schedule it:** System › Schedule takes a cron expression for applies (for example `0 4 * * 0`, Sundays at
+   04:00) and one for read-only drift checks.
+4. **Get notified:** System › Notifications takes an [ntfy](https://ntfy.sh) topic URL. Put the token in the
+   environment as `NTFY_TOKEN`, never in the config.
+5. **Scripts:** System › Account creates an API token for `curl` and automation. See
+   [Login in detail](#login-in-detail).
+
+### Behind a reverse proxy (recommended for HTTPS)
+
+S.W.O.R.D. works over plain HTTP on your LAN. Installing it as an app on a phone needs HTTPS, and anything reachable
+from the internet should have it. With Caddy:
+
+```text
+sword.example.com {
+    reverse_proxy localhost:8000
+}
+```
+
+Then set in `docker-compose.yml`:
+
+- `SWORD_ALLOWED_HOSTS` to include `sword.example.com`;
+- `FORWARDED_ALLOW_IPS` to the proxy's address as seen from the container, so the failed-login limit counts the real
+  client address. Never `*` while port 8000 is also reachable directly: clients could then pick their own address.
+- `SWORD_SECURE_COOKIES: "true"` if the proxy talks plain HTTP to S.W.O.R.D.
+
+S.W.O.R.D. must be served at the root of its host name (`https://sword.example.com/`), not under a sub-path.
+
+### Update
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+The database and cache update themselves on start. Release notes are on the
+[releases page](https://github.com/xinput/sword/releases).
+
+### Back up
+
+Everything lives in `./data`: `config.yaml` (and its `.bak`), `sword.db` (run history, account and sessions),
+`backups/` (one file per device state) and `cache/` (downloaded APKs, safe to lose). Stop the container and copy the
+folder, or copy `config.yaml` and `backups/` while it runs. System › Export downloads `config.yaml` too. Back up
+`adbkey` separately: without it, every TV has to trust a new key.
+
+### Environment variables
+
+The defaults work for a home install. Secrets are read from the environment only; they are never written to the
+config, the database or the logs.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SWORD_DATA` | `/data` | Data directory. |
+| `ADB_KEY_FILE` | `/data/adbkey` | Path to the ADB private key. |
+| `NTFY_TOKEN` | unset | ntfy access token. The variable name is configurable with `ntfy.token_env` in the config; it must start with `NTFY_`, so the config cannot point it at another secret such as `GITHUB_TOKEN`. |
+| `GITHUB_TOKEN` | unset | Optional. Raises the GitHub API rate limit. |
+| `SWORD_RETENTION_DAYS` | `180` | Days to keep run history. |
+| `SWORD_KEEP_BACKUPS` | `50` | Newest backups to keep per device. The oldest backup is always kept as well: it is the baseline for a restore to the profile's original values. |
+| `SWORD_ALLOWED_HOSTS` | `*` | Host names the web UI answers to, comma-separated, for example `sword.example.com,192.168.1.10`. A name starting with `.` also allows its subdomains. Set it: with `*`, a web page can reach sword through DNS rebinding. |
+| `SWORD_SECURE_COOKIES` | `auto` | `auto` sets the `Secure` flag on the session cookie when the request is HTTPS. `true` always sets it (use it behind a proxy that hides HTTPS from sword). |
+| `FORWARDED_ALLOW_IPS` | uvicorn default (`127.0.0.1`) | Proxy addresses whose `X-Forwarded-For` uvicorn trusts, so the login limit counts the real client IP. Not a sword variable. Never `*` while the port is also reachable directly. |
+| `TZ` | `UTC` | Time zone for schedule times. |
+
+Secrets are read from the environment only. They are never written to the config, the database or the logs.
+
+### Troubleshooting
+
+- **The device stays "unreachable":** check from the host with `nc -zv <tv-ip> 5555`. Network debugging turns itself
+  off after some firmware updates, and a TV that changed its IP address needs a fixed lease.
+- **"unauthorized" or no prompt on the TV:** the TV has not accepted the key yet. Wake the TV, run Check again and
+  confirm the prompt with "Always allow". If you replaced `adbkey`, revoke the old authorizations under Developer
+  options › Revoke debugging authorizations and confirm again.
+- **`400 unknown host; add it to SWORD_ALLOWED_HOSTS`:** the address in your browser is not in
+  `SWORD_ALLOWED_HOSTS`. Add it (host name or IP, without port) and restart.
+- **`403 cross-site request refused`:** a form was sent from another site, or a browser extension rewrote the request.
+  Open S.W.O.R.D. directly and try again.
+- **Lost the setup code or the password:** `docker exec -it sword python -m sword.auth set-password`. It works without
+  a running server, creates the account if none exists, and ends all sessions.
+- **The container restarts or cannot write:** `docker logs sword`. Most often `./data` is not owned by uid 1000.
+- **"Too many attempts. Try again in N seconds." on the login page:** five failed logins from your address; wait up to 30 seconds. Behind a proxy
+  without `FORWARDED_ALLOW_IPS`, everyone shares the proxy's address.
+
+## Reference
 
 ## Web UI
 
@@ -52,19 +224,7 @@ The icons in `src/sword/web/static/icons/` are generated from `assets/sword-logo
 change, run `uv run --with pillow python scripts/make_icons.py`. Fonts (Inter, Space Grotesk, JetBrains Mono) are
 self-hosted under the SIL Open Font License (`src/sword/web/static/fonts/OFL.txt`).
 
-## Quick start
-
-```
-cp docker-compose.example.yml docker-compose.yml
-mkdir data
-# put your ADB key at ./adbkey (see below)
-docker compose up -d
-```
-
-Open http://localhost:8000. Health check: `GET /healthz`. A full example config is in
-`examples/config.shield.yaml` (also inside the image at `/app/examples`).
-
-## Login
+## Login in detail
 
 sword has one admin account. Everything except the login pages, `/healthz`, the static files under `/static/` and the PWA files needs a session.
 
@@ -109,28 +269,11 @@ the real client address. Do not set `FORWARDED_ALLOW_IPS=*` when the port is als
 then send a forged `X-Forwarded-For` and pick its own address. Set `SWORD_ALLOWED_HOSTS` too. If sword is served over
 HTTPS through a proxy that talks plain HTTP to it, set `SWORD_SECURE_COOKIES=true`.
 
-### Upgrading to the login
+### Upgrading from a version without login
 
 An existing install has no account, so after the update it starts unclaimed: every page redirects to `/setup`, and
 API calls (including scripts and `curl`) get `401`. After the update, read the setup code (see First start), create
 the account, and create an API token for your scripts. Runs that the schedule starts are not affected.
-
-## Environment variables
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `SWORD_DATA` | `/data` | Data directory. |
-| `ADB_KEY_FILE` | `/data/adbkey` | Path to the ADB private key. |
-| `NTFY_TOKEN` | unset | ntfy access token. The variable name is configurable with `ntfy.token_env` in the config; it must start with `NTFY_`, so the config cannot point it at another secret such as `GITHUB_TOKEN`. |
-| `GITHUB_TOKEN` | unset | Optional. Raises the GitHub API rate limit. |
-| `SWORD_RETENTION_DAYS` | `180` | Days to keep run history. |
-| `SWORD_KEEP_BACKUPS` | `50` | Newest backups to keep per device. The oldest backup is always kept as well: it is the baseline for a restore to the profile's original values. |
-| `SWORD_ALLOWED_HOSTS` | `*` | Host names the web UI answers to, comma-separated, for example `sword.example.com,192.168.1.10`. A name starting with `.` also allows its subdomains. Set it: with `*`, a web page can reach sword through DNS rebinding. |
-| `SWORD_SECURE_COOKIES` | `auto` | `auto` sets the `Secure` flag on the session cookie when the request is HTTPS. `true` always sets it (use it behind a proxy that hides HTTPS from sword). |
-| `FORWARDED_ALLOW_IPS` | uvicorn default (`127.0.0.1`) | Proxy addresses whose `X-Forwarded-For` uvicorn trusts, so the login limit counts the real client IP. Not a sword variable. Never `*` while the port is also reachable directly. |
-| `TZ` | `UTC` | Time zone for schedule times. |
-
-Secrets are read from the environment only. They are never written to the config, the database or the logs.
 
 ## Volume layout
 
@@ -145,20 +288,6 @@ Secrets are read from the environment only. They are never written to the config
 ```
 
 The container runs as uid/gid 1000. Make `./data` writable for that user.
-
-## Moving from shield.sh
-
-Copy the old `shield.sh` backups (`~/shield-backups/<ip>-<ts>.txt`) into `backups/<device>/` and rename each one to
-`YYYYmmdd-HHMMSS.txt` with its own timestamp, for example:
-
-```
-mkdir -p data/backups/Lounge
-cp ~/shield-backups/192.0.2.10-20250301-101500.txt data/backups/Lounge/20250301-101500.txt
-```
-
-S.W.O.R.D. reads the old backup format. The oldest file per device becomes the baseline for "restore to profile"
-(the values before the first change) and is never removed by retention. Do this before the first run, so the
-baseline is the stock state and not the first S.W.O.R.D. backup.
 
 ## Child profiles
 
@@ -430,11 +559,19 @@ TV shows one, it stops. A command that fails prints a warning and the script goe
 data (SSID, MAC addresses, file names) before you commit them. A test checks that the script runs the same
 dashboard, package and file commands as the code.
 
-## ADB key and device setup
+## Moving from shield.sh
 
-Mount an ADB private key at `/data/adbkey` (or point `ADB_KEY_FILE` at another path). Accept the key once on each
-device: enable "Allow network debugging" (ADB over network, TCP 5555) in the developer options, then confirm the
-authorization prompt for this key. The container needs network access to the devices on TCP 5555.
+Copy the old `shield.sh` backups (`~/shield-backups/<ip>-<ts>.txt`) into `backups/<device>/` and rename each one to
+`YYYYmmdd-HHMMSS.txt` with its own timestamp, for example:
+
+```
+mkdir -p data/backups/Lounge
+cp ~/shield-backups/192.0.2.10-20250301-101500.txt data/backups/Lounge/20250301-101500.txt
+```
+
+S.W.O.R.D. reads the old backup format. The oldest file per device becomes the baseline for "restore to profile"
+(the values before the first change) and is never removed by retention. Do this before the first run, so the
+baseline is the stock state and not the first S.W.O.R.D. backup.
 
 ## Development
 
@@ -448,3 +585,11 @@ uv run uvicorn --factory sword.web.app:create_app --reload
 
 Releases are automatic: after a merge to `main` passes CI, the Release workflow bumps the patch version, tags it and
 dispatches the image build. Never bump the version by hand.
+
+## Credits and license
+
+- The Shield debloat and protected-package lists in `examples/` build on
+  [CleanYourTV](https://github.com/Gathin23/cleanyourtv) (MIT).
+- Fonts: Inter, Space Grotesk and JetBrains Mono, self-hosted under the SIL Open Font License
+  (`src/sword/web/static/fonts/OFL.txt`).
+- [htmx](https://htmx.org) (BSD-2-Clause) is bundled in `src/sword/web/static/`.
