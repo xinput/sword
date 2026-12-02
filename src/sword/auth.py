@@ -109,8 +109,11 @@ class AuthStore:
 
     def create_admin(self, username: str, password: str) -> bool:
         check_password_rules(password)
+        password_hash = hash_password(password)
         with self._sessions() as s:
-            s.add(Admin(id=1, username=username, password_hash=hash_password(password)))
+            # sessions from an earlier admin (a reset install) must not outlive it: same transaction as the insert
+            s.execute(delete(AuthSession))
+            s.add(Admin(id=1, username=username, password_hash=password_hash))
             try:
                 s.commit()
             except IntegrityError:

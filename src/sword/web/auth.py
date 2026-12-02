@@ -81,12 +81,16 @@ def _cookie(headers: Headers) -> str | None:
 
 
 def _check(auth: AuthStore, bearer: str | None, cookie: str | None) -> tuple[str | None, bool]:
-    """(auth kind or None, claimed). Blocking DB calls: run in a worker thread."""
+    """(auth kind or None, claimed). Blocking DB calls: run in a worker thread.
+
+    A session only counts on a claimed install: rows left from before the admin row was removed must not log in.
+    """
     if bearer is not None and auth.api_token_valid(bearer):
         return "token", True
-    if cookie is not None and auth.session_valid(cookie):
+    claimed = auth.claimed()
+    if claimed and cookie is not None and auth.session_valid(cookie):
         return "session", True
-    return None, auth.claimed()
+    return None, claimed
 
 
 class AuthGate:

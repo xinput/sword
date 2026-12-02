@@ -92,6 +92,13 @@ def test_stale_cookie_on_reset_install_goes_to_setup(anon):  # Review Focus 3
     assert r.status_code == 303 and r.headers["location"] == "/setup"
 
 
+def test_valid_session_on_unclaimed_install_refused(anon):
+    # a session row whose admin row is gone (install reset by deleting the admin) must not log in
+    anon.cookies.set("sword_session", state(anon).auth.new_session("pytest", "ip"))
+    r = anon.get("/devices", headers={"Accept": "application/json"})
+    assert r.status_code == 401
+
+
 def test_healthz_open_while_unclaimed(anon):  # Review Focus 5
     assert anon.get("/healthz").status_code == 200
 

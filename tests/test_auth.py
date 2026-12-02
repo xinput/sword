@@ -89,6 +89,19 @@ def test_create_admin_once(store):
     assert store.admin().username == "admin" and store.claimed()
 
 
+def test_create_admin_ends_leftover_sessions(store):
+    leftover = store.new_session("A", "ip")
+    assert store.create_admin("admin", "a" * 12)
+    assert not store.session_valid(leftover)
+
+
+def test_failed_create_admin_keeps_sessions(store):
+    store.create_admin("admin", "a" * 12)
+    tok = store.new_session("A", "ip")
+    assert not store.create_admin("other", "b" * 12)
+    assert store.session_valid(tok)
+
+
 def test_concurrent_create_admin_makes_one(store):
     with ThreadPoolExecutor(8) as pool:
         results = list(pool.map(lambda i: store.create_admin(f"u{i}", "a" * 12), range(8)))
