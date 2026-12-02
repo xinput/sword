@@ -4,7 +4,18 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select, text
 
-from sword.db import BackupRow, DeviceStatus, LogRow, Run, Snapshot, StepRow, abort_running, init_db, retention
+from sword.db import (
+    AuthSession,
+    BackupRow,
+    DeviceStatus,
+    LogRow,
+    Run,
+    Snapshot,
+    StepRow,
+    abort_running,
+    init_db,
+    retention,
+)
 
 
 @pytest.fixture
@@ -159,3 +170,17 @@ def test_engine_waits_for_the_write_lock(tmp_path):
     finally:
         raw.close()
         engine.dispose()  # an undisposed pool leaves the connection for GC; CI runs with -W error
+
+
+def test_retention_purges_expired_sessions(sm, tmp_path: Path):
+    now = _now().replace(tzinfo=None)
+    with sm() as s:
+        s.add_all(
+            [
+                AuthSession(token_hash="old", created_at=now, last_seen=now, expires_at=now - timedelta(seconds=1)),
+                AuthSession(token_hash="live", created_at=now, last_seen=now, expires_at=now + timedelta(days=1)),
+            ]
+        )
+        s.commit()
+        retention(s, tmp_path / "backups", days=180, keep_backups=50)
+        assert [r.token_hash for r in s.scalars(select(AuthSession))] == ["live"]

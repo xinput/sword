@@ -117,6 +117,32 @@ class DeviceStatus(Base):
     last_run_id: Mapped[int | None] = mapped_column(Integer, default=None)
 
 
+class Admin(Base):
+    """The single admin account; the fixed id 1 makes first-start creation atomic. Times are naive UTC."""
+
+    __tablename__ = "admin"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    username: Mapped[str] = mapped_column(String(128))
+    password_hash: Mapped[str] = mapped_column(String(256))
+    api_token_hash: Mapped[str | None] = mapped_column(String(64), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: _now().replace(tzinfo=None))
+    password_changed_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: _now().replace(tzinfo=None))
+
+
+class AuthSession(Base):
+    """A login session, keyed by the SHA-256 of its token. Times are naive UTC."""
+
+    __tablename__ = "sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    last_seen: Mapped[datetime] = mapped_column(DateTime)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    user_agent: Mapped[str] = mapped_column(String(200), default="")
+    ip: Mapped[str] = mapped_column(String(64), default="")
+
+
 def init_db(path: Path) -> sessionmaker[Session]:
     # up to 32 run threads write log and step rows at once; sqlite3's default 5 s wait for the write lock is short
     # enough that a burst (or the nightly retention) fails a step write mid-apply, after the device changed
@@ -149,6 +175,8 @@ def retention(
     session.execute(delete(LogRow).where(LogRow.ts < cutoff))
     session.commit()
     session.execute(delete(Snapshot).where(Snapshot.taken_at < cutoff))
+    session.commit()
+    session.execute(delete(AuthSession).where(AuthSession.expires_at < _now().replace(tzinfo=None)))
     session.commit()
     if devices is not None:
         session.execute(delete(DeviceStatus).where(DeviceStatus.device.not_in(devices)))
