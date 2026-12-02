@@ -22,7 +22,8 @@ def test_add_device_plan_apply(page: Page, live_url: str) -> None:
     expect(page.get_by_text("put_setting", exact=True).first).to_be_visible()
 
     page.go_back()
-    page.get_by_role("button", name="Apply", exact=True).click()
+    # authenticated pages are no-store, so Back re-fetches the device page: it now knows the plan
+    page.get_by_role("button", name=re.compile(r"^Apply \d+ changes?$")).click()
     expect(page.locator("#run-status")).to_contain_text("changed", timeout=10000)
 
     page.goto(f"{live_url}/devices")

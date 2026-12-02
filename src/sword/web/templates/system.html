@@ -62,6 +62,34 @@
 </section>
 {% endif %}
 
+<section class="card">
+<h2>Account</h2>
+<p class="hint">Signed in as <strong>{{ username }}</strong>.</p>
+<form class="stack" method="post" action="/account/password">
+  <label>Current password
+    <input type="password" name="current" autocomplete="current-password" required>
+  </label>
+  <label>New password (12 to 256 characters)
+    <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="256" required>
+  </label>
+  <label>New password again
+    <input type="password" name="password2" autocomplete="new-password" minlength="12" maxlength="256" required>
+  </label>
+  <button class="primary">Change password</button>
+</form>
+<form class="inline" method="post" action="/account/logout-others" data-confirm="Sign out every other browser?"><button>Sign out other sessions</button></form>
+<h3>API token</h3>
+<p class="hint">For scripts: send it as <code>Authorization: Bearer ...</code>. It can read and run everything but cannot change the account. Only a hash is stored.</p>
+{% if new_token %}
+<p class="hint">Copy the token now. It is not shown again.</p>
+<p><input type="text" id="api-token" readonly size="45" aria-label="API token" value="{{ new_token }}" data-token="{{ new_token }}"> <button type="button" data-copy="{{ new_token }}" data-select="api-token">Copy</button></p>
+{% endif %}
+<form class="inline" method="post" action="/account/token"{% if has_api_token and not new_token %} data-confirm="Replace the current token? Scripts using it stop working."{% endif %}><button>{{ "Regenerate token" if has_api_token else "Create token" }}</button></form>
+{% if has_api_token %}
+<form class="inline" method="post" action="/account/token/revoke" data-confirm="Revoke the API token?"><button class="danger">Revoke token</button></form>
+{% endif %}
+</section>
+
 <section class="card wide">
 <h2>Export and import</h2>
 <p><a class="btn" href="/config/export">Download config.yaml</a></p>

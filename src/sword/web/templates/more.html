@@ -8,6 +8,7 @@
 {% for href, label, ic, sub in [("/profiles", "Profiles", "profile", "Debloat, apps, settings, keyboard and launcher"), ("/apps", "Apps", "apps", "Catalog, sources, rollback"), ("/backups", "Backups", "backups", "Saved device states and restore"), ("/system", "System", "system", "Schedule, drift checks, ntfy, import and export")] %}
   <li><span class="icon-box">{{ icon(ic, 18) }}</span><a class="grow" href="{{ href }}"><span>{{ label }}</span><span class="sub">{{ sub }}</span></a></li>
 {% endfor %}
+  <li><span class="icon-box">{{ icon("system", 18) }}</span><form class="grow" method="post" action="/logout"><button class="linkbtn"><span>Log out</span><span class="sub">End this session</span></button></form></li>
 </ul>
 </div>
 {% endblock %}

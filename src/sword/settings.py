@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,6 +16,10 @@ class Settings(BaseSettings):
     # Host names the web UI answers to (comma-separated, `.example.com` includes subdomains). `*` answers any
     # name, which leaves sword open to DNS rebinding; see sword.web.guard.
     allowed_hosts: str = Field("*", validation_alias=AliasChoices("allowed_hosts", "SWORD_ALLOWED_HOSTS"))
+    # Secure flag of the session cookie: `auto` sets it when the request scheme is https, `true` always.
+    secure_cookies: Literal["auto", "true"] = Field(
+        "auto", validation_alias=AliasChoices("secure_cookies", "SWORD_SECURE_COOKIES")
+    )
 
     @property
     def config_path(self) -> Path:

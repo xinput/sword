@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0B0E13">
+<title>Sign in - S.W.O.R.D.</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png">
+<link rel="stylesheet" href="/static/sword.css?v={{ app_version }}">
+<style>
+body { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+form.card { width: min(100%, 380px); }
+form.card img { width: 64px; height: 64px; align-self: center; }
+form.card h1 { margin: 0; text-align: center; font-size: 22px; }
+form.card label { display: grid; gap: 6px; }
+.muted { margin: 0; color: var(--muted, #93A0B2); }
+</style>
+</head>
+<body>
+<form class="card" method="post" action="/login">
+<img src="/static/icons/logo-emblem.png" alt="">
+<h1>Sign in</h1>
+{% if error %}<div class="banner" role="alert">{{ error }}</div>{% endif %}
+<label>Username<input name="username" value="{{ username }}" autocomplete="username" autocapitalize="none" required autofocus></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+<input type="hidden" name="next" value="{{ next }}">
+<button class="btn btn-primary" type="submit">Sign in</button>
+</form>
+</body>
+</html>

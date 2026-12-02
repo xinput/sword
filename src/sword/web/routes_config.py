@@ -22,13 +22,18 @@ ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 
 def _page(
-    request: Request, status_code: int = 200, errors: list[str] | None = None, form: dict[str, Any] | None = None
+    request: Request,
+    status_code: int = 200,
+    errors: list[str] | None = None,
+    form: dict[str, Any] | None = None,
+    new_token: str | None = None,
 ):
     st = get_state(request)
     config = st.config
     nxt = st.scheduler.next_run() if config is not None and config.schedule else None
     nxt_check = st.scheduler.next_check() if config is not None and config.drift_schedule else None
-    return render(
+    admin = st.auth.admin()
+    resp = render(
         request,
         "system.html",
         status_code,
@@ -37,7 +42,13 @@ def _page(
         next_run=nxt,
         next_check=nxt_check,
         floor=PROTECTED_FLOOR,
+        username=admin.username if admin else "",
+        has_api_token=bool(admin and admin.api_token_hash),
+        new_token=new_token,
     )
+    if new_token:  # the raw token must not linger in any cache
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 def _messages(e: ValidationError) -> list[str]:

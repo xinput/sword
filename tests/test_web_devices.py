@@ -25,13 +25,14 @@ def test_devices_list_shows_example_devices(make_client) -> None:
     assert "Devices" in r.text and 'href="/system"' in r.text  # nav
 
 
-def test_missing_config_is_created_empty(tmp_settings, make_client) -> None:
+def test_missing_config_is_created_empty(tmp_settings, make_client, login) -> None:
     tmp_settings.config_path.unlink(missing_ok=True)
     from fastapi.testclient import TestClient
 
     from sword.web.app import create_app
 
     with TestClient(create_app(tmp_settings)) as c:
+        login(c)
         assert c.get("/devices").status_code == 200
     assert tmp_settings.config_path.exists()
 

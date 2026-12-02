@@ -876,7 +876,11 @@ def asgi_upload(client, dev, chunks: list[bytes]) -> list[dict]:
         "raw_path": f"/devices/{dev}/files/upload".encode(),
         "root_path": "",
         "query_string": b"",
-        "headers": [(b"host", b"testserver"), (b"content-type", UPLOAD_CT.encode())],
+        "headers": [
+            (b"host", b"testserver"),
+            (b"content-type", UPLOAD_CT.encode()),
+            (b"cookie", f"sword_session={client.cookies['sword_session']}".encode()),
+        ],
         "client": ("127.0.0.1", 1234),
         "server": ("testserver", 80),
         "state": {},
