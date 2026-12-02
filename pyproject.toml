@@ -1,6 +1,6 @@
 [project]
 name = "sword"
-version = "0.1.25"
+version = "0.1.26"
 description = "S.W.O.R.D.: manage Android TV devices over ADB from a web UI"
 readme = "README.md"
 license = "GPL-3.0-or-later"
