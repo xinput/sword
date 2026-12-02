@@ -73,11 +73,19 @@ jobs:
           git push origin HEAD:main
 
       - name: Tag release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           tag="v${{ steps.bump.outputs.version }}"
-          git tag -a "$tag" -F "$RUNNER_TEMP/release_notes.txt"
-          git push origin "$tag"
+          sha=$(git rev-parse HEAD)
+          # Create the annotated tag through the API, not `git push origin <tag>`: in the public
+          # repo GitHub rejected the GITHUB_TOKEN tag push ("remote rejected ... (failed)") while
+          # the branch push above went through.
+          tag_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" \
+            -f tag="$tag" -F message=@"$RUNNER_TEMP/release_notes.txt" -f object="$sha" -f type=commit \
+            --jq .sha)
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/$tag" -f sha="$tag_sha" --silent
 
       - name: Create GitHub release
         env:
@@ -85,13 +93,13 @@ jobs:
         run: |
           set -euo pipefail
           tag="v${{ steps.bump.outputs.version }}"
-          gh release create "$tag" --title "$tag" --generate-notes
+          gh release create "$tag" --verify-tag --title "$tag" --generate-notes
 
       - name: Trigger Docker image build
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # A GITHUB_TOKEN-authored tag push does not trigger `push: tags`,
+          # A tag the GITHUB_TOKEN creates does not trigger `push: tags`,
           # so dispatch the workflow explicitly at the tag.
           gh workflow run docker.yml --ref "v${{ steps.bump.outputs.version }}"
