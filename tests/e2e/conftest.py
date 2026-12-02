@@ -4,6 +4,8 @@ import shlex
 import socket
 import threading
 import time
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -12,7 +14,7 @@ import uvicorn
 import yaml
 
 from sword.adb import FakeAdb
-from sword.auth import COOKIE
+from sword.auth import COOKIE, setup_code_path
 from sword.devtools.dashboard import SECTIONS
 from sword.devtools.packages import LIST_SECTIONS
 from sword.settings import Settings
@@ -136,9 +138,9 @@ def make_adb() -> FakeAdb:
     return adb
 
 
-@pytest.fixture
-def live_server(tmp_path: Path):
-    """A running sword with an admin account: yields (base URL, session cookie for Playwright's `add_cookies`)."""
+@contextmanager
+def running_sword(tmp_path: Path):
+    """Start a sword on a free port with the e2e config; yields (app, base URL). No admin exists yet."""
     settings = Settings(data_dir=tmp_path, adb_key_file=tmp_path / "adbkey")
     # The example config minus app installs: no network sources in the e2e run, so only disable/uninstall/settings steps remain.
     cfg = yaml.safe_load((ROOT / "examples/config.shield.yaml").read_text())
@@ -153,23 +155,44 @@ def live_server(tmp_path: Path):
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 10
-    while True:
-        try:
-            if httpx.get(f"{url}/healthz", timeout=1).status_code == 200:
-                break
-        except httpx.HTTPError:
-            pass
-        if time.monotonic() > deadline:
-            server.should_exit = True
-            raise RuntimeError("server did not start")
-        time.sleep(0.05)
-    auth = app.state.sword.auth
-    auth.create_admin("admin", "test-password-123")
-    cookie = {"name": COOKIE, "value": auth.new_session("e2e", "127.0.0.1"), "url": url}
-    yield url, cookie
-    server.should_exit = True
-    thread.join(timeout=10)
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                if httpx.get(f"{url}/healthz", timeout=1).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError("server did not start")
+            time.sleep(0.05)
+        yield app, url
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+@pytest.fixture
+def live_server(tmp_path: Path):
+    """A running sword with an admin account: yields (base URL, session cookie for Playwright's `add_cookies`)."""
+    with running_sword(tmp_path) as (app, url):
+        auth = app.state.sword.auth
+        auth.create_admin("admin", "test-password-123")
+        cookie = {"name": COOKIE, "value": auth.new_session("e2e", "127.0.0.1"), "url": url}
+        yield url, cookie
+
+
+@dataclass
+class Unclaimed:
+    url: str
+    setup_code: str
+
+
+@pytest.fixture
+def unclaimed_server(tmp_path: Path):
+    """A running sword with no admin yet: the setup code is read from the data directory, like an operator would."""
+    with running_sword(tmp_path) as (_app, url):
+        yield Unclaimed(url, setup_code_path(tmp_path).read_text().strip())
 
 
 @pytest.fixture

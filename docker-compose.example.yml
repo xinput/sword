@@ -9,6 +9,10 @@ services:
       TZ: Europe/Berlin
       # Host names the UI answers to; blocks DNS rebinding.
       SWORD_ALLOWED_HOSTS: sword.example.com,localhost
+      # Behind a proxy that hides HTTPS from sword: always set the Secure flag on the session cookie.
+      # SWORD_SECURE_COOKIES: "true"
+      # Behind a proxy: the proxy's address, so the login limit sees the real client IP. Never "*" if port 8000 is also reachable directly.
+      # FORWARDED_ALLOW_IPS: 172.18.0.1
       NTFY_TOKEN: ${NTFY_TOKEN:-}
       # Optional: raises the GitHub API rate limit for release lookups.
       # GITHUB_TOKEN: ${GITHUB_TOKEN:-}

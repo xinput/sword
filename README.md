@@ -4,9 +4,9 @@ Web app that manages Android TV devices over ADB: inspect a device, plan and app
 disabled packages), and back up and restore apps and settings. The desired state lives in one YAML file that you
 edit in the UI.
 
-There is no built-in login. Run it behind an authenticating reverse proxy (for example Authentik) and do not expose
-it to the internet. sword refuses changes sent from other web sites (CSRF), and answers only the host names in
-`SWORD_ALLOWED_HOSTS` once that is set.
+S.W.O.R.D. has a built-in login with one admin account. For exposure to the internet, put it behind a reverse proxy
+with TLS (HTTPS); the proxy is not needed for authentication any more. sword refuses changes sent from other web
+sites (CSRF), and answers only the host names in `SWORD_ALLOWED_HOSTS` once that is set. See [Login](#login).
 
 ## Features (v1)
 
@@ -64,6 +64,57 @@ docker compose up -d
 Open http://localhost:8000. Health check: `GET /healthz`. A full example config is in
 `examples/config.shield.yaml` (also inside the image at `/app/examples`).
 
+## Login
+
+sword has one admin account. Everything except the login pages, `/healthz` and the PWA files needs a session.
+
+**First start.** A new install has no account. sword writes a one-time setup code to the container log (a WARNING
+line) and to `/data/setup-code`. Open the web UI, enter the code, and choose a username and a password of at least 12
+characters. The code is deleted when the account exists. A restart before that makes a new code. Why a code: whoever
+reaches a new public install first would otherwise own it.
+
+```
+docker logs sword 2>&1 | grep "setup code"
+docker exec sword cat /data/setup-code
+```
+
+**Sessions.** A login lasts 30 days and each use extends it. The cookie is `HttpOnly` and `SameSite=Lax`, and it is
+`Secure` on HTTPS (see `SWORD_SECURE_COOKIES`). "Log out" is in the sidebar (on a phone: More). The System page
+changes the password and ends other sessions.
+
+**Failed logins.** After 5 failures in 15 minutes from one IP address, that address gets one attempt per 30 seconds.
+sword never locks the account.
+
+**API token.** For scripts: the System page has "Create API token". The token is shown once. Send it as a header:
+
+```
+curl -H "Authorization: Bearer <token>" http://localhost:8000/config/export
+```
+
+It gives the same access as a session, except for the account routes (password, other sessions, the token itself),
+which need a login. A password change on the System page keeps the token. "Revoke" removes it.
+
+**Forgot the password.** Run this on the host. It needs no running server, ends all sessions and revokes the API token:
+
+```
+docker exec -it sword python -m sword.auth set-password              # asks twice; creates the admin if none exists
+docker exec sword python -m sword.auth set-password --random         # prints a generated password
+docker exec -it sword python -m sword.auth set-password --username NAME
+docker exec sword python -m sword.auth logout-all                    # ends all sessions and revokes the token, keeps the password
+```
+
+**Behind a reverse proxy.** sword sees the proxy's address as the client, so the failed-login count is shared by
+everyone. Set `FORWARDED_ALLOW_IPS` to the proxy's address (uvicorn then trusts its `X-Forwarded-For`), and sword uses
+the real client address. Do not set `FORWARDED_ALLOW_IPS=*` when the port is also reachable directly: any client can
+then send a forged `X-Forwarded-For` and pick its own address. Set `SWORD_ALLOWED_HOSTS` too. If sword is served over
+HTTPS through a proxy that talks plain HTTP to it, set `SWORD_SECURE_COOKIES=true`.
+
+### Upgrading to the login
+
+An existing install has no account, so after the update it starts unclaimed: every page redirects to `/setup`, and
+API calls (including scripts and `curl`) get `401`. After the update, read the setup code (see First start), create
+the account, and create an API token for your scripts. Runs that the schedule starts are not affected.
+
 ## Environment variables
 
 | Variable | Default | Purpose |
@@ -75,6 +126,8 @@ Open http://localhost:8000. Health check: `GET /healthz`. A full example config 
 | `SWORD_RETENTION_DAYS` | `180` | Days to keep run history. |
 | `SWORD_KEEP_BACKUPS` | `50` | Newest backups to keep per device. The oldest backup is always kept as well: it is the baseline for a restore to the profile's original values. |
 | `SWORD_ALLOWED_HOSTS` | `*` | Host names the web UI answers to, comma-separated, for example `sword.example.com,192.168.1.10`. A name starting with `.` also allows its subdomains. Set it: with `*`, a web page can reach sword through DNS rebinding. |
+| `SWORD_SECURE_COOKIES` | `auto` | `auto` sets the `Secure` flag on the session cookie when the request is HTTPS. `true` always sets it (use it behind a proxy that hides HTTPS from sword). |
+| `FORWARDED_ALLOW_IPS` | uvicorn default (`127.0.0.1`) | Proxy addresses whose `X-Forwarded-For` uvicorn trusts, so the login limit counts the real client IP. Not a sword variable. Never `*` while the port is also reachable directly. |
 | `TZ` | `UTC` | Time zone for schedule times. |
 
 Secrets are read from the environment only. They are never written to the config, the database or the logs.
