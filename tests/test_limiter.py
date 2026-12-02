@@ -53,3 +53,13 @@ def test_idle_keys_are_pruned(clock):
     clock.advance(901)
     lim.retry_after("c")
     assert lim._failures == {}
+
+
+def test_only_one_attempt_let_through_per_interval(clock):
+    lim = LoginLimiter(clock=clock)
+    fail_n(lim, "ip", 5)
+    clock.advance(30)
+    assert lim.retry_after("ip") == 0
+    assert lim.retry_after("ip") > 29  # no failed() in between: concurrent request is held back
+    clock.advance(30)
+    assert lim.retry_after("ip") == 0
