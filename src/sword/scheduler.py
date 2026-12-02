@@ -39,12 +39,19 @@ def _timezone() -> Any:
         return UTC
 
 
+MISFIRE_GRACE = 3600  # seconds
+
+
 class Scheduler:
     def __init__(self, manager: Any, get_config: Callable[[], Config]):
         self.manager = manager
         self.get_config = get_config
         self.tz = _timezone()
-        self._scheduler = BackgroundScheduler(timezone=self.tz)
+        # APScheduler's default grace is 1 s: a job that fires late (busy process, host back from suspend) is
+        # dropped with only a warning. Run it up to an hour late instead, once, however many times it was missed.
+        self._scheduler = BackgroundScheduler(
+            timezone=self.tz, job_defaults={"misfire_grace_time": MISFIRE_GRACE, "coalesce": True}
+        )
 
     def start(self) -> None:
         self._scheduler.add_job(

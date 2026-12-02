@@ -553,3 +553,62 @@ def test_rollback_sends_summary_notification(mk):
     assert spy.done.wait(5)
     assert spy.sent[0][1] == "a: failed"
     assert row(sm, rid).kind == "rollback"
+
+
+def test_scheduled_check_failure_is_notified(mk, noticed):
+    # a failed check records no drift state, so without this a device can fail every night unnoticed
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    fake.status = {"a": "failed"}
+    m.start_all("check", "schedule")
+    m.shutdown(wait=True)
+    assert spy.sent == [
+        ("S.W.O.R.D.: check failed on 1 device(s)", "a: check failed\nSee Activity for the reason.", "high")
+    ]
+
+
+def test_manual_check_failure_is_not_notified(mk, noticed):
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.status = {"a": "failed"}
+    m.start(req(kind="check"))
+    m.shutdown(wait=True)
+    assert spy.sent == []
+
+
+def test_skipped_scheduled_check_is_logged(mk):
+    from sword.db import LogRow
+
+    make, fake, _spy, sm, _ = mk
+    m = make()
+    fake.gate("a")
+    m.start(req())
+    assert fake.started["a"].wait(5)
+    fake.gate("b").set()
+    m.start_all("check", "schedule")
+    fake.gates["a"].set()
+    m.shutdown(wait=True)
+    with sm() as s:
+        notes = [r for r in s.scalars(select(LogRow).where(LogRow.run_id.is_(None)))]
+    assert [(r.device, r.level) for r in notes] == [("a", "warn")]
+    assert "check skipped" in notes[0].message
+
+
+def test_start_all_survives_one_device_failing_to_start(mk, monkeypatch):
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    real = m._submit
+
+    def flaky(r, held=False):
+        if r.device == "a":
+            raise RuntimeError("database is locked")
+        return real(r, held)
+
+    monkeypatch.setattr(m, "_submit", flaky)
+    ids = m.start_all("apply", "schedule")
+    assert [row(sm, i).device for i in ids] == ["b"]

@@ -121,7 +121,7 @@ class RunManager:
         if req.kind in NOTIFY_KINDS:
             self._spawn(self._notify, [future], req.kind)
         if req.kind == "check":
-            self._spawn(self._notify_drift, [future])
+            self._spawn(self._notify_drift, [future], req.trigger == "schedule")
         return run_id
 
     def start_many(self, reqs: list[RunRequest]) -> tuple[list[int], list[str]]:
@@ -148,7 +148,8 @@ class RunManager:
     def start_all(self, kind: str, trigger: str) -> list[int]:
         """Start one run per configured device, in parallel; one notification when all are done.
 
-        A check skips a busy device (no run row); other kinds wait for it as in v1.
+        A check skips a busy device (no run row, a log entry); a scheduled apply waits for it; a manual run skips it.
+        A device whose run cannot be started never holds back the others.
         """
         config = self.get_config()
         ids: list[int] = []
@@ -158,7 +159,7 @@ class RunManager:
             held = False
             if kind == "check":
                 if not self._lock(device.name).acquire(blocking=False):
-                    log.info("check skipped on %s: a run is active", device.name)
+                    self._note("warn", device.name, f"{trigger} check skipped: a run is active on {device.name}")
                     continue
                 held = True
             try:
@@ -166,13 +167,26 @@ class RunManager:
             except RunBusy as e:
                 log.warning("%s", e)
                 continue
+            except Exception:
+                log.exception("cannot start the %s run on %s", kind, device.name)
+                continue
             ids.append(run_id)
             futures.append(future)
         if kind in NOTIFY_KINDS and futures:
             self._spawn(self._notify, futures, kind)
         if (kind == "check" or (kind == "apply" and trigger == "schedule")) and futures:
-            self._spawn(self._notify_drift, futures)
+            self._spawn(self._notify_drift, futures, kind == "check" and trigger == "schedule")
         return ids
+
+    def _note(self, level: str, device: str, message: str) -> None:
+        """A log entry outside any run, shown on the logs page (Python's log alone is easy to miss)."""
+        log.warning("%s", message)
+        try:
+            with self.session_factory() as session:
+                session.add(LogRow(ts=datetime.now(UTC), level=level, run_id=None, device=device, message=message))
+                session.commit()
+        except Exception:
+            log.exception("cannot write log row for %s", device)
 
     def _submit(self, req: RunRequest, held: bool = False) -> tuple[int, Future[tuple[str, str]]]:
         """Create the run row and queue the run. With `held` the caller already holds the device lock."""
@@ -266,10 +280,16 @@ class RunManager:
         except Exception:
             log.exception("notification failed")
 
-    def _notify_drift(self, futures: list[Future[tuple[str, str]]]) -> None:
-        """Send the drift notices of each device once the runs are done (check runs, scheduled applies)."""
+    def _notify_drift(self, futures: list[Future[tuple[str, str]]], report_failed: bool = False) -> None:
+        """Send the drift notices of each device once the runs are done (check runs, scheduled applies).
+
+        With `report_failed` (scheduled checks) a check that failed is also reported: it records no drift state,
+        so the drift notices alone would say nothing, night after night.
+        """
         try:
-            devices = [f.result()[0] for f in futures]
+            results = [f.result() for f in futures]
+            devices = [device for device, _ in results]
+            failed = [device for device, status in results if status == "failed"] if report_failed else []
             config = self.get_config()
             notifier = self.notifier_factory(config)
         except Exception:
@@ -284,6 +304,15 @@ class RunManager:
                         drift.send_notices(session, device, notifier, config.notify_updates)
                 except Exception:  # one device's failure must not hold back the others
                     log.exception("drift notification of %s failed", device)
+            if failed:
+                try:
+                    notifier.send(
+                        f"S.W.O.R.D.: check failed on {len(failed)} device(s)",
+                        "\n".join(f"{d}: check failed" for d in failed) + "\nSee Activity for the reason.",
+                        "high",
+                    )
+                except Exception:
+                    log.exception("failed-check notification failed")
 
     # -- event bus ------------------------------------------------------------
 
