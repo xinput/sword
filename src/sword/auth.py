@@ -203,12 +203,6 @@ class AuthStore:
             return False
         return hmac.compare_digest(token_hash(token), admin.api_token_hash)
 
-    def purge_expired(self) -> int:
-        with self._sessions() as s:
-            res = s.execute(delete(AuthSession).where(AuthSession.expires_at < _now()))
-            s.commit()
-            return res.rowcount
-
 
 def setup_code_path(data_dir: Path) -> Path:
     return data_dir / "setup-code"

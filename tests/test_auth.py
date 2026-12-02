@@ -160,14 +160,6 @@ def test_user_agent_truncated(store, sm):
         assert len(s.scalars(select(AuthSession)).one().user_agent) == 200
 
 
-def test_purge_expired(store, freezer):
-    old = store.new_session("A", "ip")
-    freezer.tick(days=31)
-    new = store.new_session("B", "ip")
-    assert store.purge_expired() == 1
-    assert store.session_valid(new) and not store.session_valid(old)
-
-
 def test_end_sessions_except(store):
     keep, drop = store.new_session("A", "ip"), store.new_session("B", "ip")
     assert store.end_sessions(except_token=keep) == 1
