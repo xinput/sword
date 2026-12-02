@@ -3,9 +3,10 @@
 import asyncio
 import logging
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -57,6 +58,7 @@ class RunManager:
         self.settings = settings
         self.notifier_factory = notifier_factory
         self._pool = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="sword-run")
+        self._stopping = threading.Event()  # set by shutdown: queued runs never start, lock waits give up
         self._guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
         self._active: dict[str, int] = {}
@@ -75,12 +77,20 @@ class RunManager:
             return abort_running(session)
 
     def shutdown(self, wait: bool = False) -> None:
-        self._pool.shutdown(wait=wait)
+        """Stop taking runs. Queued runs are cancelled; runs already on a device finish (with `wait`, awaited)."""
+        self._stopping.set()
+        self._pool.shutdown(wait=wait, cancel_futures=True)
         if wait:
             with self._guard:
                 waiters = list(self._waiters)
             for t in waiters:
                 t.join()
+            # every started run has finished, so a row still `running` belongs to a cancelled one
+            try:
+                with self.session_factory() as session:
+                    abort_running(session)
+            except Exception:
+                log.exception("cannot mark cancelled runs as aborted")
 
     def _spawn(self, target: Callable[..., None], *args: Any) -> None:
         t = threading.Thread(target=target, args=args, daemon=True)
@@ -230,9 +240,10 @@ class RunManager:
         status = "failed"
         try:
             if not held:
-                held = lock.acquire(timeout=SCHEDULE_LOCK_TIMEOUT)
+                held = self._wait_for(lock)
             if not held:
-                status = self._fail(run_id, req, "lock timeout")
+                reason = "sword is shutting down" if self._stopping.is_set() else "lock timeout"
+                status = self._fail(run_id, req, reason)
                 return req.device, status
             with self._guard:
                 self._active[req.device] = run_id
@@ -258,6 +269,19 @@ class RunManager:
             self._finish(run_id)
         return req.device, status
 
+    def _wait_for(self, lock: threading.Lock) -> bool:
+        """Wait up to SCHEDULE_LOCK_TIMEOUT for a busy device; give up at once when shutting down."""
+        deadline = time.monotonic() + SCHEDULE_LOCK_TIMEOUT
+        while not self._stopping.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            if lock.acquire(timeout=min(1.0, left)):
+                if not self._stopping.is_set():
+                    return True
+                lock.release()  # shutdown began while waiting: do not start on the device now
+        return False
+
     def _fail(self, run_id: int, req: RunRequest, reason: str) -> str:
         try:
             with self.session_factory() as session:
@@ -274,7 +298,7 @@ class RunManager:
 
     def _notify(self, futures: list[Future[tuple[str, str]]], kind: str) -> None:
         try:
-            results = dict(f.result() for f in futures)
+            results = dict(_finished(futures))
             notifier = self.notifier_factory(self.get_config())
             if notifier is None:
                 return
@@ -292,7 +316,7 @@ class RunManager:
         so the drift notices alone would say nothing, night after night.
         """
         try:
-            results = [f.result() for f in futures]
+            results = _finished(futures)
             devices = [device for device, _ in results]
             failed = [device for device, status in results if status == "failed"] if report_failed else []
             config = self.get_config()
@@ -383,3 +407,14 @@ class RunManager:
             with self._guard:
                 if sub in bus.subs:
                     bus.subs.remove(sub)
+
+
+def _finished(futures: list[Future[tuple[str, str]]]) -> list[tuple[str, str]]:
+    """Results of the runs that ran; a run cancelled by shutdown has none."""
+    out = []
+    for f in futures:
+        try:
+            out.append(f.result())
+        except CancelledError:
+            continue
+    return out

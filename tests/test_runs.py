@@ -109,6 +109,16 @@ def row(sm, rid) -> Run:
         return s.get(Run, rid)
 
 
+def drain(sm, ids, timeout=5.0):
+    """Wait until the runs finished; shutdown() no longer waits for queued or lock-waiting runs."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if all(row(sm, i).status != "running" for i in ids):
+            return
+        time.sleep(0.01)
+    raise AssertionError("runs did not finish")
+
+
 def req(device="a", kind="apply", trigger="manual"):
     return RunRequest(kind=kind, device=device, trigger=trigger)
 
@@ -278,6 +288,7 @@ def test_start_all_plan_does_not_notify(mk):
     fake.gate("b").set()
     fake.status = {"a": "failed"}
     ids = m.start_all("plan", "schedule")
+    drain(sm, ids)
     m.shutdown(wait=True)
     assert [row(sm, i).status for i in ids] == ["failed", "ok"]
     assert spy.sent == []
@@ -463,6 +474,7 @@ def test_scheduled_apply_still_waits_for_busy_device(mk):
     ids = m.start_all("apply", "schedule")
     assert len(ids) == 2 and row(sm, ids[0]).device == "a"
     fake.gates["a"].set()
+    drain(sm, ids)
     m.shutdown(wait=True)
     assert fake.order.count("a") == 2 and row(sm, ids[0]).status == "ok"
 
@@ -614,3 +626,34 @@ def test_start_all_survives_one_device_failing_to_start(mk, monkeypatch):
     monkeypatch.setattr(m, "_submit", flaky)
     ids = m.start_all("apply", "schedule")
     assert [row(sm, i).device for i in ids] == ["b"]
+
+
+def test_shutdown_cancels_queued_runs_and_marks_them_aborted(mk, monkeypatch):
+    make, fake, _spy, sm, _ = mk
+    monkeypatch.setattr(runs_mod, "MAX_WORKERS", 1)
+    m = make()
+    fake.gate("a")
+    first = m.start(req("a"))
+    assert fake.started["a"].wait(5)
+    queued = m.start(req("b"))  # waits for the only worker
+    threading.Timer(0.2, fake.gates["a"].set).start()
+    m.shutdown(wait=True)
+    assert row(sm, first).status == "ok"
+    assert row(sm, queued).status == "aborted"
+    assert "b" not in fake.order
+
+
+def test_shutdown_ends_a_scheduled_lock_wait(mk):
+    make, fake, _spy, sm, _ = mk
+    m = make()
+    fake.gate("a")
+    m.start(req("a"))
+    assert fake.started["a"].wait(5)
+    waiting = m.start(req("a", trigger="schedule"))  # would wait up to 30 min for the device
+    time.sleep(0.2)
+    threading.Timer(0.3, fake.gates["a"].set).start()
+    t0 = time.monotonic()
+    m.shutdown(wait=True)
+    assert time.monotonic() - t0 < 5
+    r = row(sm, waiting)
+    assert r.status == "failed" and r.summary == "sword is shutting down"
