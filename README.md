@@ -66,7 +66,7 @@ Open http://localhost:8000. Health check: `GET /healthz`. A full example config 
 
 ## Login
 
-sword has one admin account. Everything except the login pages, `/healthz` and the PWA files needs a session.
+sword has one admin account. Everything except the login pages, `/healthz`, the static files under `/static/` and the PWA files needs a session.
 
 **First start.** A new install has no account. sword writes a one-time setup code to the container log (a WARNING
 line) and to `/data/setup-code`. Open the web UI, enter the code, and choose a username and a password of at least 12
