@@ -10,6 +10,7 @@ from sse_starlette.sse import EventSourceResponse
 from sword.config import Config
 from sword.db import Run, StepRow
 from sword.executor import Event
+from sword.web import labels
 from sword.web.deps import get_state, moved, redirect, render, require_config
 
 router = APIRouter()
@@ -37,11 +38,19 @@ def runs(
         q = q.where((Run.kind != "check") | (Run.status != "ok") | exists().where(StepRow.run_id == Run.id))
     with st.sessions() as s:
         rows = list(s.scalars(q))
+        # a check plans nothing: its "21 planned" reads as "19 drift, 2 updates"
+        checks = [r.id for r in rows if r.kind == "check" and r.status not in ("failed", "unreachable", "aborted")]
+        found: dict[int, list[StepRow]] = {i: [] for i in checks}
+        if checks:
+            for step in s.scalars(select(StepRow).where(StepRow.run_id.in_(checks), StepRow.status == "planned")):
+                found[step.run_id].append(step)
+        summaries = {i: labels.check_summary(r.summary, found[i]) for r in rows if (i := r.id) in found}
         names = sorted(set(s.scalars(select(Run.device))) | {d.name for d in (st.config.devices if st.config else [])})
     return render(
         request,
         "activity.html",
         runs=rows,
+        summaries=summaries,
         devices=names,
         statuses=STATUSES,
         triggers=TRIGGERS,
