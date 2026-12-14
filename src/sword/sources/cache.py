@@ -13,14 +13,12 @@ import threading
 import time
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cmp_to_key
 from pathlib import Path
 
-from packaging.version import InvalidVersion, Version
-
-from .apk import apk_info
-from .models import SourceError
+from .apk import apk_info, native_abis
+from .models import SourceError, compare_versions
 from .url import read_json, write_json
 
 log = logging.getLogger(__name__)
@@ -48,6 +46,8 @@ class CacheEntry:
     size: int
     downloaded_at: float
     path: Path
+    version_code: int | None = field(default=None, compare=False)
+    signer: str | None = field(default=None, compare=False)  # see ApkInfo.signer
 
 
 def safe(value: str) -> str:
@@ -64,20 +64,13 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _parse(v: str) -> Version | None:
-    try:
-        return Version(v)
-    except InvalidVersion:
-        return None
-
-
 def _newer_first(entries: list[CacheEntry]) -> list[CacheEntry]:
-    """Newest first: by parsed version when both sides parse, else by download time."""
+    """Newest first: by versionCode when both are known, else by parsed version when both parse, else by download time."""
 
     def cmp(a: CacheEntry, b: CacheEntry) -> int:
-        pa, pb = _parse(a.version), _parse(b.version)
-        if pa is not None and pb is not None and pa != pb:
-            return -1 if pa > pb else 1
+        order = compare_versions(a.version, b.version, a.version_code, b.version_code)
+        if order:
+            return -order
         if a.downloaded_at != b.downloaded_at:
             return -1 if a.downloaded_at > b.downloaded_at else 1
         return 0
@@ -91,7 +84,8 @@ class ApkCache:
         self._lock = _lock_for(root)
 
     def store(self, app_id: str, abi: str, src: Path, source_url: str) -> CacheEntry:
-        version = apk_info(src).version_name
+        info = apk_info(src)
+        version = info.version_name
         app_dir = self._dir(app_id)
         app_dir.mkdir(parents=True, exist_ok=True)
         dest = app_dir / f"{safe(version)}__{safe(abi)}.apk"
@@ -104,7 +98,9 @@ class ApkCache:
             # the file goes in under the lock too, so a concurrent prune never sees it unindexed
             with self._lock:
                 os.replace(tmp, dest)
-                entry = CacheEntry(app_id, version, abi, source_url, sha256, size, time.time(), dest)
+                entry = CacheEntry(
+                    app_id, version, abi, source_url, sha256, size, time.time(), dest, info.version_code, info.signer
+                )
                 # re-storing the same version/abi replaces the entry (same file name)
                 kept = [e for e in self.entries(app_id) if e.path != dest]
                 self._write(app_id, [*kept, entry])
@@ -187,7 +183,12 @@ class ApkCache:
             try:
                 app_id = app_for_package(apk_info(f).package)
                 if app_id is not None:
-                    self.store(app_id, UNIVERSAL, f, "")
+                    # v1 kept no ABI: an APK with native code for one ABI is that ABI's build, else universal
+                    try:
+                        abis = native_abis(f)
+                    except SourceError:
+                        abis = set()
+                    self.store(app_id, abis.pop() if len(abis) == 1 else UNIVERSAL, f, "")
                     moved += 1
             except SourceError as e:
                 log.warning("dropping unreadable v1 cache file %s: %s", f.name, e)
@@ -209,6 +210,8 @@ class ApkCache:
                 "sha256": e.sha256,
                 "size": e.size,
                 "downloaded_at": e.downloaded_at,
+                "version_code": e.version_code,
+                "signer": e.signer,
             }
             for e in entries
         ]
@@ -231,6 +234,8 @@ class ApkCache:
                         int(r["size"]),
                         float(r["downloaded_at"]),
                         self._dir(app_id) / name,
+                        _opt_int(r.get("version_code")),
+                        r.get("signer") if isinstance(r.get("signer"), str) else None,
                     )
                 )
         except (KeyError, TypeError, ValueError):
@@ -241,12 +246,39 @@ class ApkCache:
         out = []
         for f in sorted(self._dir(app_id).glob("*.apk")):
             try:
-                version = apk_info(f).version_name
+                info = apk_info(f)
             except SourceError:
                 log.warning("dropping unreadable cached APK %s", f.name)
                 f.unlink(missing_ok=True)
                 continue
             abi = f.stem.rpartition("__")[2] or UNIVERSAL
             st = f.stat()
-            out.append(CacheEntry(app_id, version, abi, "", _sha256(f), st.st_size, st.st_mtime, f))
+            out.append(
+                CacheEntry(
+                    app_id,
+                    info.version_name,
+                    abi,
+                    "",
+                    _sha256(f),
+                    st.st_size,
+                    st.st_mtime,
+                    f,
+                    info.version_code,
+                    info.signer,
+                )
+            )
         return out
+
+    def signer(self, app_id: str, version: str | None = None) -> str | None:
+        """Recorded signer of `version` of the app, else (no version, or not cached) of its newest signed entry."""
+        signed = [e for e in self.entries(app_id) if e.signer]
+        exact = [e for e in signed if e.version == version]
+        pick = exact or sorted(signed, key=lambda e: e.downloaded_at, reverse=True)
+        return pick[0].signer if pick else None
+
+
+def _opt_int(value: object) -> int | None:
+    try:
+        return None if value is None or isinstance(value, bool) else int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None

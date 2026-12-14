@@ -15,16 +15,25 @@ from .models import SourceError
 MAX_DOWNLOAD = 2 * 2**30
 
 
-def download(client: httpx.Client, url: str, dest: Path, extract: str | None, headers: dict[str, str] | None = None):
-    """GET `url` into `dest` (extracting a member if `extract`). Returns response headers, or None on 304."""
+def download(
+    client: httpx.Client,
+    url: str,
+    dest: Path,
+    extract: str | None,
+    headers: dict[str, str] | None = None,
+    abi: str | None = None,
+):
+    """GET `url` into `dest` (extracting a member for `abi` if `extract`). Returns response headers, or None on 304."""
     try:
-        return _download(client, url, dest, extract, headers)
+        return _download(client, url, dest, extract, headers, abi)
     except OSError as e:
         # a full disk or a permission problem fails this step, not the whole run
         raise SourceError(f"download of {url} failed: {e}") from e
 
 
-def _download(client: httpx.Client, url: str, dest: Path, extract: str | None, headers: dict[str, str] | None):
+def _download(
+    client: httpx.Client, url: str, dest: Path, extract: str | None, headers: dict[str, str] | None, abi: str | None
+):
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=".dl.", suffix=".tmp")
     tmp = Path(tmp_name)
@@ -49,11 +58,12 @@ def _download(client: httpx.Client, url: str, dest: Path, extract: str | None, h
         if extract:
             out = tmp.with_suffix(".out")
             try:
-                extract_member(tmp, extract, out)
+                extract_member(tmp, extract, out, abi)
+                os.replace(out, dest)
             except SourceError as e:
-                out.unlink(missing_ok=True)
                 raise SourceError(f"{url}: {e}") from e
-            os.replace(out, dest)
+            finally:
+                out.unlink(missing_ok=True)  # gone after the replace; left over only by a failure
         else:
             os.replace(tmp, dest)
         return resp_headers
