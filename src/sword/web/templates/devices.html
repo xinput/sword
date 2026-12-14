@@ -5,7 +5,8 @@
   <div class="title"><h1>Devices</h1><p>{{ rows|length }} device{{ "" if rows|length == 1 else "s" }}</p></div>
   <div class="actions">
     <form class="inline head-actions" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
-    <form class="inline head-actions" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
+    {% set apply_confirm = apply_all_confirm(state) %}
+    <form class="inline head-actions" method="post" action="/runs/all?kind=apply"{% if apply_confirm %} data-confirm="{{ apply_confirm }}"{% endif %}><button class="primary">Apply all</button></form>
     {% include "partials/all_runs_menu.html" %}
   </div>
 </header>
@@ -19,7 +20,7 @@
 {% for r in rows %}
 <tr>
   <td class="nolabel"><a href="/devices/{{ r.device.name|urlencode }}"><strong>{{ r.device.name }}</strong></a></td>
-  <td class="nolabel">{% with b=r.badge %}{% include "partials/badge.html" %}{% endwith %}</td>
+  <td class="nolabel">{% with b=change_badge(r.badge, device_changes(state, r.device.name)) %}{% include "partials/badge.html" %}{% endwith %}</td>
   <td data-label="Model">{{ r.snapshot.model if r.snapshot and r.snapshot.model else "–" }}</td>
   <td data-label="Room">{{ r.device.room or "–" }}</td>
   <td data-label="Host"><span class="mono">{{ r.device.host }}:{{ r.device.port }}</span></td>

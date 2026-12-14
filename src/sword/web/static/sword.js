@@ -140,12 +140,6 @@
     };
   }
 
-  // no zoom: iOS ignores user-scalable=no, so cancel pinch gestures here
-  document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
-  document.addEventListener("touchmove", function (e) {
-    if (e.touches.length > 1) e.preventDefault();
-  }, { passive: false });
-
   // header tab bars: keep the current tab in view instead of resetting to the first one
   document.querySelectorAll("nav.tabs").forEach(function (nav) {
     var a = nav.querySelector("a[aria-current='page']");

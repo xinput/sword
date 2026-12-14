@@ -299,20 +299,20 @@ def test_badge_without_run_has_no_link(make_client) -> None:
 def test_badge_drifted(make_client) -> None:
     client = make_client()
     put_status(client, first_device(client), drift=[item("a"), item("b")])
-    assert "2 drifted" in client.get("/devices").text
+    assert "2 changes" in client.get("/devices").text
 
 
 def test_badge_updates(make_client) -> None:
     client = make_client()
     put_status(client, first_device(client), updates=[item()])
     text = client.get("/devices").text
-    assert "1 update<" in text and "1 updates" not in text
+    assert "1 change<" in text and "1 changes" not in text
 
 
 def test_badge_two_updates_plural(make_client) -> None:
     client = make_client()
     put_status(client, first_device(client), updates=[item("a"), item("b")])
-    assert "2 updates" in client.get("/devices").text
+    assert "2 changes" in client.get("/devices").text
 
 
 def test_badge_unreachable_shows_stale_lists(make_client) -> None:
