@@ -6,10 +6,13 @@
   hx-get="/devices/{{ device.name|urlencode }}/packages/live" hx-target="#packages" hx-swap="outerHTML"
   hx-trigger="submit, change, input delay:300ms">
   <label>Search <input type="search" name="q" value="{{ q }}" placeholder="package or app name"></label>
-  {% for s in all_statuses %}
-  <label><input type="checkbox" name="status" value="{{ s }}"{% if s in statuses %} checked{% endif %}> {{ s }}</label>
-  {% endfor %}
-  <button>Filter</button>
+  <fieldset class="filters chips">
+    <legend class="visually-hidden">Show only</legend>
+    {% for s in all_statuses %}
+    <label class="chip"><input type="checkbox" name="status" value="{{ s }}"{% if s in statuses %} checked{% endif %}>{{ s|capitalize }}</label>
+    {% endfor %}
+  </fieldset>
+  <noscript><button>Filter</button></noscript>
 </form>
 <div id="packages" hx-get="/devices/{{ device.name|urlencode }}/packages/live{% if query %}?{{ query }}{% endif %}" hx-trigger="load" hx-swap="outerHTML">
   <p class="lock">Reading the device&hellip;</p>
