@@ -614,6 +614,9 @@ async def file_upload(request: Request, name: str) -> Response:
     """
     st = get_state(request)
     device = _device(st, name)
+    if device.name in st.manager.active():
+        # refuse before the body arrives: a run would only refuse the push after the whole upload
+        raise HTTPException(409, f"a run is active on {device.name}")
     tmp = st.settings.tmp_dir
     tmp.mkdir(parents=True, exist_ok=True)
     # never derived from the client's name
