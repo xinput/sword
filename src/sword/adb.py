@@ -70,6 +70,8 @@ class Adb:
             return Result(False, "", f"timeout after {timeout or self.timeout}s", -1)
         except OSError as e:
             return Result(False, "", str(e), -1)
+        except ValueError as e:  # an argument with a NUL byte: fail this command, never the whole run
+            return Result(False, "", f"invalid argument: {e}", -1)
         out = p.stdout.replace("\r", "")
         err = p.stderr.replace("\r", "")
         ok = p.returncode == 0 and not _looks_failed(out) and not _looks_failed(err)
