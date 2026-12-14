@@ -65,11 +65,12 @@ def test_phone_menus_stay_on_screen(page: Page, live_url: str, path: str) -> Non
         summary.click()
 
 
-def test_phone_never_zooms(page: Page, live_url: str) -> None:
+def test_phone_allows_pinch_zoom_without_auto_zoom(page: Page, live_url: str) -> None:
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(f"{live_url}/devices/Lounge/settings")
     viewport = page.locator("meta[name=viewport]").get_attribute("content") or ""
-    assert "maximum-scale=1" in viewport and "user-scalable=no" in viewport
+    # pinch zoom stays available (accessibility); only double-tap zoom is off via touch-action
+    assert "maximum-scale" not in viewport and "user-scalable" not in viewport and "viewport-fit=cover" in viewport
     assert page.evaluate("getComputedStyle(document.documentElement).touchAction") == "manipulation"
     # iOS zooms into a focused field below 16px
     sizes = page.evaluate(
