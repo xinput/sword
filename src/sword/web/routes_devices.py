@@ -1,20 +1,25 @@
 import json
+import logging
+from collections.abc import Callable
+from contextlib import ExitStack
+from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import ValidationError
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.orm import Session
 
-from sword.config import Config, ConfigError, Device, full_component, resolve_profile
-from sword.db import DeviceStatus, Run, Snapshot, StepRow
+from sword.config import IDENT_RE, Config, ConfigError, Device, full_component, resolve_profile
+from sword.db import BackupRow, DeviceStatus, LogRow, Run, Snapshot, StepRow
 from sword.executor import RunRequest
 from sword.runs import RunBusy
 from sword.web import labels
 from sword.web.deps import AppState, ConfigInvalid, get_state, redirect, render, require_config
 
+log = logging.getLogger(__name__)
 router = APIRouter()
 RunKind = Literal["plan", "apply", "backup", "check"]
 
@@ -326,17 +331,78 @@ def edit_device(
         cfgd.device(name)
     except KeyError:
         raise HTTPException(404, "unknown device") from None
+    try:
+        device = _device(name=new_name, host=host, port=port, profile=profile, room=room)
+    except ConfigError as e:
+        return _settings_page(request, name, 400, e.errors)
 
     def edit(c: Config) -> Config:
         c.devices = [device if d.name == name else d for d in c.devices]
         return c
 
-    try:
-        device = _device(name=new_name, host=host, port=port, profile=profile, room=room)
-        st.update_config(edit)
-    except ConfigError as e:
-        return _settings_page(request, name, 400, e.errors)
+    # the device lock (never waiting) keeps runs and device tools off the device while its address or name
+    # changes; a run queued for the lock still carries the old config, so it refuses the edit as well
+    names = sorted({name, new_name})
+    with ExitStack() as stack:
+        if not all(stack.enter_context(st.manager.device_lock(n)) for n in names) or _run_pending(st, name):
+            return _settings_page(request, name, 409, [f"a run is active on {name}: save again once it is done"])
+        try:
+            if new_name == name:
+                st.update_config(edit)
+            else:
+                _rename(st, name, new_name, lambda: st.update_config(edit))
+        except ConfigError as e:
+            return _settings_page(request, name, 400, e.errors)
     return redirect(f"/devices/{quote(new_name, safe='')}/settings", "device saved")
+
+
+def _run_pending(st: AppState, name: str) -> bool:
+    """A run is active on the device or still queued for it (a run row that has not finished)."""
+    if name in st.manager.active():
+        return True
+    with st.sessions() as s:
+        return bool(s.scalar(select(exists().where(Run.device == name, Run.status == "running"))))
+
+
+def _rename(st: AppState, old: str, new: str, save: Callable[[], None]) -> None:
+    """Rename a device in the config (`save`) and move its history (DB rows, backups folder) to the new name.
+
+    Refused (ConfigError) when the new name already has history of its own, e.g. from a removed device: the two
+    histories cannot be told apart once merged. The rows move in one transaction committed only after the config
+    is saved; the backups folder moves back when the save fails.
+    """
+    if not IDENT_RE.fullmatch(new) or (st.config is not None and any(d.name == new for d in st.config.devices)):
+        # an invalid or duplicate name: the config check refuses it before any history (or folder) moves
+        save()
+        return
+    base = st.settings.backups_dir
+    src, dst = base / old, base / new
+    with st.sessions() as s:
+        taken = dst.exists() or any(
+            s.scalar(select(exists().where(col == new)))
+            for col in (Run.device, Snapshot.device, DeviceStatus.device, BackupRow.device)
+        )
+        if taken:
+            raise ConfigError([f"{new} still has history from an earlier device: pick another name"])
+        for model in (Run, Snapshot, BackupRow, LogRow):
+            s.execute(update(model).where(model.device == old).values(device=new))
+        for row in s.scalars(select(BackupRow).where(BackupRow.device == new)):
+            p = Path(row.path)
+            if p.parent == src:
+                row.path = str(dst / p.name)
+        s.execute(update(DeviceStatus).where(DeviceStatus.device == old).values(device=new))
+        moved = src.is_dir()
+        if moved:
+            src.rename(dst)
+        try:
+            save()
+        except BaseException:
+            s.rollback()
+            if moved:
+                dst.rename(src)
+            raise
+        s.commit()
+    log.info("device %s renamed to %s; its history moved along", old, new)
 
 
 @router.post("/devices/{name}/delete")
