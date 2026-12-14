@@ -8,6 +8,7 @@ from packaging.version import InvalidVersion, Version
 from sword.backup import BackupData
 from sword.config import Config, PlaystoreSource, Profile, is_protected
 from sword.sources import Release
+from sword.sources.models import is_downgrade
 from sword.state import DeviceState, short_component
 
 Action = Literal[
@@ -56,9 +57,8 @@ def _parse(v: str) -> Version | None:
         return None
 
 
-def _is_downgrade(installed: str, release: str) -> bool:
-    a, b = _parse(installed), _parse(release)
-    return a is not None and b is not None and b < a
+def _is_downgrade(installed: str, release: str, release_code: int | None = None) -> bool:
+    return is_downgrade(installed, release, None, release_code)
 
 
 def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[str, Release]) -> Plan:
@@ -96,9 +96,10 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
             available.add(app_id)
             if release.version is None or release.version == current:
                 continue
-            if current is not None and _is_downgrade(current, release.version):
+            if current is not None and _is_downgrade(current, release.version, release.version_code):
                 warnings.append(
-                    f"{app_id}: installed {current} is newer than release {release.version}, not downgrading"
+                    f"{app_id}: installed {current} is newer than release {release.version} (or the two cannot be "
+                    "compared), not downgrading"
                 )
                 continue
         sid = f"install_apk:{app_id}"

@@ -142,12 +142,24 @@ def test_downgrade_warns_not_installs():
     assert len(p.warnings) == 1 and "a" in p.warnings[0]
 
 
-def test_unparseable_versions_install_when_strings_differ():
+def test_unparseable_versions_are_not_installed_without_a_version_code():
+    # the order is unknown: never risk a downgrade, warn instead
     p = _one_app("v-old", "v-new")
-    assert ids(p) == ["install_apk:a"]
+    assert p.steps == []
+    assert len(p.warnings) == 1 and "cannot be compared" in p.warnings[0]
     assert _one_app("weird", "weird").steps == []
-    # one side unparseable: no downgrade check
-    assert ids(_one_app("9.0", "nightly")) == ["install_apk:a"]
+    assert _one_app("9.0", "nightly").steps == []
+
+
+def test_unparseable_versions_install_when_the_release_version_code_is_known():
+    # a plain `install -r` of a lower versionCode is refused by Android itself: safe to try
+    import dataclasses
+
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=app("A", "com.a"))
+    state = make_state(installed=frozenset({"com.a"}), versions={"a": "v-old"})
+    release = dataclasses.replace(rel("a", "v-new"), version_code=42)
+    assert ids(plan(state, cfg, profile, {"a": release})) == ["install_apk:a"]
 
 
 def test_missing_release_warns():
