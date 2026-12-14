@@ -2,10 +2,12 @@
 
 import logging
 import re
+import threading
+import time
 from typing import Annotated, Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -21,9 +23,10 @@ from sword.config import (
     resolve_profile,
     set_member,
 )
-from sword.db import Snapshot
-from sword.executor import RollbackSpec, RunRequest
+from sword.db import Run, Snapshot
+from sword.executor import TAG_TARGET, RollbackSpec, RunRequest
 from sword.sources import ApkInfo, SourceError, list_release_assets, suggest_source
+from sword.sources.models import tag_version
 from sword.web.deps import AppState, get_state, redirect, render, require_config
 
 log = logging.getLogger(__name__)
@@ -35,6 +38,11 @@ GITHUB_RE = re.compile(
     r"https://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)(?:/releases(?:/latest)?)?/?"
 )
 KINDS = ("github", "url", "playstore")
+# how often and how long a rollback with "block" waits for its runs before it takes back unused blocks
+BLOCK_POLL = 2.0
+BLOCK_WAIT = 4 * 3600.0
+# run statuses of a rollback that went through (the app is on the target version now)
+ROLLED_BACK = ("ok", "changed", "partial")
 
 
 def slugify(name: str) -> str:
@@ -233,7 +241,13 @@ def refresh_catalog(request: Request, _: Annotated[Config, Depends(require_confi
 
 
 @router.get("/apps/new")
-def new_app(request: Request, url: Annotated[str, Query()] = "") -> Response:
+def new_app_form(request: Request) -> Response:
+    # auto-detect downloads server side, so it is a POST (CSRF-guarded); a GET only shows the empty form
+    return _form_page(request)
+
+
+@router.post("/apps/new")
+def new_app(request: Request, url: Annotated[str, Form()] = "") -> Response:
     if not url.strip():
         return _form_page(request)
     st = get_state(request)
@@ -327,9 +341,14 @@ def create_app(
     try:
         form = with_package(st, form)
         app = build_app(form)
-        app_id = unique_id(app.name, set(cfgd.apps))
         verify(st, app)
-        st.update_config(lambda c: _put(c, app_id, app))
+
+        def add(c: Config) -> Config:
+            # the id is picked under the config lock: two adds of the same name never overwrite each other
+            c.apps[unique_id(app.name, set(c.apps))] = app
+            return c
+
+        st.update_config(add)
     except ConfigError as e:
         return _form_page(request, 400, form=form, errors=e.errors)
     return redirect("/apps", f"added app {app.name}")
@@ -396,7 +415,15 @@ def edit_app(
         form = with_package(st, form)
         app = build_app(form)
         verify(st, app)
-        st.update_config(lambda c: _put(c, app_id, app))
+
+        def save(c: Config) -> Config:
+            if app_id not in c.apps:
+                raise KeyError(app_id)  # deleted meanwhile: an edit never brings it back
+            return _put(c, app_id, app)
+
+        st.update_config(save)
+    except KeyError as e:
+        raise HTTPException(404, "unknown app") from e
     except ConfigError as e:
         return _form_page(request, 400, form=form, errors=e.errors, app_id=app_id)
     return redirect("/apps", f"saved app {app.name}")
@@ -484,10 +511,14 @@ def _rollback_context(st: AppState, app_id: str, app: App) -> dict[str, Any]:
     else:
         try:
             for h in st.sources.history(app_id, app, abi):
-                if h.cached_version is not None or h.tag in app.skip:
+                # blocked and installed versions are versionNames: compare the asset's versionName when known,
+                # else the tag without its "v" (v1.2.3 -> 1.2.3)
+                version = getattr(h, "version", None) or tag_version(h.tag)
+                if h.cached_version is not None or version in app.skip:
                     continue
                 label = h.tag + (" (pre-release)" if h.prerelease else "")
-                options.append({"value": h.url, "version": h.tag, "label": label, "cached": False})
+                # the tag, not this ABI's asset URL: each device matches the asset for its own ABI
+                options.append({"value": TAG_TARGET + h.tag, "version": version, "label": label, "cached": False})
         except SourceError as e:
             log.info("no history for %s: %s", app_id, e)
             error = "GitHub not reachable, showing cached versions only"
@@ -529,6 +560,7 @@ def rollback_submit(
     device: Annotated[list[str] | None, Form()] = None,
     block: Annotated[str, Form()] = "",
     allow_data_loss: Annotated[str, Form()] = "",
+    allow_signer_change: Annotated[str, Form()] = "",
 ) -> Response:
     app = _rollback_app(request, app_id)
     st = get_state(request)
@@ -558,15 +590,23 @@ def rollback_submit(
                 st.update_config(lambda c: _add_skip(c, app_id, new))
             except ConfigError as e:
                 return _list_page(request, 400, e.errors)
-    spec = RollbackSpec(app_id, target, bool(allow_data_loss))
+    spec = RollbackSpec(app_id, target, bool(allow_data_loss), bool(allow_signer_change))
     reqs = [RunRequest(kind="rollback", device=n, trigger="manual", rollback=spec) for n in names]
     ids, busy = st.manager.start_many(reqs)
     if not ids and new:
         # every device was busy: nothing rolled back, so nothing may stay blocked
-        try:
-            st.update_config(lambda c: _drop_skip(c, app_id, new))
-        except ConfigError:
-            log.exception("cannot take the rollback block of %s back out", app_id)
+        _drop_blocks(st, app_id, new)
+    elif new:
+        # a failed rollback (e.g. INSTALL_FAILED_VERSION_DOWNGRADE) leaves the device on the version just blocked:
+        # once the runs are done, a block no device actually left behind is taken back out
+        started = dict(zip([n for n in names if n not in busy], ids, strict=False))
+        versions = {n: ctx["installed"][n] for n in started}
+        threading.Thread(
+            target=_settle_blocks,
+            args=(st, app_id, started, versions, new),
+            name=f"rollback-blocks-{app_id}",
+            daemon=True,
+        ).start()
     msg = f"rolling {app_id} back to {chosen['version']} on {len(ids)} device(s)"
     if busy:
         msg += f"; busy, skipped: {', '.join(busy)}"
@@ -579,8 +619,55 @@ def _add_skip(c: Config, app_id: str, versions: list[str]) -> Config:
 
 
 def _drop_skip(c: Config, app_id: str, versions: list[str]) -> Config:
-    c.apps[app_id].skip = [v for v in c.apps[app_id].skip if v not in versions]
+    if app_id in c.apps:  # deleted meanwhile: nothing left to unblock
+        c.apps[app_id].skip = [v for v in c.apps[app_id].skip if v not in versions]
     return c
+
+
+def _drop_blocks(st: AppState, app_id: str, versions: list[str]) -> None:
+    try:
+        st.update_config(lambda c: _drop_skip(c, app_id, versions))
+    except ConfigError:
+        log.exception("cannot take the rollback block of %s back out", app_id)
+
+
+def _settle_blocks(
+    st: AppState,
+    app_id: str,
+    started: dict[str, int],
+    installed: dict[str, str | None],
+    new: list[str],
+    poll: float | None = None,
+    wait: float | None = None,
+) -> list[str]:
+    """Wait for the rollback runs `started` (device -> run id), then unblock each of `new` that no device left.
+
+    A version stays blocked when a device that had it installed was rolled back. Returns the versions unblocked.
+    Never raises: it runs in its own thread.
+    """
+    try:
+        deadline = time.monotonic() + (BLOCK_WAIT if wait is None else wait)
+        while True:
+            with st.sessions() as s:
+                rows = s.query(Run.id, Run.status).filter(Run.id.in_(list(started.values()))).all()
+            status = dict(rows)
+            if len(status) < len(set(started.values())):
+                log.warning("rollback runs of %s not found; leaving the blocks %s", app_id, new)
+                return []
+            if all(v != "running" for v in status.values()):
+                break
+            if time.monotonic() >= deadline:
+                log.warning("rollback runs of %s still running; leaving the blocks %s", app_id, new)
+                return []
+            time.sleep(BLOCK_POLL if poll is None else poll)
+        left = {installed.get(n) for n, rid in started.items() if status[rid] in ROLLED_BACK}
+        drop = [v for v in new if v not in left]
+        if drop:
+            _drop_blocks(st, app_id, drop)
+        return drop
+    except Exception:
+        log.exception("cannot settle the rollback blocks of %s", app_id)
+        return []
 
 
 @router.post("/apps/{app_id}/skip/remove")
@@ -590,8 +677,15 @@ def remove_skip(
     _existing(request, app_id)
 
     def change(c: Config) -> Config:
+        if app_id not in c.apps:
+            raise KeyError(app_id)  # deleted since the check above
         c.apps[app_id].skip = [v for v in c.apps[app_id].skip if v != version]
         return c
 
-    get_state(request).update_config(change)
+    try:
+        get_state(request).update_config(change)
+    except KeyError as e:
+        raise HTTPException(404, "unknown app") from e
+    except ConfigError as e:
+        return _list_page(request, 400, e.errors)
     return redirect("/apps", f"{version} is no longer blocked for {app_id}")

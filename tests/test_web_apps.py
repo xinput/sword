@@ -104,7 +104,7 @@ def gh_release(name: str) -> dict:
 def test_new_github_url_prefills_patterns_and_package(client) -> None:
     respx.get(ST_API).respond(json=gh_release("smarttube"))
     respx.get(ST_ARM64).respond(content=(FIX / "apk" / "test.apk").read_bytes())
-    r = client.get("/apps/new", params={"url": "https://github.com/yuliskov/SmartTube/releases"})
+    r = client.post("/apps/new", data={"url": "https://github.com/yuliskov/SmartTube/releases"})
     assert r.status_code == 200
     assert "SmartTube_stable_25.12_arm64-v8a.apk" in r.text
     assert "SmartTube_stable_[\\d.]+_{abi}\\.apk$" in r.text
@@ -116,14 +116,14 @@ def test_new_github_without_apk_opens_advanced(client) -> None:
     rel = gh_release("smarttube")
     rel["assets"] = [{"name": "notes.txt", "browser_download_url": "https://github.com/o/r/notes.txt"}]
     respx.get("https://api.github.com/repos/o/r/releases/latest").respond(json=rel)
-    r = client.get("/apps/new", params={"url": "https://github.com/o/r"})
+    r = client.post("/apps/new", data={"url": "https://github.com/o/r"})
     assert "has no Android APK" in r.text
     assert '<details class="advanced" data-kind="github url" open>' in r.text
 
 
 def test_new_prefill_failure_keeps_form(client) -> None:
     respx.get(APK_URL).respond(status_code=404)
-    r = client.get("/apps/new", params={"url": APK_URL})
+    r = client.post("/apps/new", data={"url": APK_URL})
     assert r.status_code == 200
     assert "enter the package by hand" in r.text
     assert 'value="https://example.com/dl/test.apk"' in r.text
@@ -135,19 +135,19 @@ def test_new_uses_apk_label_as_name(client) -> None:
     serve_apk()
     srcs = state(client).sources
     srcs.apk_info = lambda path: ApkInfo("org.example.test", "1.2.3", "Example TV")
-    r = client.get("/apps/new", params={"url": APK_URL})
+    r = client.post("/apps/new", data={"url": APK_URL})
     assert 'value="Example TV"' in r.text
 
 
 def test_new_rejects_other_schemes(client) -> None:
-    r = client.get("/apps/new", params={"url": "ftp://x/y.apk"})
+    r = client.post("/apps/new", data={"url": "ftp://x/y.apk"})
     assert r.status_code == 400
     assert "only http(s) URLs" in r.text
 
 
 def test_new_direct_url_prefills(client) -> None:
     serve_apk()
-    r = client.get("/apps/new", params={"url": APK_URL})
+    r = client.post("/apps/new", data={"url": APK_URL})
     assert 'value="https://example.com/dl/test.apk"' in r.text
     assert 'value="org.example.test"' in r.text
 
@@ -375,7 +375,7 @@ def test_hostile_strings_are_escaped(client) -> None:
 
     state(client).sources = Evil()
     pages = [
-        client.get("/apps/new", params={"url": "https://github.com/o/r"}).text,
+        client.post("/apps/new", data={"url": "https://github.com/o/r"}).text,
         client.get("/apps").text,
         client.post("/apps/test", data=form(), headers={"HX-Request": "true"}).text,
         client.post("/apps/test", data=form()).text,
@@ -513,11 +513,7 @@ def test_rollback_form_lists_cached_then_history(rb) -> None:
     assert r.status_code == 200
     t = r.text
     # cached (matching ABI or universal) first, then uncached history; other-ABI cache hidden
-    assert (
-        t.index('value="29.0"')
-        < t.index('value="27.0"')
-        < t.index('value="https://github.com/yuliskov/SmartTube/releases/download/31.0/a.apk"')
-    )
+    assert t.index('value="29.0"') < t.index('value="27.0"') < t.index('value="tag:31.0"')
     assert "cached" in t and 'value="28.0"' not in t
     assert state(rb).sources.abis == ["arm64-v8a"]
     assert 'name="block" checked' in t.replace("\n", " ") or 'name="block" value="1" checked' in t
@@ -532,9 +528,9 @@ def test_rollback_form_hides_installed_and_blocked(rb) -> None:
 
     state(rb).update_config(block)
     t = rb.get("/apps/smarttube/rollback").text
-    assert "download/30.0/" not in t  # installed on the preselected devices
-    assert "download/29.5/" not in t  # blocked
-    assert "download/31.0/" in t
+    assert 'value="tag:30.0"' not in t  # installed on the preselected devices
+    assert 'value="tag:29.5"' not in t  # blocked
+    assert 'value="tag:31.0"' in t
 
 
 def test_rollback_form_history_offline_note(rb) -> None:
@@ -587,11 +583,10 @@ def test_rollback_submit_without_block_leaves_skip(rb) -> None:
 
 def test_rollback_submit_history_target_not_blocking_itself(rb) -> None:
     calls = patch_start(rb)
-    url = "https://github.com/yuliskov/SmartTube/releases/download/31.0/a.apk"
     snap(rb, "Lounge", "31.0")
-    rb.post("/apps/smarttube/rollback", data={"target": url, "device": ["Lounge", "Study"], "block": "1"})
+    rb.post("/apps/smarttube/rollback", data={"target": "tag:31.0", "device": ["Lounge", "Study"], "block": "1"})
     assert yaml.safe_load(state(rb).settings.config_path.read_text())["apps"]["smarttube"]["skip"] == ["30.0"]
-    assert calls[0][0].rollback.target == url and calls[0][0].rollback.allow_data_loss is False
+    assert calls[0][0].rollback.target == "tag:31.0" and calls[0][0].rollback.allow_data_loss is False
 
 
 def test_rollback_submit_busy_device_reported(rb) -> None:
@@ -709,3 +704,140 @@ def test_edit_keeps_blocked_versions_and_permissions(client) -> None:
 def test_add_app_rejects_a_repo_path(client) -> None:
     r = client.post("/apps", data=form(kind="github", repo="../../user?", assets="x", url=""))
     assert r.status_code == 400 and "owner/repo" in r.text
+
+
+# -- review fixes ----------------------------------------------------------------------------
+
+
+def test_new_app_get_never_downloads(client) -> None:
+    # a cross-site link to /apps/new?url=... must not make the server fetch anything (respx fails any request)
+    r = client.get("/apps/new", params={"url": APK_URL})
+    assert r.status_code == 200 and APK_URL not in r.text
+    page = client.get("/apps").text
+    assert '<form class="stack" method="post" action="/apps/new">' in page
+
+
+def test_rollback_compares_versions_not_tags(rb) -> None:
+    def block(c):
+        c.apps["smarttube"].skip = ["29.5"]
+        return c
+
+    state(rb).update_config(block)
+    state(rb).sources = RollbackSources(
+        cached=[("29.0", "arm64-v8a", "u29")],
+        history=[hist("v31.0"), hist("v30.0"), hist("v29.5"), _with_version(hist("build-7"), "28.0")],
+    )
+    t = rb.get("/apps/smarttube/rollback").text
+    assert 'value="tag:v31.0"' in t
+    assert 'value="tag:v30.0"' not in t  # v30.0 is the installed 30.0
+    assert 'value="tag:v29.5"' not in t  # blocked as 29.5
+    assert 'value="tag:build-7"' in t
+    calls = patch_start(rb)
+    rb.post("/apps/smarttube/rollback", data={"target": "tag:build-7", "device": "Lounge", "allow_signer_change": "1"})
+    assert calls[0][0].rollback.target == "tag:build-7" and calls[0][0].rollback.allow_signer_change is True
+
+
+def _with_version(h, version):
+    import dataclasses
+
+    return dataclasses.replace(h, version=version)
+
+
+def _runs(client, *statuses):
+    from sword.db import Run
+
+    ids = []
+    with state(client).sessions() as s:
+        for st in statuses:
+            run = Run(trigger="manual", kind="rollback", device="x", status=st)
+            s.add(run)
+            s.commit()
+            ids.append(run.id)
+    return ids
+
+
+def _skip(client):
+    return yaml.safe_load(state(client).settings.config_path.read_text())["apps"]["smarttube"].get("skip", [])
+
+
+def test_failed_rollback_takes_its_block_back(rb) -> None:
+    from sword.web import routes_apps
+
+    st = state(rb)
+    st.update_config(lambda c: routes_apps._add_skip(c, "smarttube", ["30.0", "30.1"]))
+    lounge, study = _runs(rb, "failed", "changed")
+    # Lounge (30.0) failed: 30.0 is unblocked; Study (30.1) rolled back: 30.1 stays blocked
+    dropped = routes_apps._settle_blocks(
+        st, "smarttube", {"Lounge": lounge, "Study": study}, {"Lounge": "30.0", "Study": "30.1"}, ["30.0", "30.1"]
+    )
+    assert dropped == ["30.0"] and _skip(rb) == ["30.1"]
+
+
+def test_settle_blocks_waits_for_running_runs_and_gives_up_on_unknown_ones(rb) -> None:
+    from sword.db import Run
+    from sword.web import routes_apps
+
+    st = state(rb)
+    st.update_config(lambda c: routes_apps._add_skip(c, "smarttube", ["30.0"]))
+    (rid,) = _runs(rb, "running")
+    assert routes_apps._settle_blocks(st, "smarttube", {"Lounge": rid}, {"Lounge": "30.0"}, ["30.0"], 0.01, 0.05) == []
+    assert routes_apps._settle_blocks(st, "smarttube", {"Lounge": 9999}, {"Lounge": "30.0"}, ["30.0"]) == []
+    assert _skip(rb) == ["30.0"]
+    with st.sessions() as s:
+        s.get(Run, rid).status = "unreachable"
+        s.commit()
+    assert routes_apps._settle_blocks(st, "smarttube", {"Lounge": rid}, {"Lounge": "30.0"}, ["30.0"], 0.01) == ["30.0"]
+    assert _skip(rb) == []
+
+
+def test_rollback_submit_unblocks_after_the_run_failed(rb, monkeypatch) -> None:
+    import time
+
+    from sword.web import routes_apps
+
+    monkeypatch.setattr(routes_apps, "BLOCK_POLL", 0.01)
+    ids = _runs(rb, "failed")
+    state(rb).manager.start_many = lambda reqs: (ids, [])
+    r = rb.post("/apps/smarttube/rollback", data={"target": "29.0", "device": "Lounge", "block": "1"})
+    assert r.status_code == 303
+    deadline = time.monotonic() + 5
+    while _skip(rb) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert _skip(rb) == []
+
+
+def test_concurrent_add_gets_its_own_id(client, monkeypatch) -> None:
+    from sword.web import routes_apps
+
+    serve_apk()
+    real_verify = routes_apps.verify
+
+    def verify_while_another_add_lands(st, app):
+        real_verify(st, app)
+        st.update_config(lambda c: routes_apps._put(c, "test-app", app.model_copy(update={"name": "Other"})))
+
+    monkeypatch.setattr(routes_apps, "verify", verify_while_another_add_lands)
+    assert client.post("/apps", data=form()).status_code == 303
+    apps = state(client).config.apps
+    assert apps["test-app"].name == "Other" and apps["test-app-2"].name == "Test App"
+
+
+def test_edit_of_an_app_deleted_meanwhile_is_404(client, monkeypatch) -> None:
+    from sword.web import routes_apps
+
+    serve_apk()
+    client.post("/apps", data=form(name="Gone Soon"))
+
+    def verify_while_deleted(st, app):
+        st.update_config(lambda c: routes_apps._with_apps(c, {k: v for k, v in c.apps.items() if k != "gone-soon"}))
+
+    monkeypatch.setattr(routes_apps, "verify", verify_while_deleted)
+    assert client.post("/apps/gone-soon/edit", data=form(name="Gone Soon")).status_code == 404
+    assert "gone-soon" not in state(client).config.apps
+
+
+def test_remove_skip_of_an_app_deleted_meanwhile_is_404(client, monkeypatch) -> None:
+    from sword.web import routes_apps
+
+    monkeypatch.setattr(routes_apps, "_existing", lambda request, app_id: None)
+    assert client.post("/apps/nope/skip/remove", data={"version": "1.0"}).status_code == 404
