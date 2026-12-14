@@ -117,6 +117,9 @@ class AppState:
             new = fn(self.config.model_copy(deep=True))
             validated = cfg.parse(yaml.safe_dump(cfg.to_data(new), sort_keys=False))
             cfg.save(self.settings.config_path, validated)
+            if validated.apps != self.config.apps:
+                # cached catalog results are keyed by app id: an edited source must not show the old version
+                self.catalog_cache.clear()
             self.config = validated
             self.scheduler.reload()
 
@@ -124,6 +127,7 @@ class AppState:
         """Save an already validated config (e.g. an import), swap it in and reload the scheduler."""
         with self._lock:
             cfg.save(self.settings.config_path, new)
+            self.catalog_cache.clear()  # an import may define different apps under the same ids
             self.config = new
             self.config_error = []
             if self.scheduler.running:
