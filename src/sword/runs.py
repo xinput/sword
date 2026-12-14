@@ -17,7 +17,7 @@ from sword import drift
 from sword.config import Config
 from sword.db import LogRow, Run, abort_running
 from sword.executor import Event, RestoreSpec, RunRequest, run_device
-from sword.notify import Notifier
+from sword.notify import BAD_STATUSES, Notifier, Priority
 from sword.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -68,6 +68,12 @@ class RunManager:
         self._restores: OrderedDict[int, RestoreSpec] = OrderedDict()
         # notification waiters; shutdown(wait=True) joins them so none touches the DB after the engine is disposed
         self._waiters: list[threading.Thread] = []
+        # (device, status) of the failures the last scheduled apply summary reported, so the same ones are not
+        # sent again every night (in memory: after a restart they are reported once more)
+        self._last_scheduled_bad: frozenset[tuple[str, str]] = frozenset()
+        # devices with a scheduled (non-check) run queued, waiting for the lock or running: the next scheduled
+        # run skips them instead of piling up behind the device lock
+        self._scheduled: set[str] = set()
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -158,8 +164,9 @@ class RunManager:
     def start_all(self, kind: str, trigger: str, busy: list[str] | None = None) -> list[int]:
         """Start one run per configured device, in parallel; one notification when all are done.
 
-        A check skips a busy device (no run row, a log entry); a scheduled apply waits for it; a manual run skips it.
-        Skipped devices are appended to `busy` when given. A device whose run cannot be started never holds back
+        A check skips a busy device (no run row, a log entry); a scheduled apply waits for it, unless an earlier
+        scheduled run of the device is still queued or running (then it is skipped like a check); a manual run
+        skips it. Skipped devices are appended to `busy` when given. A device whose run cannot be started never holds back
         the others.
         """
         config = self.get_config()
@@ -175,23 +182,39 @@ class RunManager:
                         busy.append(device.name)
                     continue
                 held = True
+            elif trigger == "schedule":
+                with self._guard:
+                    pending = device.name in self._scheduled
+                    self._scheduled.add(device.name)
+                if pending:
+                    self._note("warn", device.name, f"scheduled {kind} skipped: the previous one has not finished")
+                    if busy is not None:
+                        busy.append(device.name)
+                    continue
             try:
                 run_id, future = self._submit(req, held)
             except RunBusy as e:
                 log.warning("%s", e)
+                self._unschedule(req)
                 if busy is not None:
                     busy.append(device.name)
                 continue
             except Exception:
                 log.exception("cannot start the %s run on %s", kind, device.name)
+                self._unschedule(req)
                 continue
             ids.append(run_id)
             futures.append(future)
         if kind in NOTIFY_KINDS and futures:
-            self._spawn(self._notify, futures, kind)
+            self._spawn(self._notify, futures, kind, trigger == "schedule")
         if (kind == "check" or (kind == "apply" and trigger == "schedule")) and futures:
             self._spawn(self._notify_drift, futures, kind == "check" and trigger == "schedule")
         return ids
+
+    def _unschedule(self, req: RunRequest) -> None:
+        if req.trigger == "schedule" and req.kind != "check":
+            with self._guard:
+                self._scheduled.discard(req.device)
 
     def _note(self, level: str, device: str, message: str) -> None:
         """A log entry outside any run, shown on the logs page (Python's log alone is easy to miss)."""
@@ -266,6 +289,7 @@ class RunManager:
             log.exception("run %s on %s crashed", run_id, req.device)
             status = self._fail(run_id, req, "run crashed")
         finally:
+            self._unschedule(req)
             self._finish(run_id)
         return req.device, status
 
@@ -296,16 +320,32 @@ class RunManager:
         self._emit(run_id, Event(datetime.now(UTC), req.device, "error", reason, status="failed"))
         return "failed"
 
-    def _notify(self, futures: list[Future[tuple[str, str]]], kind: str) -> None:
+    def _notify(self, futures: list[Future[tuple[str, str]]], kind: str, scheduled: bool = False) -> None:
+        """Send the summary of a batch.
+
+        A scheduled batch leaves out unreachable devices (the drift notices report those once, when they go away
+        and come back) and does not repeat failures the previous scheduled summary already reported.
+        """
         try:
             results = dict(_finished(futures))
+            summary_priority: Priority | None = None
+            if scheduled:
+                results = {d: st for d, st in results.items() if st != "unreachable"}
+                bad = frozenset((d, st) for d, st in results.items() if st in BAD_STATUSES)
+                with self._guard:
+                    repeated, self._last_scheduled_bad = bad and bad == self._last_scheduled_bad, bad
+                if repeated:
+                    if not any(st == "changed" for st in results.values()):
+                        return  # nothing new: the same failures as last time, nothing changed
+                    summary_priority = "low"  # report the changes; the failures were already reported
             notifier = self.notifier_factory(self.get_config())
             if notifier is None:
                 return
             with closing(notifier):
                 summary = notifier.summarize(results)
                 if summary is not None:
-                    notifier.send(*summary)
+                    title, body, priority = summary
+                    notifier.send(title, body, summary_priority or priority)
         except Exception:
             log.exception("notification failed")
 

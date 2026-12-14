@@ -670,3 +670,86 @@ def test_scheduled_partial_check_is_notified(mk, noticed):
     m.shutdown(wait=True)
     assert len(spy.sent) == 1
     assert "a: check incomplete" in spy.sent[0][1]
+
+
+def _summaries(spy) -> list[tuple]:
+    return [s for s in spy.sent if s[0].startswith("S.W.O.R.D.:")]
+
+
+def _settle(m, sm, ids):
+    drain(sm, ids)
+    with m._guard:
+        waiters = list(m._waiters)
+    for t in waiters:
+        t.join(5)
+
+
+def test_scheduled_summary_leaves_out_unreachable(mk):
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    fake.status = {"a": "unreachable", "b": "ok"}
+    _settle(m, sm, m.start_all("apply", "schedule"))
+    assert _summaries(spy) == []
+    fake.status = {"a": "unreachable", "b": "changed"}
+    _settle(m, sm, m.start_all("apply", "schedule"))
+    assert _summaries(spy) == [("S.W.O.R.D.: 1 changed, 0 failed", "b: changed", "low")]
+
+
+def test_scheduled_summary_does_not_repeat_the_same_failure(mk):
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    fake.status = {"a": "partial", "b": "ok"}
+    _settle(m, sm, m.start_all("apply", "schedule"))
+    assert [s[2] for s in _summaries(spy)] == ["high"]
+    _settle(m, sm, m.start_all("apply", "schedule"))
+    assert len(_summaries(spy)) == 1  # same failure, nothing changed: no repeat
+    fake.status = {"a": "partial", "b": "changed"}
+    _settle(m, sm, m.start_all("apply", "schedule"))
+    assert _summaries(spy)[-1][2] == "low"  # the change is reported, the old failure not as high again
+    fake.status = {"a": "ok", "b": "ok"}
+    _settle(m, sm, m.start_all("apply", "schedule"))
+    fake.status = {"a": "partial", "b": "ok"}
+    _settle(m, sm, m.start_all("apply", "schedule"))
+    assert _summaries(spy)[-1][2] == "high"  # it came back after a clean run: reported again
+    assert len(_summaries(spy)) == 3
+
+
+def test_manual_apply_summary_always_sent(mk):
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    fake.status = {"a": "failed", "b": "ok"}
+    _settle(m, sm, m.start_all("apply", "manual"))
+    _settle(m, sm, m.start_all("apply", "manual"))
+    assert len(_summaries(spy)) == 2
+
+
+def test_scheduled_apply_skips_device_with_scheduled_run_pending(mk):
+    from sword.db import LogRow
+
+    make, fake, _spy, sm, _ = mk
+    m = make()
+    fake.gate("a")
+    fake.gate("b").set()
+    first = m.start_all("apply", "schedule")
+    assert fake.started["a"].wait(5)
+    drain(sm, [first[1]])
+    skipped: list[str] = []
+    second = m.start_all("apply", "schedule", busy=skipped)
+    assert skipped == ["a"] and len(second) == 1 and row(sm, second[0]).device == "b"
+    with sm() as s:
+        assert any("previous one has not finished" in r.message for r in s.scalars(select(LogRow)))
+    fake.gates["a"].set()
+    drain(sm, first + second)
+    for _ in range(200):  # the worker drops the mark after the run row is final
+        if "a" not in m._scheduled:
+            break
+        time.sleep(0.01)
+    third = m.start_all("apply", "schedule")
+    assert len(third) == 2
+    drain(sm, third)
