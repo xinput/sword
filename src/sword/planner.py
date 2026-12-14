@@ -57,8 +57,10 @@ def _parse(v: str) -> Version | None:
         return None
 
 
-def _is_downgrade(installed: str, release: str, release_code: int | None = None) -> bool:
-    return is_downgrade(installed, release, None, release_code)
+def _is_downgrade(
+    installed: str, release: str, installed_code: int | None = None, release_code: int | None = None
+) -> bool:
+    return is_downgrade(installed, release, installed_code, release_code)
 
 
 def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[str, Release]) -> Plan:
@@ -103,9 +105,16 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
             continue
         if installed:
             available.add(app_id)
-            if release.version is None or release.version == current:
+            current_code = state.version_codes.get(app_id)
+            rebuilt = (
+                release.version == current
+                and current_code is not None
+                and release.version_code is not None
+                and release.version_code > current_code
+            )
+            if release.version is None or (release.version == current and not rebuilt):
                 continue
-            if current is not None and _is_downgrade(current, release.version, release.version_code):
+            if current is not None and _is_downgrade(current, release.version, current_code, release.version_code):
                 warnings.append(
                     f"{app_id}: installed {current} is newer than release {release.version} (or the two cannot be "
                     "compared), not downgrading"

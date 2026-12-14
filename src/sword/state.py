@@ -30,6 +30,8 @@ class DeviceState:
     home: str | None
     # app id -> permissions granted on the device, for the profile apps that configure permissions
     granted: dict[str, frozenset[str]] = field(default_factory=dict)
+    # app id -> installed versionCode, when dumpsys shows one; compared before the versionName
+    version_codes: dict[str, int | None] = field(default_factory=dict)
 
 
 def parse_packages(text: str) -> frozenset[str]:
@@ -43,6 +45,16 @@ def parse_version_name(dumpsys: str) -> str | None:
         s = line.strip()
         if s.startswith("versionName="):
             return s.removeprefix("versionName=").strip() or None
+    return None
+
+
+def parse_version_code(dumpsys: str) -> int | None:
+    """The first `versionCode=` in `dumpsys package` (the installed one; an updated system app lists it first)."""
+    for line in dumpsys.splitlines():
+        s = line.strip()
+        if s.startswith("versionCode="):
+            num = s.removeprefix("versionCode=").split(maxsplit=1)[0] if len(s) > len("versionCode=") else ""
+            return int(num) if num.isdigit() else None
     return None
 
 
@@ -108,11 +120,13 @@ def read_state(
     disabled = parse_packages(sh("pm list packages -d"))
     versions: dict[str, str | None] = {}
     granted: dict[str, frozenset[str]] = {}
+    codes: dict[str, int | None] = {}
     for a in profile.apps:
         app = config.apps[a]
         # a package removed for the user still has a versionName in dumpsys: it is not installed, so no version
         dumpsys = sh(f"dumpsys package {app.package}") if app.package in installed else None
         versions[a] = parse_version_name(dumpsys) if dumpsys is not None else None
+        codes[a] = parse_version_code(dumpsys) if dumpsys is not None else None
         if app.permissions:
             granted[a] = parse_granted_permissions(dumpsys) if dumpsys is not None else frozenset()
     settings = {(s.ns, s.key): setting_value(sh("settings get", s.ns, s.key)) for s in profile.settings}
@@ -120,5 +134,18 @@ def read_state(
     default_ime = setting_value(sh("settings get secure default_input_method"))
     home = parse_home(sh(HOME_CMD))
     return DeviceState(
-        model, firmware, android, abi, known, installed, disabled, versions, settings, imes, default_ime, home, granted
+        model,
+        firmware,
+        android,
+        abi,
+        known,
+        installed,
+        disabled,
+        versions,
+        settings,
+        imes,
+        default_ime,
+        home,
+        granted,
+        codes,
     )

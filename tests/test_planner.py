@@ -814,3 +814,27 @@ def test_restore_from_profile_empty_backup_value_matches_unset():
     profile = Profile(settings=[Setting(ns="global", key="a", value="1")])
     state = make_state(settings={("global", "a"): None})
     assert restore_from_profile(state, profile, {("global", "a"): ""}).steps == []
+
+
+def test_same_version_name_rebuild_installs_when_the_version_code_is_higher():
+    import dataclasses
+
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=app("A", "com.a"))
+    state = make_state(installed=frozenset({"com.a"}), versions={"a": "1.0"}, version_codes={"a": 10})
+    assert ids(plan(state, cfg, profile, {"a": dataclasses.replace(rel("a", "1.0"), version_code=11)})) == [
+        "install_apk:a"
+    ]
+    assert plan(state, cfg, profile, {"a": dataclasses.replace(rel("a", "1.0"), version_code=10)}).steps == []
+    assert plan(state, cfg, profile, {"a": rel("a", "1.0")}).steps == []
+
+
+def test_installed_version_code_decides_a_downgrade():
+    import dataclasses
+
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=app("A", "com.a"))
+    # the names say newer, the codes say older: Android compares codes, so do not install
+    state = make_state(installed=frozenset({"com.a"}), versions={"a": "1.0"}, version_codes={"a": 20})
+    p = plan(state, cfg, profile, {"a": dataclasses.replace(rel("a", "2.0"), version_code=19)})
+    assert p.steps == [] and "not downgrading" in p.warnings[0]

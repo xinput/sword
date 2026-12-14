@@ -9,6 +9,7 @@ from sword.state import (
     parse_granted_permissions,
     parse_home,
     parse_packages,
+    parse_version_code,
     parse_version_name,
     read_state,
 )
@@ -247,3 +248,9 @@ def test_read_state_granted_empty_when_not_installed():
     a.replies["pm list packages -u"] = ""
     s = read_state(a, "h:5555", cfg, cfg.profiles["p"])
     assert s.granted == {"perm": frozenset()}
+
+
+def test_parse_version_code() -> None:
+    assert parse_version_code(fx("dumpsys-package-smarttube.txt")) == 1234
+    assert parse_version_code("versionName=1.0\n") is None
+    assert parse_version_code("    versionCode=abc minSdk=21\n") is None
