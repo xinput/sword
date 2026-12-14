@@ -128,6 +128,8 @@ class _Runner:
         self.failed = 0
         self.skipped = 0
         self.releases: dict[str, Release] = {}
+        # app ids whose release could not be resolved: the drift status keeps their previous install entries
+        self.unresolved: set[str] = set()
         # device status to store once the run went through: (plan, the state it was made from)
         self.final: tuple[Plan, DeviceState] | None = None
 
@@ -244,6 +246,7 @@ class _Runner:
                         release = self.sources.resolve_unblocked(app_id, app, state.abi) or blocked
                 self.releases[app_id] = release
             except (SourceError, OSError) as e:
+                self.unresolved.add(app_id)
                 if not record_failures:
                     self.event("warn", f"{app_id}: {e}")
                     continue
@@ -710,7 +713,9 @@ def run_device(
             # set by a run that went through, or by a rollback that failed after changing the device
             p, state = runner.final
             _write_status(
-                session_factory, req.device, lambda s: drift.record(s, req.device, p, state, rid, config.temporary_imes)
+                session_factory,
+                req.device,
+                lambda s: drift.record(s, req.device, p, state, rid, config.temporary_imes, runner.unresolved),
             )
         # finalize the row first; events (guarded in runner.event) come after
         run.status = status

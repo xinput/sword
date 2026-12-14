@@ -313,12 +313,14 @@ class RunManager:
         """Send the drift notices of each device once the runs are done (check runs, scheduled applies).
 
         With `report_failed` (scheduled checks) a check that failed is also reported: it records no drift state,
-        so the drift notices alone would say nothing, night after night.
+        so the drift notices alone would say nothing, night after night. So is a partial check (a release that
+        could not be resolved), whose drift status keeps that app's previous entries.
         """
         try:
             results = _finished(futures)
             devices = [device for device, _ in results]
-            failed = [device for device, status in results if status == "failed"] if report_failed else []
+            # a partial check could not resolve some releases: its drift status is incomplete, so say so
+            failed = [(d, st) for d, st in results if st in ("failed", "partial")] if report_failed else []
             config = self.get_config()
             notifier = self.notifier_factory(config)
         except Exception:
@@ -337,7 +339,11 @@ class RunManager:
                 try:
                     notifier.send(
                         f"S.W.O.R.D.: check failed on {len(failed)} device(s)",
-                        "\n".join(f"{d}: check failed" for d in failed) + "\nSee Activity for the reason.",
+                        "\n".join(
+                            f"{d}: check failed" if st == "failed" else f"{d}: check incomplete (release unknown)"
+                            for d, st in failed
+                        )
+                        + "\nSee Activity for the reason.",
                         "high",
                     )
                 except Exception:

@@ -657,3 +657,16 @@ def test_shutdown_ends_a_scheduled_lock_wait(mk):
     assert time.monotonic() - t0 < 5
     r = row(sm, waiting)
     assert r.status == "failed" and r.summary == "sword is shutting down"
+
+
+def test_scheduled_partial_check_is_notified(mk, noticed):
+    # a partial check could not resolve a release: its drift status is incomplete
+    make, fake, spy, _sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    fake.status = {"a": "partial"}
+    m.start_all("check", "schedule")
+    m.shutdown(wait=True)
+    assert len(spy.sent) == 1
+    assert "a: check incomplete" in spy.sent[0][1]

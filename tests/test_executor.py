@@ -1596,3 +1596,17 @@ def test_failed_grant_fails_its_step_only(env, tmp_path):
     rows = steps(env[1])
     assert rows[f"grant_perm:smarttube:{PERM_W}"].status == "failed"
     assert rows[f"grant_perm:smarttube:{PERM_R}"].status == "ok"
+
+
+def test_check_with_unresolved_release_keeps_its_drift(env, tmp_path):
+    sm = env[1]
+    go(env, make_adb(), default_sources(tmp_path), kind="check")
+    first = status_row(sm)
+    assert "install_apk:smarttube" in {e["step_id"] for e in json.loads(first.drift)}
+    sources = default_sources(tmp_path)
+    sources.releases["smarttube"] = SourceError("GitHub API 503")
+    status, _ = go(env, make_adb(), sources, kind="check")
+    assert status == "partial"
+    row = status_row(sm)
+    assert "install_apk:smarttube" in {e["step_id"] for e in json.loads(row.drift)}
+    assert row.drift_fp == first.drift_fp
