@@ -94,3 +94,98 @@ def test_upload_refused_before_body_while_run_active(make_client, monkeypatch) -
     monkeypatch.setattr("sword.devtools.files.receive_upload", boom)
     r = client.post(f"/devices/{name}/files/upload", data={"path": "/sdcard"}, files={"file": ("a.txt", b"x")})
     assert r.status_code == 409
+
+
+# -- device edits: device lock and history on rename -----------------------------------
+
+
+def _edit(client, current, **fields):
+    d = state(client).config.device(current)
+    data = {"name": d.name, "host": d.host, "port": str(d.port), "profile": d.profile, **fields}
+    return client.post(f"/devices/{current}/edit", data=data)
+
+
+def test_edit_refused_while_device_lock_held(make_client) -> None:
+    client = make_client()
+    st = state(client)
+    name = st.config.devices[0].name
+    with st.manager.device_lock(name) as held:
+        assert held
+        r = _edit(client, name, host="other.lan")
+    assert r.status_code == 409 and "a run is active" in r.text
+    assert st.config.device(name).host != "other.lan"
+
+
+def test_edit_refused_while_run_queued(make_client) -> None:
+    from sword.db import Run
+
+    client = make_client()
+    st = state(client)
+    name = st.config.devices[0].name
+    with st.sessions() as s:
+        s.add(Run(trigger="schedule", kind="apply", device=name, status="running"))
+        s.commit()
+    r = _edit(client, name, name="Renamed")
+    assert r.status_code == 409
+    assert name in [d.name for d in st.config.devices]
+
+
+def test_rename_moves_history_and_backups(make_client) -> None:
+    from sqlalchemy import select
+
+    from sword.db import BackupRow, DeviceStatus, LogRow, Run, Snapshot
+
+    client = make_client()
+    st = state(client)
+    name = st.config.devices[0].name
+    folder = st.settings.backups_dir / name
+    folder.mkdir(parents=True)
+    (folder / "b1.txt").write_text("x")
+    with st.sessions() as s:
+        run = Run(trigger="manual", kind="backup", device=name, status="ok")
+        s.add(run)
+        s.flush()
+        s.add_all(
+            [
+                Snapshot(device=name, model="SHIELD"),
+                DeviceStatus(device=name),
+                BackupRow(device=name, run_id=run.id, path=str(folder / "b1.txt")),
+                LogRow(level="info", device=name, message="hi"),
+            ]
+        )
+        s.commit()
+    r = _edit(client, name, name="Renamed")
+    assert r.status_code == 303 and r.headers["location"] == "/devices/Renamed/settings"
+    assert not folder.exists()
+    assert (st.settings.backups_dir / "Renamed" / "b1.txt").read_text() == "x"
+    with st.sessions() as s:
+        for model in (Run, Snapshot, BackupRow, LogRow):
+            assert [x.device for x in s.scalars(select(model))] == ["Renamed"]
+        assert s.get(DeviceStatus, name) is None and s.get(DeviceStatus, "Renamed") is not None
+        assert s.scalars(select(BackupRow)).one().path == str(st.settings.backups_dir / "Renamed" / "b1.txt")
+    assert "Renamed" in client.get("/devices/Renamed/history").text
+
+
+def test_rename_onto_leftover_history_is_refused(make_client) -> None:
+    from sword.db import Snapshot
+
+    client = make_client()
+    st = state(client)
+    name = st.config.devices[0].name
+    with st.sessions() as s:
+        s.add(Snapshot(device="Gone", model="old"))
+        s.commit()
+    r = _edit(client, name, name="Gone")
+    assert r.status_code == 400 and "history" in r.text
+    assert name in [d.name for d in st.config.devices]
+
+
+def test_rename_to_invalid_name_moves_nothing(make_client) -> None:
+    client = make_client()
+    st = state(client)
+    name = st.config.devices[0].name
+    folder = st.settings.backups_dir / name
+    folder.mkdir(parents=True)
+    r = _edit(client, name, name="../escape")
+    assert r.status_code == 400
+    assert folder.is_dir() and not (st.settings.backups_dir.parent / "escape").exists()
