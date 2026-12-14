@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from apscheduler.triggers.cron import CronTrigger
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, HttpUrl, Tag, ValidationError, field_validator
+
+from sword.cronexpr import cron_trigger
 
 PROTECTED_FLOOR: tuple[str, ...] = (
     "android",
@@ -496,7 +497,7 @@ def _validate(cfg: Config) -> list[str]:
     for label, expr in (("schedule", cfg.schedule), ("drift_schedule", cfg.drift_schedule)):
         if expr:
             try:
-                CronTrigger.from_crontab(expr)
+                cron_trigger(expr)
             except ValueError as e:
                 errors.append(f"{label} {expr!r} is not a valid cron expression: {e}")
     for pattern in cfg.protected:
