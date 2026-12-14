@@ -1631,3 +1631,24 @@ def test_restore_from_profile_plans_home_back_to_the_replaced_launcher(env, tmp_
     assert f"enable_pkg:{STOCK}" in rows
     assert rows[f"set_home:{STOCK_HOME}"].after == STOCK_HOME
     assert rows["set_ime:com.google.android.inputmethod.latin"].before == LK_IME
+
+
+def test_connect_drops_a_stale_offline_transport(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.states = ["offline"] * 5 + ["device"]
+    status, events = go(env, adb, default_sources(tmp_path))
+    assert status == "ok"
+    calls = [c[0] for c in adb.calls if c[0] in ("connect", "disconnect", "get_state")]
+    # offline at t=0, 2, 4, 6: dropped after OFFLINE_GRACE, then connected afresh
+    assert calls.count("disconnect") == 1
+    i = calls.index("disconnect")
+    assert calls[i + 1] == "connect"
+    assert any("dropping the stale connection" in e.message for e in events)
+
+
+def test_connect_never_drops_a_device_waiting_for_authorisation(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.states = ["unauthorized"] * 10 + ["device"]
+    status, _ = go(env, adb, default_sources(tmp_path))
+    assert status == "ok"
+    assert not any(c[0] == "disconnect" for c in adb.calls)

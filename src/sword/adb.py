@@ -80,6 +80,9 @@ class Adb:
     def connect(self, serial: str, timeout: float | None = None) -> Result:
         return self._run(["connect", serial], timeout)
 
+    def disconnect(self, serial: str, timeout: float | None = None) -> Result:
+        return self._run(["disconnect", serial], timeout)
+
     def get_state(self, serial: str, timeout: float | None = None) -> str:
         r = self._run(["-s", serial, "get-state"], timeout)
         return r.stdout.strip() if r.ok else ""
@@ -140,6 +143,10 @@ class FakeAdb:
     def connect(self, serial: str, timeout: float | None = None) -> Result:
         self.calls.append(("connect", serial))
         return self._simple(f"connect {serial}")
+
+    def disconnect(self, serial: str, timeout: float | None = None) -> Result:
+        self.calls.append(("disconnect", serial))
+        return self._simple(f"disconnect {serial}")
 
     def get_state(self, serial: str, timeout: float | None = None) -> str:
         self.calls.append(("get_state", serial))

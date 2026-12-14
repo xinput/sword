@@ -221,3 +221,10 @@ def test_install_uses_the_install_timeout(adb, monkeypatch, tmp_path):
 def test_nul_in_argument_returns_failed_result(adb):
     r = adb.shell("h:5555", "settings", "put", "global", "k", "a\0b")
     assert r.ok is False and r.exit_code == -1 and "invalid argument" in r.stderr
+
+
+def test_disconnect_command(adb, tmp_path):
+    adb.disconnect("h:5555")
+    assert "disconnect h:5555" in (tmp_path / "log.txt").read_text()
+    f = FakeAdb()
+    assert f.disconnect("s").ok and f.calls == [("disconnect", "s")]

@@ -33,6 +33,10 @@ from sword.state import (
 
 CONNECT_TIMEOUT = 120.0
 CONNECT_INTERVAL = 2.0
+# one `adb connect` / `get-state` call: a host that does not answer must not eat the whole CONNECT_TIMEOUT
+CONNECT_CALL_TIMEOUT = 10.0
+# a transport `offline` this long is stale (the TV rebooted or changed network): drop it so connect starts afresh
+OFFLINE_GRACE = 6.0
 IME_POLLS = 10
 IME_INTERVAL = 1.0
 # Android's answer to `install -r -d` of an older release build; only this one may lead to an uninstall
@@ -196,14 +200,24 @@ class _Runner:
 
     def connect(self) -> None:
         self.event("info", f"connecting to {self.serial}")
-        self.adb.connect(self.serial)
+        self.adb.connect(self.serial, timeout=CONNECT_CALL_TIMEOUT)
         start = self.clock()
         first = True
+        offline_since: float | None = None
         while True:
-            state = self.adb.get_state(self.serial)
+            state = self.adb.get_state(self.serial, timeout=CONNECT_CALL_TIMEOUT)
             if state == "device":
                 self.event("info", f"connected to {self.serial}")
                 return
+            if state != "offline":
+                offline_since = None
+            elif offline_since is None:
+                offline_since = self.clock()
+            elif self.clock() - offline_since >= OFFLINE_GRACE:
+                # `adb connect` answers "already connected" for a stale offline transport and never reconnects
+                self.event("info", f"{self.serial} stays offline; dropping the stale connection")
+                self.adb.disconnect(self.serial, timeout=CONNECT_CALL_TIMEOUT)
+                offline_since = None
             if first:
                 self.event("info", f'waiting for {self.serial}; accept "Allow network debugging?" on the TV')
                 first = False
@@ -214,7 +228,7 @@ class _Runner:
                     f'{state or "none"}); turn on network debugging and accept "Allow network debugging?" on the TV',
                 )
             self.sleep(CONNECT_INTERVAL)
-            self.adb.connect(self.serial)
+            self.adb.connect(self.serial, timeout=CONNECT_CALL_TIMEOUT)
 
     def read(self) -> DeviceState:
         try:
