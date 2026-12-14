@@ -23,8 +23,8 @@
   <a class="nav" href="/system"{% if nav == "system" %} aria-current="page"{% endif %}>{{ icon("system") }}System</a>
   <div class="foot">
     <strong>Next apply</strong>
-    <span>{{ next_apply.strftime("%a, %-d %b · %H:%M") if next_apply else "not scheduled" }}</span>
-    <span>Drift checks: {{ ("next " ~ next_check.strftime("%a %H:%M")) if next_check else "off" }}</span>
+    <span>{{ next_apply|sched("not scheduled") }}</span>
+    <span>Drift checks: {{ ("next " ~ next_check|sched) if next_check else "off" }}</span>
     <form method="post" action="/logout"><button class="linkbtn">Log out</button></form>
   </div>
 </nav>
