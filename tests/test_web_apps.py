@@ -407,7 +407,8 @@ def test_assign_app_on_child_writes_delta(make_client) -> None:
     assert kid["apps"] == {"add": ["extra"], "remove": ["plezy"]}
     assert "plezy" in saved(c, "shield")["apps"] and "extra" not in saved(c, "shield")["apps"]
     page = c.get("/apps").text
-    assert 'title="Remove from profile kid"' in page  # inherited apps show as assigned
+    # inherited apps show as assigned: a plain tag, with the remove action in the row menu
+    assert 'class="tag" href="/profiles/kid/apps">kid</a>' in page and ">Remove from profile kid</button>" in page
     # reverting both clears the delta
     c.post("/profiles/kid/apps", data={"app": "plezy", "action": "add"})
     c.post("/profiles/kid/apps", data={"app": "extra", "action": "remove"})
