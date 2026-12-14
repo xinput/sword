@@ -779,3 +779,26 @@ def test_restore_from_profile_without_backup_home_keeps_home():
     p = restore_from_profile(state, profile, {})
     assert ids(p) == [f"enable_pkg:{STOCK}"]
     assert any("HOME not changed" in w for w in p.warnings)
+
+
+def test_empty_or_null_setting_value_is_not_permanent_drift():
+    profile = Profile(
+        settings=[
+            Setting(ns="global", key="a", value=""),
+            Setting(ns="global", key="b", value="null"),
+            Setting(ns="global", key="c", value=" 1 "),
+        ]
+    )
+    cfg = make_config(profile)
+    # what `settings get` reads back after `settings put` of those values
+    state = make_state(settings={("global", "a"): None, ("global", "b"): None, ("global", "c"): "1"})
+    assert plan(state, cfg, profile, {}).steps == []
+    state = make_state(settings={("global", "a"): "x", ("global", "b"): None, ("global", "c"): "1"})
+    p = plan(state, cfg, profile, {})
+    assert ids(p) == ["put_setting:global/a"] and p.steps[0].data["value"] == ""
+
+
+def test_restore_from_profile_empty_backup_value_matches_unset():
+    profile = Profile(settings=[Setting(ns="global", key="a", value="1")])
+    state = make_state(settings={("global", "a"): None})
+    assert restore_from_profile(state, profile, {("global", "a"): ""}).steps == []

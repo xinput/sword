@@ -76,7 +76,11 @@ def parse_home(text: str) -> str | None:
     return None if home.split("/", 1)[0] == "android" else home
 
 
-def _value(text: str) -> str | None:
+def setting_value(text: str) -> str | None:
+    """A setting value as `settings get` reads it back: trimmed, with "" and "null" meaning unset (None).
+
+    The planner compares desired values through this too, so a profile value of "" or "null" is not drift forever.
+    """
     v = text.strip()
     return None if v in ("", "null") else v
 
@@ -108,9 +112,9 @@ def read_state(
         versions[a] = parse_version_name(dumpsys) if dumpsys is not None else None
         if app.permissions:
             granted[a] = parse_granted_permissions(dumpsys) if dumpsys is not None else frozenset()
-    settings = {(s.ns, s.key): _value(sh("settings get", s.ns, s.key)) for s in profile.settings}
+    settings = {(s.ns, s.key): setting_value(sh("settings get", s.ns, s.key)) for s in profile.settings}
     imes = [ln.strip() for ln in sh("ime list -a -s").splitlines() if ln.strip()]
-    default_ime = _value(sh("settings get secure default_input_method"))
+    default_ime = setting_value(sh("settings get secure default_input_method"))
     home = parse_home(sh(HOME_CMD))
     return DeviceState(
         model, firmware, android, abi, known, installed, disabled, versions, settings, imes, default_ime, home, granted

@@ -8,7 +8,7 @@ from packaging.version import InvalidVersion, Version
 from sword.backup import BackupData
 from sword.config import Config, PlaystoreSource, Profile, is_protected
 from sword.sources import Release
-from sword.state import DeviceState, short_component
+from sword.state import DeviceState, setting_value, short_component
 
 Action = Literal[
     "install_apk",
@@ -253,7 +253,7 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
 
     for s in profile.settings:
         actual = state.settings.get((s.ns, s.key))
-        if actual != s.value:
+        if actual != setting_value(s.value):
             steps.append(
                 Step(
                     f"put_setting:{s.ns}/{s.key}",
@@ -347,7 +347,7 @@ def restore_from_profile(
         if wanted is None:
             if current is not None:
                 steps.append(Step(f"delete_setting:{target}", "delete_setting", target, current, None, data=data))
-        elif current != wanted:
+        elif current != setting_value(wanted):
             steps.append(
                 Step(
                     f"put_setting:{target}",
