@@ -118,7 +118,9 @@ def test_run_detail_plain_labels_and_no_inline_script(client):
         s.commit()
         run_id = run.id
     t = client.get(f"/runs/{run_id}").text
-    assert "Set keyboard to LeanKey" in t and '<code class="mono muted">set_ime</code>' in t
+    assert (
+        "Set keyboard to LeanKey" in t and '<span class="step-ids" title="action and target"><code>set_ime</code>' in t
+    )
     assert f'data-events="/runs/{run_id}/events"' in t
     assert re.search(r"<script(?![^>]*\bsrc=)[^>]*>", t) is None
 

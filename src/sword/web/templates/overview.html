@@ -11,15 +11,17 @@
   <div class="actions">
     <form class="inline" method="post" action="/runs/all?kind=check"><button>Check all</button></form>
     <form class="inline head-actions" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
-    <form class="inline head-actions" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
+    {% set apply_confirm = apply_all_confirm(state) %}
+    <form class="inline head-actions" method="post" action="/runs/all?kind=apply"{% if apply_confirm %} data-confirm="{{ apply_confirm }}"{% endif %}><button class="primary">Apply all</button></form>
     {% include "partials/all_runs_menu.html" %}
   </div>
 </header>
 {% endblock %}
 {% block content %}
-{% if next_apply %}<p class="note info">{{ icon("calendar", 18) }}<span>Next apply <strong>{{ next_apply.strftime("%a, %-d %b · %H:%M") }}</strong></span></p>{% endif %}
+{#- the sidebar footer shows the next apply; phones have no sidebar, so they get it here #}
+{% if next_apply %}<p class="note info phone-only">{{ icon("calendar", 18) }}<span>Next apply <strong>{{ next_apply|sched }}</strong></span></p>{% endif %}
 <section aria-label="Devices" class="grid">
-{% for c in cards %}{% set dev_url = "/devices/" ~ c.device.name|urlencode %}
+{% for c in cards %}{% set dev_url = "/devices/" ~ c.device.name|urlencode %}{% set ch = device_changes(state, c.device.name) %}
   <article class="card device-card">
     <div class="head">
       <div class="avatar">{{ icon("device", 26) }}</div>
@@ -27,8 +29,9 @@
         <a href="{{ dev_url }}">{{ c.device.name }}</a>
         <span title="{{ c.device.host }}">{{ [c.device.room, c.snapshot.model if c.snapshot and c.snapshot.model else None]|select|join(" · ") or c.device.host }}</span>
       </div>
-      {% with b=c.badge %}{% include "partials/badge.html" %}{% endwith %}
+      {% with b=change_badge(c.badge, ch) %}{% include "partials/badge.html" %}{% endwith %}
     </div>
+    {% if ch and ch.total and c.badge.css in ("drift", "updates") %}<p class="hint change-split">{{ ch.label }} · {{ ch.split }}</p>{% endif %}
     <div class="live-facts" hx-get="{{ dev_url }}/card/live" hx-trigger="load, every 30s [document.visibilityState === 'visible']" hx-swap="outerHTML">
       <p class="hint">Reading the device&hellip;</p>
     </div>

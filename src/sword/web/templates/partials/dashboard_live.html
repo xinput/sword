@@ -1,4 +1,4 @@
-<div id="live" hx-get="/devices/{{ device.name|urlencode }}/dashboard/live" hx-trigger="every 10s" hx-swap="outerHTML">
+<div id="live" hx-get="/devices/{{ device.name|urlencode }}/dashboard/live" hx-trigger="every 10s [document.visibilityState === 'visible']" hx-swap="outerHTML">
 {% if offline is not none %}
 <div class="banner" role="alert"><strong>{{ device.name }} is offline: {{ offline }}.</strong>
 {% if snapshot_age %}<br>Latest snapshot: {{ snapshot_age.taken_at|ts }} ({{ snapshot_age.ago }} ago).{% else %}<br>No snapshot yet.{% endif %}</div>
@@ -38,14 +38,9 @@
 {% else %}<p>{{ unavailable }}</p>{% endif %}
 <h2>Temperatures</h2>
 {% if dash.thermals %}
-<div class="table-wrap">
-<table class="stack-sm">
-<thead><tr><th>Zone</th><th>Temperature</th></tr></thead>
-<tbody>
-{% for t in dash.thermals %}<tr><td data-label="Zone">{{ t.zone_type }}</td><td data-label="Temperature">{{ t.celsius|celsius }}</td></tr>
+<div class="stat-tiles">
+{% for t in dash.thermals %}<div class="tile"><span class="value">{{ t.celsius|celsius }}</span><span class="label">{{ t.zone_type }}</span></div>
 {% endfor %}
-</tbody>
-</table>
 </div>
 {% else %}<p>{{ unavailable }}</p>{% endif %}
 {% endif %}

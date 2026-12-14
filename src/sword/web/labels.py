@@ -76,6 +76,42 @@ def plain_failure(summary: str | None) -> str | None:
     return f"Unexpected error: {m.group(2)}" if m else summary
 
 
+def _field(item: Any, key: str) -> Any:
+    return item.get(key) if isinstance(item, dict) else getattr(item, key, None)
+
+
+def split_changes(steps: list[Any]) -> tuple[int, int]:
+    """(drift, updates) of plan steps: an install over an installed version is an update, the rest is drift.
+
+    The same rule as sword.drift.classify, read from what a step stores (an update has a `before` version).
+    """
+    updates = sum(1 for s in steps if _field(s, "action") == "install_apk" and _field(s, "before"))
+    return len(steps) - updates, updates
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def change_split(drift: int, updates: int) -> str:
+    """The secondary line under a change count: "19 drift, 2 updates"."""
+    parts = ([f"{drift} drift"] if drift else []) + ([plural(updates, "update")] if updates else [])
+    return ", ".join(parts)
+
+
+_PLANNED = re.compile(r"(\d+) planned(.*)", re.DOTALL)
+
+
+def check_summary(summary: str | None, steps: list[Any]) -> str | None:
+    """A check's stored "21 planned" in the words of a check: "19 drift, 2 updates" (a check plans nothing)."""
+    m = _PLANNED.fullmatch(summary or "")
+    if not m:
+        return summary
+    if not steps:
+        return "In sync" + m.group(2)
+    return change_split(*split_changes(steps)) + m.group(2)
+
+
 def run_summary(run: Any, steps: list[Any], names: Names) -> str:
     """One line in plain words for the activity feed."""
     if run.status in ("failed", "unreachable", "aborted", "running"):
@@ -84,11 +120,32 @@ def run_summary(run: Any, steps: list[Any], names: Names) -> str:
         if not steps:
             return "In sync, nothing to change"
         first = describe(steps[0].action, steps[0].target, steps[0].after, names)
-        n = len(steps)
-        return f"{n} change{'' if n == 1 else 's'} planned: {first[:1].lower()}{first[1:]}"
+        first = first[:1].lower() + first[1:]
+        if run.kind == "check":
+            return f"{change_split(*split_changes(steps))}: {first}"
+        return f"{plural(len(steps), 'change')} planned: {first}"
     if run.kind == "backup":
         return "Packages, settings, launcher and keyboard saved"
     return run.summary or run.status
+
+
+CHANGE_GROUPS = (
+    ("apps", "App installs and updates", ("install_apk", "open_playstore", "grant_perm")),
+    ("home", "Keyboard and launcher", ("set_ime", "set_home")),
+    ("disable", "Disable", ("disable_pkg",)),
+    ("remove", "Remove", ("uninstall_pkg",)),
+    ("settings", "Settings", ("put_setting", "delete_setting")),
+)
+
+
+def group_changes(items: list[Any]) -> list[dict]:
+    """Plan steps (rows or dicts) grouped by kind, in a fixed order; empty groups are left out."""
+    groups = [{"key": key, "title": title, "steps": []} for key, title, _ in CHANGE_GROUPS]
+    other = {"key": "other", "title": "Other", "steps": []}
+    by_action = {a: g for g, (_, _, actions) in zip(groups, CHANGE_GROUPS, strict=True) for a in actions}
+    for i in items:
+        by_action.get(_field(i, "action"), other)["steps"].append(i)
+    return [g for g in [*groups, other] if g["steps"]]
 
 
 def drift_reason(items: list[dict], names: Names) -> str | None:

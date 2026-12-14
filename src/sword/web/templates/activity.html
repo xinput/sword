@@ -5,24 +5,26 @@
   <div class="title"><h1>Activity</h1><p>Runs of all devices, newest first</p></div>
   <div class="actions">
     <form class="inline head-actions" method="post" action="/runs/all?kind=plan"><button>Plan all</button></form>
-    <form class="inline head-actions" method="post" action="/runs/all?kind=apply"><button class="primary">Apply all</button></form>
+    {% set apply_confirm = apply_all_confirm(state) %}
+    <form class="inline head-actions" method="post" action="/runs/all?kind=apply"{% if apply_confirm %} data-confirm="{{ apply_confirm }}"{% endif %}><button class="primary">Apply all</button></form>
     {% include "partials/all_runs_menu.html" %}
   </div>
 </header>
 {% endblock %}
 {% block tabs %}{% with tab="runs" %}{% include "partials/activity_tabs.html" %}{% endwith %}{% endblock %}
 {% block content %}
-<form class="toolbar" method="get" action="/activity">
+{#- a changed filter applies at once; the Filter button stays for browsers without scripts #}
+<form class="toolbar" method="get" action="/activity" onchange="this.requestSubmit ? this.requestSubmit() : this.submit()">
   <label>Device <select name="device"><option value="">all</option>{% for d in devices %}<option{% if f.device == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
   <label>Status <select name="status"><option value="">all</option>{% for x in statuses %}<option{% if f.status == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
   <label>Trigger <select name="trigger"><option value="">all</option>{% for x in triggers %}<option{% if f.trigger == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
   <label>Kind <select name="kind"><option value="">all</option>{% for x in kinds %}<option value="{{ x }}"{% if f.kind == x %} selected{% endif %}>{{ x|capitalize }}</option>{% endfor %}</select></label>
   <label class="check"><input type="checkbox" name="show_checks" value="1"{% if f.show_checks %} checked{% endif %}> Show empty checks</label>
-  <button>Filter</button>
+  <noscript><button>Filter</button></noscript>
 </form>
 <div class="table-wrap">
 <table class="stack-sm">
-<thead><tr><th>Run</th><th>Device</th><th>Kind</th><th>Trigger</th><th>Status</th><th>Started</th><th>Summary</th></tr></thead>
+<thead><tr><th>Run</th><th>Device</th><th>Kind</th><th>Trigger</th><th>Status</th><th>Started</th><th>Duration</th><th>Summary</th></tr></thead>
 <tbody>
 {% for r in runs %}
 <tr>
@@ -31,10 +33,12 @@
   <td data-label="Kind">{{ r.kind|capitalize }}</td>
   <td data-label="Trigger">{{ r.trigger }}</td>
   <td class="nolabel">{% with status=r.status %}{% include "partials/status.html" %}{% endwith %}</td>
-  <td data-label="Started">{{ r.started_at|ts }}</td>
-  <td data-label="Summary">{{ r.summary|plain_summary if r.summary else "" }}</td>
+  <td data-label="Started" class="nowrap"><time datetime="{{ r.started_at|ts }}" title="{{ r.started_at|ts }}">{{ r.started_at|ago }}</time></td>
+  <td data-label="Duration" class="nowrap">{{ r|duration }}</td>
+  {%- set summary = summaries[r.id] if r.id in summaries else r.summary %}
+  <td data-label="Summary">{{ summary|plain_summary if summary else "" }}</td>
 </tr>
-{% else %}<tr><td colspan="7">No runs.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="8">No runs.</td></tr>{% endfor %}
 </tbody>
 </table>
 </div>

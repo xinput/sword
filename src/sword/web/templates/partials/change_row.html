@@ -7,5 +7,4 @@
     <span><strong>{{ describe_step(i.action, i.target, i.after, names) }}</strong></span>
     {% if i.before or i.after %}<span class="fromto"><code class="chip-from">{{ display_value(i.before, names) }}</code>{{ icon("arrow", 14) }}<code class="chip-to">{{ display_value(i.after, names) }}</code></span>{% endif %}
   </span>
-  <span class="hint">{{ i.action|action_label }}</span>
 </div>

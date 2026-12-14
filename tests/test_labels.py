@@ -110,3 +110,31 @@ def test_plain_failure_drops_the_exception_class() -> None:
     assert plain_failure("RuntimeError: no network") == "Unexpected error: no network"
     assert plain_failure("device unreachable") == "device unreachable"
     assert plain_failure(None) is None
+
+
+def test_split_changes_counts_installs_over_a_version_as_updates():
+    from sword.web.labels import change_split, split_changes
+
+    steps = [
+        {"action": "install_apk", "before": "1.0"},
+        {"action": "install_apk", "before": None},
+        {"action": "disable_pkg", "before": "enabled"},
+    ]
+    assert split_changes(steps) == (2, 1)
+    assert change_split(2, 1) == "2 drift, 1 update" and change_split(0, 3) == "3 updates"
+
+
+def test_check_summary_in_words_of_a_check():
+    from sword.web.labels import check_summary
+
+    steps = [{"action": "install_apk", "before": "1"}, {"action": "set_ime", "before": None}]
+    assert check_summary("2 planned", steps) == "1 drift, 1 update"
+    assert check_summary("0 planned", []) == "In sync"
+    assert check_summary("boom", steps) == "boom"
+
+
+def test_group_changes_fixed_order_without_empty_groups():
+    from sword.web.labels import group_changes
+
+    groups = group_changes([{"action": "put_setting"}, {"action": "set_home"}, {"action": "enable_pkg"}])
+    assert [g["key"] for g in groups] == ["home", "settings", "other"]

@@ -9,10 +9,10 @@
     {% if plan %}<a class="hint" href="/runs/{{ plan.id }}">from the {{ plan.kind }} at {{ plan.started_at|when }}</a>{% endif %}
   </div>
   {% if steps %}
-    {% for i in steps %}{% include "partials/change_row.html" %}{% endfor %}
+    {% with items=steps %}{% include "partials/change_groups.html" %}{% endwith %}
   {% elif status.drift or status.updates %}
     <p class="hint">Found by the last check{% if status.stale %} (stale: device unreachable){% endif %}:</p>
-    {% for i in status.drift + status.updates %}{% include "partials/change_row.html" %}{% endfor %}
+    {% with items=status.drift + status.updates %}{% include "partials/change_groups.html" %}{% endwith %}
   {% elif plan_failed %}
     <div class="note error" role="status">{{ icon("error", 18) }}<span><strong>The last {{ plan.kind }} {{ plan.status }}</strong>, so it is not known what Apply would change. <span class="muted">{{ plan.summary|plain_summary }}</span></span></div>
     <div class="actions">

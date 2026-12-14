@@ -2,7 +2,9 @@
 {% from "partials/icons.html" import icon %}
 {% from "partials/pill.html" import pill %}
 {% set dev_url = "/devices/" ~ device.name|urlencode %}
-{% set apply_label = "Apply" if not pending else ("Apply " ~ pending ~ " change" ~ ("" if pending == 1 else "s")) %}
+{% set changes = device_changes(state, device.name) %}
+{#- the Apply button counts what device_changes counts, the same number as the badge #}
+{% set apply_label = ("Apply " ~ changes.label) if changes and changes.total else "Apply" %}
 {% block body_attrs %} class="has-actionbar"{% endblock %}
 {% block crumbs %}<nav class="crumbs" aria-label="Breadcrumb"><a href="/devices">Devices</a> <span aria-hidden="true">/</span> {{ device.name }}</nav>{% endblock %}
 {% block header %}
@@ -10,10 +12,11 @@
   <div class="title">
     <div class="title-row">
       <h1>{{ device.name }}</h1>
-      {% with b=badge %}{% include "partials/badge.html" %}{% endwith %}
+      {% with b=change_badge(badge, changes) %}{% include "partials/badge.html" %}{% endwith %}
       {% if online is true %}{{ pill("Online", "ok") }}{% elif online is false %}{{ pill("Offline", "error") }}{% endif %}
     </div>
     <p>{% if snapshot and snapshot.model %}{{ snapshot.model }} · {% endif %}{{ device.host }}{% if device.port != 5555 %}:{{ device.port }}{% endif %} · profile <a href="/profiles/{{ device.profile|urlencode }}">{{ device.profile }}</a>{% if device.room %} · {{ device.room }}{% endif %}</p>
+    {% if changes and changes.total and badge.css in ("drift", "updates") %}<p class="hint change-split">{{ changes.label }} · {{ changes.split }}</p>{% endif %}
   </div>
   <div class="actions">
     <form class="inline" method="post" action="{{ dev_url }}/run?kind=check"><button>Check</button></form>

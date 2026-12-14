@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "partials/icons.html" import icon %}
+{% from "partials/pill.html" import pill %}
 {% block title %}Run #{{ run.id }} - S.W.O.R.D.{% endblock %}
 {% set names = names_for(config) %}
 {% block crumbs %}<nav class="crumbs" aria-label="Breadcrumb"><a href="/activity">Activity</a> <span aria-hidden="true">/</span> Run #{{ run.id }}</nav>{% endblock %}
@@ -41,18 +42,20 @@
 <h2>Steps</h2>
 <div class="table-wrap">
 <table class="stack-sm">
-<thead><tr><th>#</th><th>Step</th><th>Before → after</th><th>Status</th><th>ms</th></tr></thead>
+{%- set timed = run.kind not in ("plan", "check") %}{# planned steps never ran: no duration #}
+{%- set cols = 5 if timed else 4 %}
+<thead><tr><th>#</th><th>Step</th><th>Before → after</th><th>Status</th>{% if timed %}<th>ms</th>{% endif %}</tr></thead>
 <tbody>
 {% for s in steps %}
 <tr>
   <td data-label="#">{{ s.seq }}</td>
-  <td class="nolabel"><div class="pkg"><span>{{ describe_step(s.action, s.target, s.after, names) }}</span><code class="mono muted">{{ s.action }}</code> <code class="mono muted">{{ s.target }}</code></div></td>
+  <td class="nolabel"><div class="pkg"><span>{{ describe_step(s.action, s.target, s.after, names) }}</span><span class="step-ids" title="action and target"><code>{{ s.action }}</code> <code>{{ s.target }}</code></span></div></td>
   <td class="nolabel"><span class="fromto"><code class="chip-from">{{ display_value(s.before, names) }}</code> {{ icon("arrow", 14) }} <code class="chip-to">{{ display_value(s.after, names) }}</code></span></td>
-  <td class="nolabel">{% with status=s.status %}{% include "partials/status.html" %}{% endwith %}</td>
-  <td data-label="ms">{{ s.duration_ms }}</td>
+  <td class="nolabel">{% if s.status == "planned" %}{{ pill("planned", "muted") }}{% else %}{% with status=s.status %}{% include "partials/status.html" %}{% endwith %}{% endif %}</td>
+  {% if timed %}<td data-label="ms">{{ s.duration_ms }}</td>{% endif %}
 </tr>
-{% if s.output %}<tr><td colspan="5"><pre class="log">{{ s.output }}</pre></td></tr>{% endif %}
-{% else %}<tr><td colspan="5">No steps recorded.</td></tr>{% endfor %}
+{% if s.output %}<tr><td colspan="{{ cols }}"><pre class="log">{{ s.output }}</pre></td></tr>{% endif %}
+{% else %}<tr><td colspan="{{ cols }}">No steps recorded.</td></tr>{% endfor %}
 </tbody>
 </table>
 </div>
