@@ -13,6 +13,7 @@ from sqlalchemy import select
 from tzlocal import get_localzone
 
 from sword.config import Config
+from sword.cronexpr import cron_trigger
 from sword.db import Snapshot, retention
 
 log = logging.getLogger(__name__)
@@ -79,7 +80,7 @@ class Scheduler:
             self._scheduler.remove_job(job_id)
         if not schedule:
             return
-        self._scheduler.add_job(func, CronTrigger.from_crontab(schedule, timezone=self.tz), id=job_id)
+        self._scheduler.add_job(func, cron_trigger(schedule, self.tz), id=job_id)
 
     def _next(self, job_id: str) -> datetime | None:
         job = self._scheduler.get_job(job_id)

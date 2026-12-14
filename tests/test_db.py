@@ -184,3 +184,21 @@ def test_retention_purges_expired_sessions(sm, tmp_path: Path):
         s.commit()
         retention(s, tmp_path / "backups", days=180, keep_backups=50)
         assert [r.token_hash for r in s.scalars(select(AuthSession))] == ["live"]
+
+
+def test_retention_keeps_newest_snapshot_of_a_long_offline_device(sm, tmp_path: Path):
+    older = _now() - timedelta(days=300)
+    old = _now() - timedelta(days=200)
+    with sm() as s:
+        s.add_all(
+            [
+                Snapshot(device="away", taken_at=older, app_versions={"x": "1"}),
+                Snapshot(device="away", taken_at=old, app_versions={"x": "2"}),
+                Snapshot(device="tv", taken_at=old),
+                Snapshot(device="tv"),
+            ]
+        )
+        s.commit()
+        retention(s, tmp_path / "backups", days=180, keep_backups=50)
+        left = [(x.device, x.app_versions) for x in s.scalars(select(Snapshot).order_by(Snapshot.id))]
+    assert left == [("away", {"x": "2"}), ("tv", {})]

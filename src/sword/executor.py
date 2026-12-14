@@ -33,6 +33,10 @@ from sword.state import (
 
 CONNECT_TIMEOUT = 120.0
 CONNECT_INTERVAL = 2.0
+# one `adb connect` / `get-state` call: a host that does not answer must not eat the whole CONNECT_TIMEOUT
+CONNECT_CALL_TIMEOUT = 10.0
+# a transport `offline` this long is stale (the TV rebooted or changed network): drop it so connect starts afresh
+OFFLINE_GRACE = 6.0
 IME_POLLS = 10
 IME_INTERVAL = 1.0
 # Android's answer to `install -r -d` of an older release build; only this one may lead to an uninstall
@@ -128,6 +132,8 @@ class _Runner:
         self.failed = 0
         self.skipped = 0
         self.releases: dict[str, Release] = {}
+        # app ids whose release could not be resolved: the drift status keeps their previous install entries
+        self.unresolved: set[str] = set()
         # device status to store once the run went through: (plan, the state it was made from)
         self.final: tuple[Plan, DeviceState] | None = None
 
@@ -194,14 +200,24 @@ class _Runner:
 
     def connect(self) -> None:
         self.event("info", f"connecting to {self.serial}")
-        self.adb.connect(self.serial)
+        self.adb.connect(self.serial, timeout=CONNECT_CALL_TIMEOUT)
         start = self.clock()
         first = True
+        offline_since: float | None = None
         while True:
-            state = self.adb.get_state(self.serial)
+            state = self.adb.get_state(self.serial, timeout=CONNECT_CALL_TIMEOUT)
             if state == "device":
                 self.event("info", f"connected to {self.serial}")
                 return
+            if state != "offline":
+                offline_since = None
+            elif offline_since is None:
+                offline_since = self.clock()
+            elif self.clock() - offline_since >= OFFLINE_GRACE:
+                # `adb connect` answers "already connected" for a stale offline transport and never reconnects
+                self.event("info", f"{self.serial} stays offline; dropping the stale connection")
+                self.adb.disconnect(self.serial, timeout=CONNECT_CALL_TIMEOUT)
+                offline_since = None
             if first:
                 self.event("info", f'waiting for {self.serial}; accept "Allow network debugging?" on the TV')
                 first = False
@@ -212,7 +228,7 @@ class _Runner:
                     f'{state or "none"}); turn on network debugging and accept "Allow network debugging?" on the TV',
                 )
             self.sleep(CONNECT_INTERVAL)
-            self.adb.connect(self.serial)
+            self.adb.connect(self.serial, timeout=CONNECT_CALL_TIMEOUT)
 
     def read(self) -> DeviceState:
         try:
@@ -244,6 +260,7 @@ class _Runner:
                         release = self.sources.resolve_unblocked(app_id, app, state.abi) or blocked
                 self.releases[app_id] = release
             except (SourceError, OSError) as e:
+                self.unresolved.add(app_id)
                 if not record_failures:
                     self.event("warn", f"{app_id}: {e}")
                     continue
@@ -264,8 +281,13 @@ class _Runner:
                 # restoring would wipe every profile setting off the device
                 raise _RunFailed("failed", f"no backup of {self.device.name} to restore profile defaults from")
             keys = [(s.ns, s.key) for s in self.profile.settings]
-            values = oldest_values(self.settings.backups_dir, self.device.name, keys)
-            return restore_from_profile(state, self.profile, values, spec.include_ota)
+            ime_key = ("secure", "default_input_method")
+            values = oldest_values(self.settings.backups_dir, self.device.name, [*keys, ime_key])
+            ime = values[ime_key] if ime_key in keys else values.pop(ime_key)
+            # HOME and keyboard as they were before sword: from the oldest backup, like the settings
+            backups = list_backups(self.settings.backups_dir, self.device.name)
+            home = parse_backup(backups[-1]).home if backups else None
+            return restore_from_profile(state, self.profile, values, spec.include_ota, home=home, ime=ime)
         if spec.backup_path is None:
             raise _RunFailed("failed", "restore from a backup needs a backup file")
         path = Path(spec.backup_path).resolve()
@@ -710,7 +732,9 @@ def run_device(
             # set by a run that went through, or by a rollback that failed after changing the device
             p, state = runner.final
             _write_status(
-                session_factory, req.device, lambda s: drift.record(s, req.device, p, state, rid, config.temporary_imes)
+                session_factory,
+                req.device,
+                lambda s: drift.record(s, req.device, p, state, rid, config.temporary_imes, runner.unresolved),
             )
         # finalize the row first; events (guarded in runner.event) come after
         run.status = status

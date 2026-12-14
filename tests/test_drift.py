@@ -250,3 +250,45 @@ def test_record_without_temporary_list_keeps_drift(session):
     ime_step = _step("set_ime", "leankey", before=BRIDGE)
     row = record(session, "dev", Plan(steps=[ime_step]), _ime_state(BRIDGE), 1)
     assert [e["action"] for e in json.loads(row.drift)] == ["set_ime"]
+
+
+def test_fingerprint_counts_the_install_version():
+    v2 = _step("install_apk", "app", before="1", after="2", data={"package": "com.app"})
+    v3 = _step("install_apk", "app", before="1", after="3", data={"package": "com.app"})
+    assert fingerprint([v2]) != fingerprint([v3])
+    # other actions keep the id-only fingerprint
+    assert fingerprint([_step(after="x")]) == fingerprint([_step(after="y")])
+
+
+def test_newer_pending_version_notifies_again(session):
+    record(session, "tv", Plan([_apk()]), _state({"com.app"}), 1)
+    n = FakeNotifier()
+    send_notices(session, "tv", n, notify_updates=True)
+    assert len(n.sent) == 1
+    newer = _step("install_apk", "app", before="1", after="3", data={"package": "com.app"})
+    record(session, "tv", Plan([newer]), _state({"com.app"}), 2)
+    send_notices(session, "tv", n, notify_updates=True)
+    assert len(n.sent) == 2 and "1 -> 3" in n.sent[1][1]
+
+
+def test_unresolved_release_keeps_previous_entries(session):
+    missing = _apk("gone", "com.gone")
+    record(session, "tv", Plan([_apk(), missing]), _state({"com.app"}), 1)
+    n = FakeNotifier()
+    send_notices(session, "tv", n, notify_updates=True)
+    sent = len(n.sent)
+    # the next check cannot resolve either release: both drop out of the plan
+    row = record(session, "tv", Plan(), _state({"com.app"}), 2, unresolved={"app", "gone"})
+    assert [e["target"] for e in json.loads(row.updates)] == ["app"]
+    assert [e["target"] for e in json.loads(row.drift)] == ["gone"]
+    send_notices(session, "tv", n, notify_updates=True)
+    assert len(n.sent) == sent  # no "back in sync", no update reset
+    assert row.notified_update_fp == row.update_fp
+
+
+def test_unresolved_release_drops_entry_once_device_runs_that_version(session):
+    record(session, "tv", Plan([_apk()]), _state({"com.app"}), 1)
+    state = _state({"com.app"})
+    state.versions["app"] = "2"
+    row = record(session, "tv", Plan(), state, 2, unresolved={"app"})
+    assert json.loads(row.updates) == []

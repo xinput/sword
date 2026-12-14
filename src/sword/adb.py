@@ -70,6 +70,8 @@ class Adb:
             return Result(False, "", f"timeout after {timeout or self.timeout}s", -1)
         except OSError as e:
             return Result(False, "", str(e), -1)
+        except ValueError as e:  # an argument with a NUL byte: fail this command, never the whole run
+            return Result(False, "", f"invalid argument: {e}", -1)
         out = p.stdout.replace("\r", "")
         err = p.stderr.replace("\r", "")
         ok = p.returncode == 0 and not _looks_failed(out) and not _looks_failed(err)
@@ -77,6 +79,9 @@ class Adb:
 
     def connect(self, serial: str, timeout: float | None = None) -> Result:
         return self._run(["connect", serial], timeout)
+
+    def disconnect(self, serial: str, timeout: float | None = None) -> Result:
+        return self._run(["disconnect", serial], timeout)
 
     def get_state(self, serial: str, timeout: float | None = None) -> str:
         r = self._run(["-s", serial, "get-state"], timeout)
@@ -138,6 +143,10 @@ class FakeAdb:
     def connect(self, serial: str, timeout: float | None = None) -> Result:
         self.calls.append(("connect", serial))
         return self._simple(f"connect {serial}")
+
+    def disconnect(self, serial: str, timeout: float | None = None) -> Result:
+        self.calls.append(("disconnect", serial))
+        return self._simple(f"disconnect {serial}")
 
     def get_state(self, serial: str, timeout: float | None = None) -> str:
         self.calls.append(("get_state", serial))

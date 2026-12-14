@@ -1596,3 +1596,59 @@ def test_failed_grant_fails_its_step_only(env, tmp_path):
     rows = steps(env[1])
     assert rows[f"grant_perm:smarttube:{PERM_W}"].status == "failed"
     assert rows[f"grant_perm:smarttube:{PERM_R}"].status == "ok"
+
+
+def test_check_with_unresolved_release_keeps_its_drift(env, tmp_path):
+    sm = env[1]
+    go(env, make_adb(), default_sources(tmp_path), kind="check")
+    first = status_row(sm)
+    assert "install_apk:smarttube" in {e["step_id"] for e in json.loads(first.drift)}
+    sources = default_sources(tmp_path)
+    sources.releases["smarttube"] = SourceError("GitHub API 503")
+    status, _ = go(env, make_adb(), sources, kind="check")
+    assert status == "partial"
+    row = status_row(sm)
+    assert "install_apk:smarttube" in {e["step_id"] for e in json.loads(row.drift)}
+    assert row.drift_fp == first.drift_fp
+
+
+def test_restore_from_profile_plans_home_back_to_the_replaced_launcher(env, tmp_path):
+    settings, _ = env
+    old = make_adb()
+    old.replies["settings list secure"] = f"default_input_method={GBOARD_IME}\n"
+    write_backup(old, SER, "tv", settings.backups_dir, now=datetime(2026, 1, 1))
+    adb = make_adb(
+        installed={PROJ, STOCK, ST, LK, "com.google.android.inputmethod.latin"},
+        disabled={BLOAT, STOCK},
+        versions={ST: "29.0", LK: "6.1"},
+        anim="0.5",
+        default_ime=LK_IME,
+        home=PROJ_HOME,
+    )
+    status, _ = go(env, adb, default_sources(tmp_path), kind="plan", restore=RestoreSpec("profile", None))
+    assert status == "ok"
+    rows = steps(env[1])
+    assert f"enable_pkg:{STOCK}" in rows
+    assert rows[f"set_home:{STOCK_HOME}"].after == STOCK_HOME
+    assert rows["set_ime:com.google.android.inputmethod.latin"].before == LK_IME
+
+
+def test_connect_drops_a_stale_offline_transport(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.states = ["offline"] * 5 + ["device"]
+    status, events = go(env, adb, default_sources(tmp_path))
+    assert status == "ok"
+    calls = [c[0] for c in adb.calls if c[0] in ("connect", "disconnect", "get_state")]
+    # offline at t=0, 2, 4, 6: dropped after OFFLINE_GRACE, then connected afresh
+    assert calls.count("disconnect") == 1
+    i = calls.index("disconnect")
+    assert calls[i + 1] == "connect"
+    assert any("dropping the stale connection" in e.message for e in events)
+
+
+def test_connect_never_drops_a_device_waiting_for_authorisation(env, tmp_path):
+    adb = up_to_date_adb()
+    adb.states = ["unauthorized"] * 10 + ["device"]
+    status, _ = go(env, adb, default_sources(tmp_path))
+    assert status == "ok"
+    assert not any(c[0] == "disconnect" for c in adb.calls)

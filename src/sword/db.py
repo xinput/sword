@@ -6,7 +6,21 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, delete, event, update
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    delete,
+    event,
+    func,
+    select,
+    update,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 Trigger = Literal["schedule", "manual"]
@@ -174,7 +188,18 @@ def retention(
     session.commit()
     session.execute(delete(LogRow).where(LogRow.ts < cutoff))
     session.commit()
-    session.execute(delete(Snapshot).where(Snapshot.taken_at < cutoff))
+    # keep each device's newest snapshot however old: for a device offline for long it is the only record of the
+    # APK versions it runs, which the APK cache pruning must not delete
+    newest = (
+        select(
+            Snapshot.id,
+            func.row_number()
+            .over(partition_by=Snapshot.device, order_by=(Snapshot.taken_at.desc(), Snapshot.id.desc()))
+            .label("rank"),
+        )
+    ).subquery()
+    keep = select(newest.c.id).where(newest.c.rank == 1)
+    session.execute(delete(Snapshot).where(Snapshot.taken_at < cutoff, Snapshot.id.not_in(keep)))
     session.commit()
     session.execute(delete(AuthSession).where(AuthSession.expires_at < _now().replace(tzinfo=None)))
     session.commit()

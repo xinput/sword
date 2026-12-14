@@ -376,3 +376,52 @@ def test_device_port_range(port):
 
     with pytest.raises(ValueError):
         Device(name="d", host="tv", profile="p", port=port)
+
+
+@pytest.mark.parametrize("field", ["disable", "uninstall"])
+def test_rejects_profile_app_package_in_disable_or_uninstall(field):
+    with pytest.raises(ConfigError, match=r"'org.example.kb' in " + field + r" is the profile's app 'kb'"):
+        parse(doc(**{f"profile_{field}": ["org.example.kb"]}))
+
+
+def test_rejects_duplicate_settings():
+    s = {"ns": "global", "key": "k", "value": "1"}
+    with pytest.raises(ConfigError, match="setting global/k is listed twice in settings"):
+        parse(doc(profile_settings=[s, {**s, "value": "2"}]))
+
+
+@pytest.mark.parametrize("field", ["disable", "uninstall", "apps"])
+def test_rejects_duplicate_list_entries(field):
+    items = ["kb", "kb"] if field == "apps" else ["org.example.x", "org.example.x"]
+    with pytest.raises(ConfigError, match=f"listed twice in {field}"):
+        parse(doc(**{f"profile_{field}": items}))
+
+
+def test_rejects_duplicate_entries_in_child_delta():
+    data = yaml.safe_load(BASE)
+    data["profiles"]["c"] = {
+        "extends": "p",
+        "disable": {"add": ["org.example.x", "org.example.x"]},
+        "settings": {"set": [{"ns": "global", "key": "k", "value": "1"}, {"ns": "global", "key": "k", "value": "2"}]},
+    }
+    with pytest.raises(ConfigError) as e:
+        parse(yaml.safe_dump(data))
+    assert any("listed twice in disable add" in m for m in e.value.errors)
+    assert any("global/k is listed twice in settings set" in m for m in e.value.errors)
+
+
+def test_rejects_two_devices_on_one_address():
+    devs = [
+        {"name": "A", "host": "tv.lan", "profile": "p"},
+        {"name": "B", "host": "TV.lan", "port": 5555, "profile": "p"},
+    ]
+    with pytest.raises(ConfigError, match="TV.lan:5555 is already device 'A'"):
+        parse(doc(devices=devs))
+    devs[1]["port"] = 5556
+    assert len(parse(doc(devices=devs)).devices) == 2
+
+
+@pytest.mark.parametrize("value", ["a\nb", "a\rb", "a\0b"])
+def test_rejects_control_characters_in_setting_values(value):
+    with pytest.raises(ConfigError, match="value must be one line without NUL"):
+        parse(doc(profile_settings=[{"ns": "global", "key": "k", "value": value}]))
