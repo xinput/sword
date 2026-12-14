@@ -3,10 +3,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sword import config as cfg
 from sword.adb import Adb, ensure_pubkey
@@ -35,7 +38,7 @@ from sword.web import (
     routes_settings,
 )
 from sword.web.auth import AuthGate
-from sword.web.deps import WEB_DIR, AppState, ConfigInvalid, render
+from sword.web.deps import WEB_DIR, AppState, ConfigInvalid, redirect, render
 from sword.web.guard import Guard, parse_hosts
 from sword.web.limiter import LoginLimiter
 
@@ -148,11 +151,33 @@ def create_app(
     def config_invalid(request: Request, exc: ConfigInvalid) -> Response:
         return render(request, "config_invalid.html")
 
+    @app.exception_handler(StarletteHTTPException)
+    async def form_error(request: Request, exc: StarletteHTTPException) -> Response:
+        # a plain browser form POST would otherwise land on a bare JSON error page
+        if browser_form_post(request):
+            return redirect(back_url(request), str(exc.detail))
+        return await http_exception_handler(request, exc)
+
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
     return app
+
+
+def browser_form_post(request: Request) -> bool:
+    """A POST a browser sent as a page navigation (a plain form submit), not htmx, fetch or an API client."""
+    if request.method != "POST" or request.headers.get("HX-Request"):
+        return False
+    return "text/html" in request.headers.get("accept", "")
+
+
+def back_url(request: Request) -> str:
+    """Path (and query) of the page the form was on, from a same-origin Referer; the overview otherwise."""
+    ref = urlsplit(request.headers.get("referer", ""))
+    if ref.scheme in ("http", "https") and ref.netloc == request.url.netloc and ref.path.startswith("/"):
+        return ref.path + (f"?{ref.query}" if ref.query else "")
+    return "/"
 
 
 def _migrate_v1_cache(sources: Any, cache_dir: Path, config: Config) -> None:

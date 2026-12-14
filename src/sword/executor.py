@@ -33,6 +33,10 @@ from sword.state import (
 
 CONNECT_TIMEOUT = 120.0
 CONNECT_INTERVAL = 2.0
+# one `adb connect` / `get-state` call: a host that does not answer must not eat the whole CONNECT_TIMEOUT
+CONNECT_CALL_TIMEOUT = 10.0
+# a transport `offline` this long is stale (the TV rebooted or changed network): drop it so connect starts afresh
+OFFLINE_GRACE = 6.0
 IME_POLLS = 10
 IME_INTERVAL = 1.0
 # Android's answer to `install -r -d` of an older release build; only this one may lead to an uninstall
@@ -61,11 +65,17 @@ class RestoreSpec:
     include_ota: bool = False
 
 
+# a rollback target naming a GitHub history release by tag: each device matches the asset for its own ABI
+TAG_TARGET = "tag:"
+
+
 @dataclass(frozen=True)
 class RollbackSpec:
     app_id: str
-    target: str  # a cached versionName, or the asset URL of a GitHub history release
+    target: str  # a cached versionName, `tag:<tag>` of a GitHub history release, or (older form) an asset URL
     allow_data_loss: bool
+    # the uninstall + install path skips Android's same-signer check: a different signer is refused unless allowed
+    allow_signer_change: bool = False
 
 
 @dataclass(frozen=True)
@@ -128,6 +138,8 @@ class _Runner:
         self.failed = 0
         self.skipped = 0
         self.releases: dict[str, Release] = {}
+        # app ids whose release could not be resolved: the drift status keeps their previous install entries
+        self.unresolved: set[str] = set()
         # device status to store once the run went through: (plan, the state it was made from)
         self.final: tuple[Plan, DeviceState] | None = None
 
@@ -194,14 +206,24 @@ class _Runner:
 
     def connect(self) -> None:
         self.event("info", f"connecting to {self.serial}")
-        self.adb.connect(self.serial)
+        self.adb.connect(self.serial, timeout=CONNECT_CALL_TIMEOUT)
         start = self.clock()
         first = True
+        offline_since: float | None = None
         while True:
-            state = self.adb.get_state(self.serial)
+            state = self.adb.get_state(self.serial, timeout=CONNECT_CALL_TIMEOUT)
             if state == "device":
                 self.event("info", f"connected to {self.serial}")
                 return
+            if state != "offline":
+                offline_since = None
+            elif offline_since is None:
+                offline_since = self.clock()
+            elif self.clock() - offline_since >= OFFLINE_GRACE:
+                # `adb connect` answers "already connected" for a stale offline transport and never reconnects
+                self.event("info", f"{self.serial} stays offline; dropping the stale connection")
+                self.adb.disconnect(self.serial, timeout=CONNECT_CALL_TIMEOUT)
+                offline_since = None
             if first:
                 self.event("info", f'waiting for {self.serial}; accept "Allow network debugging?" on the TV')
                 first = False
@@ -212,7 +234,7 @@ class _Runner:
                     f'{state or "none"}); turn on network debugging and accept "Allow network debugging?" on the TV',
                 )
             self.sleep(CONNECT_INTERVAL)
-            self.adb.connect(self.serial)
+            self.adb.connect(self.serial, timeout=CONNECT_CALL_TIMEOUT)
 
     def read(self) -> DeviceState:
         try:
@@ -244,6 +266,7 @@ class _Runner:
                         release = self.sources.resolve_unblocked(app_id, app, state.abi) or blocked
                 self.releases[app_id] = release
             except (SourceError, OSError) as e:
+                self.unresolved.add(app_id)
                 if not record_failures:
                     self.event("warn", f"{app_id}: {e}")
                     continue
@@ -264,8 +287,13 @@ class _Runner:
                 # restoring would wipe every profile setting off the device
                 raise _RunFailed("failed", f"no backup of {self.device.name} to restore profile defaults from")
             keys = [(s.ns, s.key) for s in self.profile.settings]
-            values = oldest_values(self.settings.backups_dir, self.device.name, keys)
-            return restore_from_profile(state, self.profile, values, spec.include_ota)
+            ime_key = ("secure", "default_input_method")
+            values = oldest_values(self.settings.backups_dir, self.device.name, [*keys, ime_key])
+            ime = values[ime_key] if ime_key in keys else values.pop(ime_key)
+            # HOME and keyboard as they were before sword: from the oldest backup, like the settings
+            backups = list_backups(self.settings.backups_dir, self.device.name)
+            home = parse_backup(backups[-1]).home if backups else None
+            return restore_from_profile(state, self.profile, values, spec.include_ota, home=home, ime=ime)
         if spec.backup_path is None:
             raise _RunFailed("failed", "restore from a backup needs a backup file")
         path = Path(spec.backup_path).resolve()
@@ -325,6 +353,13 @@ class _Runner:
             return False, str(e)
         if info.package != expected:
             return False, f"APK package {info.package} does not match {expected}"
+        # the downloaded file is checked, not the resolved release: a URL that now serves another version, or a
+        # staging file replaced meanwhile, must not install something the plan never chose
+        if release.version is not None and info.version_name != release.version:
+            return False, f"APK version {info.version_name} does not match the resolved release {release.version}"
+        app = self.config.apps.get(step.target)
+        if app is not None and info.version_name in app.skip:
+            return False, f"{info.version_name} is blocked; not installing it"
         self.store(step.target, path, release.url)
         notes = []
         if step.before is not None:
@@ -421,16 +456,52 @@ class _Runner:
             raise _RunFailed("failed", f"{app.name} ({app.package}) is protected and cannot be rolled back")
         return spec, app
 
-    def rollback_apk(self, spec: RollbackSpec, app: App) -> Path:
-        """Fetch the target APK: a cached version, else the history release asset (downloaded with `extract`)."""
-        extract = getattr(app.source, "extract", None)
+    def rollback_url(self, spec: RollbackSpec, app: App) -> str | None:
+        """Asset URL of a history target for this device's ABI (`tag:`, or a URL as is); None for a cached version."""
         if _is_url(spec.target):
-            return self.sources.fetch_apk(Release(spec.app_id, None, spec.target, None), extract)
+            return spec.target
+        if not spec.target.startswith(TAG_TARGET):
+            return None
+        tag = spec.target.removeprefix(TAG_TARGET)
+        entry = next((h for h in self.sources.history(spec.app_id, app, self.abi) if h.tag == tag), None)
+        if entry is None:
+            raise SourceError(f"{app.name} release {tag} has no asset for {self.abi}")
+        return entry.url
+
+    def rollback_apk(self, spec: RollbackSpec, app: App) -> tuple[Path, str | None]:
+        """Fetch the target APK and its source URL: a cached version, else the history release asset for this
+        device's ABI (downloaded with `extract`)."""
+        extract = getattr(app.source, "extract", None)
+        url = self.rollback_url(spec, app)
+        if url is not None:
+            return self.sources.fetch_apk(Release(spec.app_id, None, url, None, abi=self.abi), extract), url
         entry = self.sources.cache.get(spec.app_id, spec.target, self.abi)
         if entry is None:
             raise SourceError(f"{app.name} {spec.target} is not in the APK cache")
-        url = f"{CACHE_SCHEME}{spec.app_id}/{entry.version}/{entry.abi}"
-        return self.sources.fetch_apk(Release(spec.app_id, entry.version, url, None), extract)
+        cache_url = f"{CACHE_SCHEME}{spec.app_id}/{entry.version}/{entry.abi}"
+        release = Release(spec.app_id, entry.version, cache_url, None, abi=self.abi)
+        return self.sources.fetch_apk(release, extract), None
+
+    def signer_change(self, spec: RollbackSpec, current: str | None, signer: str | None) -> str | None:
+        """Why the uninstall + install may not go on: the target is signed by someone else than the installed app.
+
+        Android's same-signer check only guards an install over the app; after an uninstall nothing does. The
+        installed app's signer is the one recorded in the APK cache (that version, else the app's newest).
+        """
+        if spec.allow_signer_change or signer is None:
+            return None
+        cache = getattr(self.sources, "cache", None)
+        try:
+            known = cache.signer(spec.app_id, current) if hasattr(cache, "signer") else None
+        except Exception:
+            log.exception("cannot read the recorded signer of %s", spec.app_id)
+            known = None
+        if known is None or known == signer:
+            return None
+        return (
+            f"the APK is signed by a different certificate ({signer[:16]}…) than the installed app ({known[:16]}…); "
+            "refusing to uninstall it for an APK from another signer. Allow a signer change to go on anyway."
+        )
 
     def rollback_checks(self, spec: RollbackSpec, app: App, state: DeviceState) -> None:
         """Refusals that need the device state; they run before the backup, so nothing is written or changed."""
@@ -492,7 +563,7 @@ class _Runner:
         current = state.versions.get(spec.app_id) if pkg in state.installed else None
         step = Step(f"install_apk:{spec.app_id}", "install_apk", spec.app_id, current, None)
         try:
-            path = self.rollback_apk(spec, app)
+            path, url = self.rollback_apk(spec, app)
             info = self.sources.apk_info(path)
         except (SourceError, OSError) as e:
             raise self.fail_step(step, str(e)) from e
@@ -505,13 +576,16 @@ class _Runner:
             # a history URL names its version only now; a blocked version is never installed, not even here
             msg = f"{app.name} {info.version_name} is blocked; remove it from the blocked versions to roll back to it"
             raise self.fail_step(step, msg)
-        if _is_url(spec.target):
-            self.store(spec.app_id, path, spec.target)
+        if url is not None:
+            self.store(spec.app_id, path, url)
         self.event("info", f"{step.id}: start", step.id)
         t0 = self.clock()
+        # as for an update: a running app killed mid-write by the install loses its settings
+        stop = self.sh("am", "force-stop", shlex.quote(pkg))
+        note = "" if stop.ok else f"force-stop {pkg} failed: {_output(stop) or 'no output'}"
         r = self.adb.install(self.serial, path, downgrade=True)
         if r.ok:
-            self.ok_step(step, _output(r), self.ms_since(t0))
+            self.ok_step(step, "\n".join(p for p in (note, _output(r)) if p), self.ms_since(t0))
             return
         out = _output(r) or "install failed"
         if not DOWNGRADE_REFUSED.search(out):
@@ -519,6 +593,9 @@ class _Runner:
             raise self.fail_step(step, out, self.ms_since(t0))
         if not spec.allow_data_loss:
             raise self.fail_step(step, f"{DOWNGRADE_MESSAGE}\n{out}", self.ms_since(t0), DOWNGRADE_MESSAGE)
+        refused = self.signer_change(spec, current, info.signer)
+        if refused is not None:
+            raise self.fail_step(step, f"{refused}\n{out}", self.ms_since(t0), refused)
         # the data-losing path the user allowed: full uninstall, then a plain install
         self.keep_home(spec, state)
         first = out
@@ -710,7 +787,9 @@ def run_device(
             # set by a run that went through, or by a rollback that failed after changing the device
             p, state = runner.final
             _write_status(
-                session_factory, req.device, lambda s: drift.record(s, req.device, p, state, rid, config.temporary_imes)
+                session_factory,
+                req.device,
+                lambda s: drift.record(s, req.device, p, state, rid, config.temporary_imes, runner.unresolved),
             )
         # finalize the row first; events (guarded in runner.event) come after
         run.status = status

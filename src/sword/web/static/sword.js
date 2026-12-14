@@ -99,31 +99,46 @@
   var live = document.getElementById("live");
   if (live && live.dataset.events && "EventSource" in window) {
     var es = new EventSource(live.dataset.events);
+    var healthy = false;
     es.onmessage = function (e) {
+      if (!healthy) { healthy = true; retries(0); }
       var ev = JSON.parse(e.data), line = document.createElement("div");
       line.className = "lvl-" + ev.level;
       line.textContent = ev.ts.slice(11, 19) + " " + ev.message;
       live.appendChild(line);
       live.scrollTop = live.scrollHeight;
     };
-    es.addEventListener("end", function () { es.close(); location.reload(); });
-    var probed = false;
+    // consecutive stream failures of this page, kept across reloads so a stream that keeps failing backs off
+    var RETRY_KEY = "sword-events-retry:" + location.pathname;
+    function retries(n) {
+      try {
+        if (n === undefined) return parseInt(sessionStorage.getItem(RETRY_KEY) || "0", 10) || 0;
+        if (n) sessionStorage.setItem(RETRY_KEY, String(n)); else sessionStorage.removeItem(RETRY_KEY);
+      } catch (err) { /* storage blocked: no backoff memory, the delay below still applies */ }
+      return n || 0;
+    }
+    es.addEventListener("end", function () { es.close(); retries(0); location.reload(); });
+    var failed = false;
     es.onerror = function () {
       es.close();
-      if (probed) return;
-      probed = true;
-      // a dead login session ends the stream too: reload so the login redirect shows
-      fetch(location.href, { method: "HEAD", redirect: "manual" }).then(function (r) {
-        if (r.status === 401 || r.type === "opaqueredirect") location.reload();
-      }).catch(function () {});
+      if (failed) return;
+      failed = true;
+      var n = retries();
+      retries(n + 1);
+      // a server restart or a network blip ends the stream: once the server answers again, reload so it
+      // re-renders the run (its status and log) and opens a fresh stream; a dead login session shows the
+      // login page the same way. The probe is a GET: the run page has no HEAD route.
+      function probe(delay) {
+        setTimeout(function () {
+          fetch(location.href, { method: "GET", redirect: "manual", cache: "no-store" }).then(function (r) {
+            if (r.status === 401 || r.type === "opaqueredirect" || r.ok) location.reload();
+            else probe(Math.min(delay * 2, 30000));
+          }).catch(function () { probe(Math.min(delay * 2, 30000)); });
+        }, delay);
+      }
+      probe(Math.min(1000 * Math.pow(2, n), 30000));
     };
   }
-
-  // no zoom: iOS ignores user-scalable=no, so cancel pinch gestures here
-  document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
-  document.addEventListener("touchmove", function (e) {
-    if (e.touches.length > 1) e.preventDefault();
-  }, { passive: false });
 
   // header tab bars: keep the current tab in view instead of resetting to the first one
   document.querySelectorAll("nav.tabs").forEach(function (nav) {

@@ -21,25 +21,30 @@
       <button class="chip" aria-label="Unblock {{ v }}">Blocked {{ v }} ×</button>
     </form>{% endfor %}</td>
   <td data-label="Package"><code>{{ r.app.package }}</code></td>
-  <td data-label="Latest">{% if r.error %}<span title="{{ r.error }}">–</span>{% else %}{{ r.latest }}{% endif %}</td>
+  <td data-label="Latest">{% if r.error and r.error.startswith("Play Store app") %}<span class="hint" title="{{ r.error }}">Play Store, no version</span>
+    {%- elif r.error %}<span class="hint text-warn" title="{{ r.error }}">{{ r.error|truncate(60) }}</span>
+    {%- elif r.latest == "–" %}<span class="hint">no source</span>{% else %}{{ r.latest }}{% endif %}</td>
   {%- set have = r.installed|rejectattr("1", "equalto", "–")|list %}
   {%- set behind = have|rejectattr("1", "equalto", r.latest)|list if r.latest != "–" else [] %}
   <td data-label="Installed">{% if r.installed %}
     <details class="per-device"><summary><strong>{{ have|length }}</strong> of {{ r.installed|length }}{% if behind %} · <span class="text-warn">{{ behind|length }} behind</span>{% endif %}</summary>
       <ul>{% for dev, ver in r.installed %}<li>{{ dev }}: <span class="mono">{{ ver }}</span></li>{% endfor %}</ul>
     </details>{% else %}–{% endif %}</td>
-  <td data-label="Profiles">{% for p, on in r.profiles %}
-    <form class="inline" method="post" action="/profiles/{{ p|urlencode }}/apps">
-      <input type="hidden" name="app" value="{{ r.id }}">
-      <input type="hidden" name="action" value="{{ 'remove' if on else 'add' }}">
-      <button class="chip" aria-pressed="{{ 'true' if on else 'false' }}" title="{{ 'Remove from' if on else 'Add to' }} profile {{ p }}">{% if on %}{{ icon("ok", 14) }}{% endif %}{{ p }}</button>
-    </form>{% else %}–{% endfor %}</td>
+  {%- set in_profiles = r.profiles|selectattr("1")|map(attribute="0")|list %}
+  <td data-label="Profiles">{% for p in in_profiles %}<a class="tag" href="/profiles/{{ p|urlencode }}/apps">{{ p }}</a> {% else %}<span class="hint">none</span>{% endfor %}</td>
   <td class="nolabel row-menu">
     <details class="menu">
       <summary class="btn btn-icon" aria-label="Actions for {{ r.app.name }}">{{ icon("dots") }}</summary>
       <div class="menu-body">
         <a href="/apps/{{ r.id|urlencode }}/edit">Edit</a>
         {% if r.rollback %}<a href="/apps/{{ r.id|urlencode }}/rollback">Roll back</a>{% endif %}
+        {%- for p, on in r.profiles %}
+        <form method="post" action="/profiles/{{ p|urlencode }}/apps">
+          <input type="hidden" name="app" value="{{ r.id }}">
+          <input type="hidden" name="action" value="{{ 'remove' if on else 'add' }}">
+          <button>{{ 'Remove from' if on else 'Add to' }} profile {{ p }}</button>
+        </form>
+        {%- endfor %}
         <form method="post" action="/apps/{{ r.id|urlencode }}/delete" data-confirm="Delete app {{ r.app.name }}?"><button class="danger">Delete</button></form>
       </div>
     </details>
@@ -54,7 +59,7 @@
 
 <section class="card">
 <h2>Add app by URL</h2>
-<form class="stack" method="get" action="/apps/new">
+<form class="stack" method="post" action="/apps/new">
   <label>GitHub repository or direct APK URL <input name="url" type="url" required placeholder="https://github.com/owner/repo"></label>
   <button class="primary">Continue</button>
 </form>

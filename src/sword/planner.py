@@ -8,7 +8,8 @@ from packaging.version import InvalidVersion, Version
 from sword.backup import BackupData
 from sword.config import Config, PlaystoreSource, Profile, is_protected
 from sword.sources import Release
-from sword.state import DeviceState, short_component
+from sword.sources.models import is_downgrade
+from sword.state import DeviceState, setting_value, short_component
 
 Action = Literal[
     "install_apk",
@@ -56,9 +57,10 @@ def _parse(v: str) -> Version | None:
         return None
 
 
-def _is_downgrade(installed: str, release: str) -> bool:
-    a, b = _parse(installed), _parse(release)
-    return a is not None and b is not None and b < a
+def _is_downgrade(
+    installed: str, release: str, installed_code: int | None = None, release_code: int | None = None
+) -> bool:
+    return is_downgrade(installed, release, installed_code, release_code)
 
 
 def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[str, Release]) -> Plan:
@@ -68,6 +70,15 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
     install_ids: dict[str, str] = {}
     # app ids that are installed or will be installed by this plan
     available: set[str] = set()
+    # app id -> id of the step that re-enables the app (`pm list packages` lists disabled packages too)
+    enable_ids: dict[str, str] = {}
+
+    for app_id in profile.apps:
+        app = config.apps[app_id]
+        if app.package in state.installed and app.package in state.disabled:
+            sid = f"enable_pkg:{app.package}"
+            steps.append(Step(sid, "enable_pkg", app.package, "disabled", "enabled"))
+            enable_ids[app_id] = sid
 
     for app_id in profile.apps:
         app = config.apps[app_id]
@@ -94,11 +105,19 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
             continue
         if installed:
             available.add(app_id)
-            if release.version is None or release.version == current:
+            current_code = state.version_codes.get(app_id)
+            rebuilt = (
+                release.version == current
+                and current_code is not None
+                and release.version_code is not None
+                and release.version_code > current_code
+            )
+            if release.version is None or (release.version == current and not rebuilt):
                 continue
-            if current is not None and _is_downgrade(current, release.version):
+            if current is not None and _is_downgrade(current, release.version, current_code, release.version_code):
                 warnings.append(
-                    f"{app_id}: installed {current} is newer than release {release.version}, not downgrading"
+                    f"{app_id}: installed {current} is newer than release {release.version} (or the two cannot be "
+                    "compared), not downgrading"
                 )
                 continue
         sid = f"install_apk:{app_id}"
@@ -109,6 +128,7 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
                 app_id,
                 current,
                 release.version,
+                depends_on=(enable_ids[app_id],) if app_id in enable_ids else (),
                 data={
                     "url": release.url,
                     "package": app.package,
@@ -120,7 +140,7 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
         available.add(app_id)
 
     def deps(app_id: str) -> tuple[str, ...]:
-        return (install_ids[app_id],) if app_id in install_ids else ()
+        return tuple(ids[app_id] for ids in (enable_ids, install_ids) if app_id in ids)
 
     # permissions: `pm grant` what the app configures and the device has not granted
     for app_id in profile.apps:
@@ -144,12 +164,14 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
             )
 
     # keyboard
+    set_ime_id: str | None = None
     if profile.keyboard is not None and profile.keyboard in available:
         pkg = config.apps[profile.keyboard].package
         if state.default_ime is None or not state.default_ime.startswith(f"{pkg}/"):
+            set_ime_id = f"set_ime:{profile.keyboard}"
             steps.append(
                 Step(
-                    f"set_ime:{profile.keyboard}",
+                    set_ime_id,
                     "set_ime",
                     profile.keyboard,
                     state.default_ime,
@@ -182,7 +204,13 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
 
     # protected packages: current default IME and HOME packages
     home_pkg = _pkg_of(state.home)
-    extra = {p for p in (_pkg_of(state.default_ime), home_pkg) if p}
+    ime_pkg = _pkg_of(state.default_ime)
+    extra = {p for p in (ime_pkg, home_pkg) if p}
+    # the current IME stops being current once set_ime has switched away from it: like `replaces` below, it may
+    # then be disabled or removed in the same apply, after the switch
+    old_ime = ime_pkg if set_ime_id is not None and ime_pkg != home_pkg else None
+    if old_ime is not None:
+        extra.discard(old_ime)
     replaces = launcher.replaces if launcher is not None else None
     # `replaces` is disabled only when the launcher is confirmed as HOME (or about to be set as HOME)
     confirmed = launcher is not None and (
@@ -192,7 +220,7 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
             and short_component(state.home) == short_component(launcher.activity)
         )
     )
-    if replaces and confirmed and home_pkg == replaces and _pkg_of(state.default_ime) != replaces:
+    if replaces and confirmed and home_pkg == replaces and (ime_pkg != replaces or old_ime == replaces):
         extra.discard(replaces)
     # the configured keyboard and launcher are about to become the current ones: never disable or remove them
     for role_app in (profile.keyboard, launcher.app if launcher is not None else None):
@@ -208,6 +236,8 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
             warnings.append(f"{pkg} is protected, not disabling")
             return
         planned_disable.add(pkg)
+        if pkg == old_ime and set_ime_id is not None:
+            depends_on = (*depends_on, set_ime_id)
         steps.append(Step(f"disable_pkg:{pkg}", "disable_pkg", pkg, "enabled", "disabled", depends_on=depends_on))
 
     if launcher is not None and replaces and replaces in state.installed and replaces not in state.disabled:
@@ -228,11 +258,12 @@ def plan(state: DeviceState, config: Config, profile: Profile, releases: dict[st
         if is_protected(pkg, config, extra):
             warnings.append(f"{pkg} is protected, not uninstalling")
             continue
-        steps.append(Step(f"uninstall_pkg:{pkg}", "uninstall_pkg", pkg, "installed", "uninstalled"))
+        after_switch = (set_ime_id,) if pkg == old_ime and set_ime_id is not None else ()
+        steps.append(Step(f"uninstall_pkg:{pkg}", "uninstall_pkg", pkg, "installed", "uninstalled", after_switch))
 
     for s in profile.settings:
         actual = state.settings.get((s.ns, s.key))
-        if actual != s.value:
+        if actual != setting_value(s.value):
             steps.append(
                 Step(
                     f"put_setting:{s.ns}/{s.key}",
@@ -252,17 +283,62 @@ def restore_from_profile(
     profile: Profile,
     backups_settings: dict[tuple[str, str], str | None],
     include_ota: bool = False,
+    home: str | None = None,
+    ime: str | None = None,
 ) -> Plan:
+    """Undo what the profile changed: re-enable, reinstall, reset settings, HOME and keyboard.
+
+    `home` and `ime` are the HOME activity and default input method of the oldest backup (the device before sword);
+    None when unknown, and then HOME or the keyboard stays as it is.
+    """
     steps: list[Step] = []
     warnings: list[str] = []
+    enable_ids: dict[str, str] = {}
 
-    for pkg in profile.disable:
+    launcher = profile.launcher
+    replaces = launcher.replaces if launcher is not None else None
+    to_enable = [*profile.disable, *([replaces] if replaces and replaces not in profile.disable else [])]
+    for pkg in to_enable:
         if pkg not in state.disabled:
             continue
         if pkg == OTA_PACKAGE and not include_ota:
             warnings.append(OTA_WARNING)
             continue
-        steps.append(Step(f"enable_pkg:{pkg}", "enable_pkg", pkg, "disabled", "enabled"))
+        sid = f"enable_pkg:{pkg}"
+        steps.append(Step(sid, "enable_pkg", pkg, "disabled", "enabled"))
+        enable_ids[pkg] = sid
+
+    def ready(pkg: str | None, what: str, value: str) -> tuple[str, ...] | None:
+        """Dependencies of a step that moves to `pkg`; None (with a warning) when it is not on the device."""
+        if pkg is None or (pkg not in state.installed and pkg not in enable_ids):
+            warnings.append(f"{what} {value} from the oldest backup is not on the device; not changed")
+            return None
+        if pkg in state.disabled and pkg not in enable_ids:
+            warnings.append(f"{what} {value} from the oldest backup belongs to a disabled package; not changed")
+            return None
+        return (enable_ids[pkg],) if pkg in enable_ids else ()
+
+    # the profile's launcher replaced HOME: move HOME back to the one before sword
+    if launcher is not None:
+        if home is None:
+            if replaces is not None:
+                warnings.append("no HOME activity in the oldest backup; HOME not changed")
+        elif short_component(home) != short_component(state.home):
+            deps = ready(_pkg_of(home), "HOME", home)
+            if deps is not None:
+                steps.append(Step(f"set_home:{home}", "set_home", home, state.home, home, deps, {"activity": home}))
+
+    # the profile's keyboard replaced the input method: switch back to the one before sword
+    if profile.keyboard is not None and ime is not None:
+        ime_pkg = _pkg_of(ime)
+        if ime_pkg is not None and _pkg_of(state.default_ime) != ime_pkg:
+            deps = ready(ime_pkg, "input method", ime)
+            if deps is not None:
+                steps.append(
+                    Step(
+                        f"set_ime:{ime_pkg}", "set_ime", ime_pkg, state.default_ime, ime_pkg, deps, {"package": ime_pkg}
+                    )
+                )
 
     for pkg in profile.uninstall:
         if pkg in state.known and pkg not in state.installed:
@@ -281,7 +357,7 @@ def restore_from_profile(
         if wanted is None:
             if current is not None:
                 steps.append(Step(f"delete_setting:{target}", "delete_setting", target, current, None, data=data))
-        elif current != wanted:
+        elif current != setting_value(wanted):
             steps.append(
                 Step(
                     f"put_setting:{target}",

@@ -142,12 +142,24 @@ def test_downgrade_warns_not_installs():
     assert len(p.warnings) == 1 and "a" in p.warnings[0]
 
 
-def test_unparseable_versions_install_when_strings_differ():
+def test_unparseable_versions_are_not_installed_without_a_version_code():
+    # the order is unknown: never risk a downgrade, warn instead
     p = _one_app("v-old", "v-new")
-    assert ids(p) == ["install_apk:a"]
+    assert p.steps == []
+    assert len(p.warnings) == 1 and "cannot be compared" in p.warnings[0]
     assert _one_app("weird", "weird").steps == []
-    # one side unparseable: no downgrade check
-    assert ids(_one_app("9.0", "nightly")) == ["install_apk:a"]
+    assert _one_app("9.0", "nightly").steps == []
+
+
+def test_unparseable_versions_install_when_the_release_version_code_is_known():
+    # a plain `install -r` of a lower versionCode is refused by Android itself: safe to try
+    import dataclasses
+
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=app("A", "com.a"))
+    state = make_state(installed=frozenset({"com.a"}), versions={"a": "v-old"})
+    release = dataclasses.replace(rel("a", "v-new"), version_code=42)
+    assert ids(plan(state, cfg, profile, {"a": release})) == ["install_apk:a"]
 
 
 def test_missing_release_warns():
@@ -682,3 +694,147 @@ def test_no_grant_step_when_every_permission_is_granted():
     cfg = make_config(profile, a=perm_app([PERM_W]))
     state = make_state(installed=frozenset({"com.a"}), versions={"a": "1.0"}, granted={"a": frozenset({PERM_W})})
     assert plan(state, cfg, profile, {"a": rel("a", "1.0")}).steps == []
+
+
+# -- disabled profile apps, IME switch, restore of HOME/IME ---------------------------------------------------
+
+
+def test_disabled_profile_app_is_enabled_first():
+    profile = Profile(
+        apps=["kb", "lau"], keyboard="kb", launcher=Launcher(app="lau", activity=LAUNCHER_ACT, replaces=STOCK)
+    )
+    cfg = make_config(profile, kb=app("KB", "com.kb"), lau=app("L", "com.new.launcher"))
+    cfg.apps["kb"].permissions = ["android.permission.X"]
+    state = make_state(
+        installed=frozenset({"com.kb", "com.new.launcher", STOCK}),
+        disabled=frozenset({"com.kb", "com.new.launcher"}),
+        versions={"kb": "1.0", "lau": "2.0"},
+        home=f"{STOCK}/.Main",
+    )
+    p = plan(state, cfg, profile, {"kb": rel("kb", "1.1"), "lau": rel("lau", "2.0")})
+    by_id = {s.id: s for s in p.steps}
+    assert ids(p)[:2] == ["enable_pkg:com.kb", "enable_pkg:com.new.launcher"]
+    assert by_id["install_apk:kb"].depends_on == ("enable_pkg:com.kb",)
+    assert by_id["grant_perm:kb:android.permission.X"].depends_on == ("enable_pkg:com.kb", "install_apk:kb")
+    assert by_id["set_ime:kb"].depends_on == ("enable_pkg:com.kb", "install_apk:kb")
+    assert by_id["set_home:lau"].depends_on == ("enable_pkg:com.new.launcher",)
+
+
+def test_enabled_profile_app_gets_no_enable_step():
+    profile = Profile(apps=["kb"], keyboard="kb")
+    cfg = make_config(profile, kb=app("KB", "com.kb"))
+    state = make_state(installed=frozenset({"com.kb"}), versions={"kb": "1.0"}, default_ime="com.kb/.Ime")
+    assert plan(state, cfg, profile, {"kb": rel("kb", "1.0")}).steps == []
+
+
+def test_old_keyboard_disabled_after_switch_in_one_apply():
+    profile = Profile(apps=["kb"], keyboard="kb", disable=["com.old.kb"], uninstall=[])
+    cfg = make_config(profile, kb=app("KB", "com.kb"))
+    state = make_state(
+        installed=frozenset({"com.kb", "com.old.kb"}), versions={"kb": "1.0"}, default_ime="com.old.kb/.Ime"
+    )
+    p = plan(state, cfg, profile, {"kb": rel("kb", "1.0")})
+    assert ids(p) == ["set_ime:kb", "disable_pkg:com.old.kb"]
+    assert p.steps[1].depends_on == ("set_ime:kb",)
+    assert not any("protected" in w for w in p.warnings)
+
+
+def test_old_keyboard_uninstall_waits_for_switch():
+    profile = Profile(apps=["kb"], keyboard="kb", uninstall=["com.old.kb"])
+    cfg = make_config(profile, kb=app("KB", "com.kb"))
+    state = make_state(
+        installed=frozenset({"com.kb", "com.old.kb"}), versions={"kb": "1.0"}, default_ime="com.old.kb/.Ime"
+    )
+    p = plan(state, cfg, profile, {"kb": rel("kb", "1.0")})
+    assert ids(p) == ["set_ime:kb", "uninstall_pkg:com.old.kb"]
+    assert p.steps[1].depends_on == ("set_ime:kb",)
+
+
+def test_current_keyboard_stays_protected_without_switch():
+    profile = Profile(apps=[], disable=["com.old.kb"])
+    cfg = make_config(profile)
+    state = make_state(installed=frozenset({"com.old.kb"}), default_ime="com.old.kb/.Ime")
+    p = plan(state, cfg, profile, {})
+    assert p.steps == [] and "com.old.kb is protected, not disabling" in p.warnings
+
+
+def test_restore_from_profile_reenables_replaced_launcher_and_resets_home_and_ime():
+    profile = Profile(
+        apps=["kb", "lau"],
+        keyboard="kb",
+        launcher=Launcher(app="lau", activity=LAUNCHER_ACT, replaces=STOCK),
+        disable=["com.old.kb"],
+    )
+    state = make_state(
+        installed=frozenset({"com.kb", "com.new.launcher", STOCK, "com.old.kb"}),
+        disabled=frozenset({STOCK, "com.old.kb"}),
+        default_ime="com.kb/.Ime",
+        home=LAUNCHER_ACT,
+    )
+    p = restore_from_profile(state, profile, {}, home=f"{STOCK}/.Main", ime="com.old.kb/.Ime")
+    assert ids(p) == [
+        "enable_pkg:com.old.kb",
+        f"enable_pkg:{STOCK}",
+        f"set_home:{STOCK}/.Main",
+        "set_ime:com.old.kb",
+    ]
+    by_id = {s.id: s for s in p.steps}
+    assert by_id[f"set_home:{STOCK}/.Main"].depends_on == (f"enable_pkg:{STOCK}",)
+    assert by_id[f"set_home:{STOCK}/.Main"].data == {"activity": f"{STOCK}/.Main"}
+    assert by_id["set_ime:com.old.kb"].depends_on == ("enable_pkg:com.old.kb",)
+    assert by_id["set_ime:com.old.kb"].data == {"package": "com.old.kb"}
+
+
+def test_restore_from_profile_without_backup_home_keeps_home():
+    profile = Profile(apps=["lau"], launcher=Launcher(app="lau", activity=LAUNCHER_ACT, replaces=STOCK))
+    state = make_state(installed=frozenset({"com.new.launcher", STOCK}), disabled=frozenset({STOCK}), home=LAUNCHER_ACT)
+    p = restore_from_profile(state, profile, {})
+    assert ids(p) == [f"enable_pkg:{STOCK}"]
+    assert any("HOME not changed" in w for w in p.warnings)
+
+
+def test_empty_or_null_setting_value_is_not_permanent_drift():
+    profile = Profile(
+        settings=[
+            Setting(ns="global", key="a", value=""),
+            Setting(ns="global", key="b", value="null"),
+            Setting(ns="global", key="c", value=" 1 "),
+        ]
+    )
+    cfg = make_config(profile)
+    # what `settings get` reads back after `settings put` of those values
+    state = make_state(settings={("global", "a"): None, ("global", "b"): None, ("global", "c"): "1"})
+    assert plan(state, cfg, profile, {}).steps == []
+    state = make_state(settings={("global", "a"): "x", ("global", "b"): None, ("global", "c"): "1"})
+    p = plan(state, cfg, profile, {})
+    assert ids(p) == ["put_setting:global/a"] and p.steps[0].data["value"] == ""
+
+
+def test_restore_from_profile_empty_backup_value_matches_unset():
+    profile = Profile(settings=[Setting(ns="global", key="a", value="1")])
+    state = make_state(settings={("global", "a"): None})
+    assert restore_from_profile(state, profile, {("global", "a"): ""}).steps == []
+
+
+def test_same_version_name_rebuild_installs_when_the_version_code_is_higher():
+    import dataclasses
+
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=app("A", "com.a"))
+    state = make_state(installed=frozenset({"com.a"}), versions={"a": "1.0"}, version_codes={"a": 10})
+    assert ids(plan(state, cfg, profile, {"a": dataclasses.replace(rel("a", "1.0"), version_code=11)})) == [
+        "install_apk:a"
+    ]
+    assert plan(state, cfg, profile, {"a": dataclasses.replace(rel("a", "1.0"), version_code=10)}).steps == []
+    assert plan(state, cfg, profile, {"a": rel("a", "1.0")}).steps == []
+
+
+def test_installed_version_code_decides_a_downgrade():
+    import dataclasses
+
+    profile = Profile(apps=["a"])
+    cfg = make_config(profile, a=app("A", "com.a"))
+    # the names say newer, the codes say older: Android compares codes, so do not install
+    state = make_state(installed=frozenset({"com.a"}), versions={"a": "1.0"}, version_codes={"a": 20})
+    p = plan(state, cfg, profile, {"a": dataclasses.replace(rel("a", "2.0"), version_code=19)})
+    assert p.steps == [] and "not downgrading" in p.warnings[0]

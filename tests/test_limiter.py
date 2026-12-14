@@ -78,3 +78,43 @@ def test_only_one_attempt_let_through_per_interval(clock):
     assert lim.attempt("ip") > 29  # a concurrent request is held back
     clock.advance(30)
     assert lim.attempt("ip") == 0
+
+
+def test_ipv6_counts_per_64(clock):
+    lim = LoginLimiter(clock=clock)
+    for i in range(5):
+        assert lim.attempt(f"2001:db8:1:2::{i + 1}") == 0
+    assert lim.attempt("2001:db8:1:2:ffff::9") > 0  # same /64, rotated address
+    assert lim.attempt("2001:db8:1:3::1") == 0  # another /64
+    lim.succeeded("2001:db8:1:2::77")
+    assert lim.attempt("2001:db8:1:2::1") == 0
+
+
+def test_ipv4_and_mapped_ipv4_share_a_key(clock):
+    lim = LoginLimiter(clock=clock)
+    attempt_n(lim, "192.0.2.1", 5)
+    assert lim.attempt("::ffff:192.0.2.1") > 0
+    assert lim.attempt("192.0.2.2") == 0
+
+
+def test_global_budget_throttles_every_key(clock):
+    lim = LoginLimiter(clock=clock, global_free=20, global_interval=2)
+    for i in range(20):
+        assert lim.attempt(f"10.0.0.{i}") == 0
+    assert 0 < lim.attempt("10.0.1.1") <= 2  # a fresh key is held back too
+    clock.advance(2)
+    assert lim.attempt("10.0.1.1") == 0  # never locked out: one per global interval
+    assert lim.attempt("10.0.1.2") > 0
+    clock.advance(901)
+    assert lim.attempt("10.0.1.2") == 0
+
+
+def test_key_count_is_capped(clock):
+    lim = LoginLimiter(clock=clock, max_keys=3, global_free=1000)
+    for ip in ("10.0.0.1", "10.0.0.2", "10.0.0.3"):
+        assert lim.attempt(ip) == 0
+    for i in range(5):
+        assert lim.attempt(f"10.1.0.{i}") == 0
+    assert len(lim._attempts) == 4  # three keys plus the shared overflow bucket
+    assert lim.attempt("10.2.0.1") > 0  # the overflow bucket is throttled like a key
+    assert lim.attempt("10.0.0.1") == 0  # known keys keep their own budget

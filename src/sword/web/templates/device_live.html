@@ -1,7 +1,7 @@
 {% extends "device_frame.html" %}
 {% block title %}Live - {{ device.name }} - S.W.O.R.D.{% endblock %}
 {% block content %}
-<div id="live" hx-get="/devices/{{ device.name|urlencode }}/dashboard/live" hx-trigger="load, every 10s" hx-swap="outerHTML">
+<div id="live" hx-get="/devices/{{ device.name|urlencode }}/dashboard/live" hx-trigger="load, every 10s [document.visibilityState === 'visible']" hx-swap="outerHTML">
   <p class="lock">Reading the device&hellip;</p>
 </div>
 {% endblock %}

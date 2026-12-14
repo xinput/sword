@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from apscheduler.triggers.cron import CronTrigger
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, HttpUrl, Tag, ValidationError, field_validator
+
+from sword.cronexpr import cron_trigger
 
 PROTECTED_FLOOR: tuple[str, ...] = (
     "android",
@@ -488,6 +489,37 @@ def _validate_structure(cfg: Config, pname: str, p: Profile) -> list[str] | None
     return errors or None
 
 
+def _dupes(items: list[Any]) -> list[Any]:
+    seen: set[Any] = set()
+    out: list[Any] = []
+    for x in items:
+        if x in seen and x not in out:
+            out.append(x)
+        seen.add(x)
+    return out
+
+
+def _duplicates(pname: str, p: Profile) -> list[str]:
+    """Entries listed twice in one list of a profile as written (a base list, or a child's add/remove)."""
+    pre = f"profile {pname!r}"
+    errors: list[str] = []
+    for field in LIST_FIELDS:
+        v = getattr(p, field)
+        parts = [(field, v)] if isinstance(v, list) else [(f"{field} add", v.add), (f"{field} remove", v.remove)]
+        for label, items in parts:
+            errors += [f"{pre}: {x!r} is listed twice in {label}" for x in _dupes(items)]
+    if isinstance(p.settings, list):
+        parts = [("settings", [(s.ns, s.key) for s in p.settings])]
+    else:
+        parts = [
+            ("settings set", [(s.ns, s.key) for s in p.settings.set]),
+            ("settings remove", [(k.ns, k.key) for k in p.settings.remove]),
+        ]
+    for label, keys in parts:
+        errors += [f"{pre}: setting {ns}/{key} is listed twice in {label}" for ns, key in _dupes(keys)]
+    return errors
+
+
 def _validate(cfg: Config) -> list[str]:
     errors: list[str] = []
     for ime in cfg.temporary_imes:
@@ -496,7 +528,7 @@ def _validate(cfg: Config) -> list[str]:
     for label, expr in (("schedule", cfg.schedule), ("drift_schedule", cfg.drift_schedule)):
         if expr:
             try:
-                CronTrigger.from_crontab(expr)
+                cron_trigger(expr)
             except ValueError as e:
                 errors.append(f"{label} {expr!r} is not a valid cron expression: {e}")
     for pattern in cfg.protected:
@@ -530,20 +562,28 @@ def _validate(cfg: Config) -> list[str]:
             if not IDENT_RE.fullmatch(n):
                 errors.append(f"{kind} {n!r} must match [A-Za-z0-9][A-Za-z0-9_-]{{0,63}}")
     seen: set[str] = set()
+    addresses: dict[tuple[str, int], str] = {}
     for d in cfg.devices:
         if d.name in seen:
             errors.append(f"duplicate device name {d.name!r}")
         seen.add(d.name)
+        addr = (d.host.lower(), d.port)
+        if addr in addresses and addresses[addr] != d.name:
+            errors.append(f"device {d.name!r}: {d.host}:{d.port} is already device {addresses[addr]!r}")
+        addresses.setdefault(addr, d.name)
         if d.profile not in cfg.profiles:
             errors.append(f"device {d.name!r}: unknown profile {d.profile!r}")
     for pname, raw in cfg.profiles.items():
         if (structural := _validate_structure(cfg, pname, raw)) is not None:
             errors.extend(structural)
             continue
+        errors.extend(_duplicates(pname, raw))
         p = resolve_profile(cfg, pname)
         for s in p.settings:
             if not KEY_RE.fullmatch(s.key):
                 errors.append(f"profile {pname!r}: setting key {s.key!r} may contain only letters, digits and _ . : -")
+            if any(c in s.value for c in "\0\r\n"):
+                errors.append(f"profile {pname!r}: setting {s.ns}/{s.key} value must be one line without NUL")
         for app in p.apps:
             if app not in cfg.apps:
                 errors.append(f"profile {pname!r}: unknown app {app!r}")
@@ -561,6 +601,10 @@ def _validate(cfg: Config) -> list[str]:
             for role, a in (("keyboard", p.keyboard), ("launcher", p.launcher.app if p.launcher else None))
             if a is not None and a in cfg.apps
         }
+        # a profile app in disable/uninstall would be installed and removed again on every apply
+        for a in p.apps:
+            if a in cfg.apps:
+                roles.setdefault(cfg.apps[a].package, f"app {a!r}")
         for field in ("disable", "uninstall"):
             for pkg in getattr(p, field):
                 if not PACKAGE_RE.fullmatch(pkg):

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0B0E13">
 <title>{% block title %}S.W.O.R.D.{% endblock %}</title>
 <link rel="manifest" href="/manifest.webmanifest">
@@ -23,8 +23,8 @@
   <a class="nav" href="/system"{% if nav == "system" %} aria-current="page"{% endif %}>{{ icon("system") }}System</a>
   <div class="foot">
     <strong>Next apply</strong>
-    <span>{{ next_apply.strftime("%a, %-d %b · %H:%M") if next_apply else "not scheduled" }}</span>
-    <span>Drift checks: {{ ("next " ~ next_check.strftime("%a %H:%M")) if next_check else "off" }}</span>
+    <span>{{ next_apply|sched("not scheduled") }}</span>
+    <span>Drift checks: {{ ("next " ~ next_check|sched) if next_check else "off" }}</span>
     <form method="post" action="/logout"><button class="linkbtn">Log out</button></form>
   </div>
 </nav>

@@ -5,16 +5,15 @@
 <p>{{ rows|length }} of {{ total }} packages</p>
 <div class="table-wrap">
 <table class="stack-sm">
-<thead><tr><th>Package</th><th>App</th><th>Status</th><th>Profile</th><th>UID</th><th>Path</th></tr></thead>
+<thead><tr><th>Package</th><th>App</th><th>Status</th><th>Profile</th><th>UID</th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr data-package="{{ r.package }}" data-role="{{ r.role }}">
-  <td data-label="Package"><a href="/devices/{{ device.name|urlencode }}/packages/{{ r.package|urlencode }}">{{ r.package }}</a></td>
+  <td class="nolabel"><div class="pkg"><a href="/devices/{{ device.name|urlencode }}/packages/{{ r.package|urlencode }}">{{ r.package }}</a>{% if r.path %}<code class="muted pkg-path">{{ r.path }}</code>{% endif %}</div></td>
   <td data-label="App">{{ r.app_name or "" }}</td>
-  <td data-label="Status">{{ r.statuses[0] }}{% if r.statuses[1] != "enabled" %}, {{ r.statuses[1] }}{% endif %}</td>
-  <td data-label="Profile">{{ r.role }}</td>
-  <td data-label="UID">{{ r.uid if r.uid is not none else "–" }}</td>
-  <td data-label="Path"><code>{{ r.path }}</code></td>
+  <td data-label="Status" class="nowrap">{{ r.statuses[0] }}{% if r.statuses[1] != "enabled" %}, {{ r.statuses[1] }}{% endif %}</td>
+  <td data-label="Profile" class="nowrap">{{ r.role }}</td>
+  <td data-label="UID" class="nowrap">{{ r.uid if r.uid is not none else "–" }}</td>
 </tr>
 {% else %}<tr><td colspan="9">No packages match.</td></tr>{% endfor %}
 </tbody>

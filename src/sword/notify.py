@@ -12,7 +12,7 @@ log = logging.getLogger(__name__)
 
 Priority = Literal["low", "default", "high"]
 _PRIORITY = {"low": "2", "default": "3", "high": "5"}
-_BAD = ("failed", "partial", "unreachable")
+BAD_STATUSES = ("failed", "partial", "unreachable")
 
 
 class Notifier:
@@ -52,7 +52,7 @@ def summarize(results: dict[str, str]) -> tuple[str, str, Priority] | None:
     if all(s == "ok" for s in results.values()):
         return None
     changed = sum(1 for s in results.values() if s == "changed")
-    failed = sum(1 for s in results.values() if s in _BAD)
+    failed = sum(1 for s in results.values() if s in BAD_STATUSES)
     title = f"S.W.O.R.D.: {changed} changed, {failed} failed"
     body = "\n".join(f"{device}: {status}" for device, status in results.items())
     return title, body, "high" if failed else "low"

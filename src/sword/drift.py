@@ -35,10 +35,20 @@ def _is_temporary(ime: str, temporary_imes: Collection[str]) -> bool:
     return full_component(ime) in {full_component(t) for t in temporary_imes}
 
 
-def fingerprint(steps: list[Step]) -> str:
+def _fp_key(item: Step | dict[str, Any]) -> str:
+    """A step's identity for the fingerprint; an install also counts its target version, so a newer one notifies."""
+    if isinstance(item, Step):
+        sid, action, after = item.id, item.action, item.after
+    else:
+        sid, action, after = item["step_id"], item["action"], item["after"]
+    return f"{sid}@{after}" if action == "install_apk" else sid
+
+
+def fingerprint(steps: list[Step] | list[dict[str, Any]]) -> str:
+    """Steps or stored entries (`_entry`); both give the same fingerprint for the same step."""
     if not steps:
         return ""
-    return hashlib.sha256("\n".join(sorted(s.id for s in steps)).encode()).hexdigest()
+    return hashlib.sha256("\n".join(sorted(_fp_key(s) for s in steps)).encode()).hexdigest()
 
 
 def _entry(step: Step) -> dict[str, Any]:
@@ -51,23 +61,49 @@ def _entry(step: Step) -> dict[str, Any]:
     }
 
 
+def _kept(stored: str | None, unresolved: Collection[str], state: DeviceState) -> list[dict[str, Any]]:
+    """Stored install entries of apps whose release is unknown in this run, unless the device already runs that version."""
+    if not unresolved or not stored:
+        return []
+    return [
+        e
+        for e in json.loads(stored)
+        if e.get("action") == "install_apk"
+        and e.get("target") in unresolved
+        and (e.get("after") is None or state.versions.get(e["target"]) != e.get("after"))
+    ]
+
+
 def record(
-    session: Session, device: str, plan: Plan, state: DeviceState, run_id: int, temporary_imes: Collection[str] = ()
+    session: Session,
+    device: str,
+    plan: Plan,
+    state: DeviceState,
+    run_id: int,
+    temporary_imes: Collection[str] = (),
+    unresolved: Collection[str] = (),
 ) -> DeviceStatus:
+    """Store the drift and updates of `plan`.
+
+    `unresolved`: app ids whose release could not be resolved in this run. The plan says nothing about their
+    install, so their stored install entries stay as they were instead of turning into "back in sync".
+    """
     kinds = {s.id: classify(s, state, temporary_imes) for s in plan.steps}
-    drift = [s for s in plan.steps if kinds[s.id] == "drift"]
-    updates = [s for s in plan.steps if kinds[s.id] == "update"]
+    row = session.get(DeviceStatus, device) or DeviceStatus(device=device)
+    drift: list[dict[str, Any]] = [_entry(s) for s in plan.steps if kinds[s.id] == "drift"]
+    updates: list[dict[str, Any]] = [_entry(s) for s in plan.steps if kinds[s.id] == "update"]
+    drift += _kept(row.drift, unresolved, state)
+    updates += _kept(row.updates, unresolved, state)
     warnings = list(plan.warnings)
     warnings += [
         f"temporary keyboard {state.default_ime} active; the next apply sets {s.after or s.target}"
         for s in plan.steps
         if kinds[s.id] == "temporary"
     ]
-    row = session.get(DeviceStatus, device) or DeviceStatus(device=device)
     row.checked_at = _now()
     row.reachable = True
-    row.drift = json.dumps([_entry(s) for s in drift])
-    row.updates = json.dumps([_entry(s) for s in updates])
+    row.drift = json.dumps(drift)
+    row.updates = json.dumps(updates)
     row.warnings = json.dumps(warnings)
     row.drift_fp = fingerprint(drift)
     row.update_fp = fingerprint(updates)

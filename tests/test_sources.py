@@ -390,7 +390,8 @@ def test_history_offline_raises_source_error(sources):
 
 
 @respx.mock
-def test_resolve_unblocked_prefers_cache(sources, fake_apks, tmp_path):
+def test_resolve_unblocked_uses_the_cache_when_github_is_offline(sources, fake_apks, tmp_path):
+    history = respx.get(releases_api(ST)).mock(side_effect=httpx.ConnectError("offline"))
     sources.store("smarttube", "arm64-v8a", fake_apk(tmp_path, "25.10"), asset_url("25.10"))
     sources.store("smarttube", "universal", fake_apk(tmp_path, "25.11"), "")
     sources.store("smarttube", "x86", fake_apk(tmp_path, "25.12"), "")  # wrong ABI for this device
@@ -399,7 +400,7 @@ def test_resolve_unblocked_prefers_cache(sources, fake_apks, tmp_path):
     assert rel == Release("smarttube", "25.11", "cache://smarttube/25.11/universal", None)
     rel = sources.resolve_unblocked("smarttube", smarttube(["25.13", "25.11"]), "arm64-v8a")
     assert rel is not None and (rel.version, rel.url) == ("25.10", asset_url("25.10"))
-    assert len(respx.calls) == 0  # no GitHub request while the cache has an unblocked version
+    assert len(respx.calls) == history.call_count  # no download: the cache has an unblocked version
 
 
 @respx.mock
@@ -441,6 +442,7 @@ def test_resolve_unblocked_none(sources, fake_apks, tmp_path):
 
 @respx.mock
 def test_fetch_cache_url(sources, fake_apks, tmp_path):
+    history = respx.get(releases_api(ST)).respond(json=[])
     entry = sources.store("smarttube", "arm64-v8a", fake_apk(tmp_path, "25.11"), "")
     rel = sources.resolve_unblocked("smarttube", smarttube(), "arm64-v8a")
     assert rel.url == "cache://smarttube/25.11/arm64-v8a"
@@ -448,7 +450,7 @@ def test_fetch_cache_url(sources, fake_apks, tmp_path):
     # an entry with a source URL is served from the cache too, without a download
     stored = sources.store("smarttube", "arm64-v8a", fake_apk(tmp_path, "25.12"), asset_url("25.12"))
     assert sources.fetch_apk(Release("smarttube", "25.12", asset_url("25.12"), "25.12"), None) == stored.path
-    assert len(respx.calls) == 0
+    assert len(respx.calls) == history.call_count  # no download
     # a corrupt cached file is deleted and the fetch fails
     entry.path.write_text("tampered")
     with pytest.raises(SourceError, match="25.11"):

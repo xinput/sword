@@ -1,0 +1,7 @@
+{# plan steps or check findings grouped by kind; a long group starts folded #}
+{% for g in group_changes(items) %}
+<details class="change-group" data-group="{{ g.key }}"{% if g.steps|length <= 5 %} open{% endif %}>
+  <summary><span>{{ g.title }}</span><span class="count">{{ g.steps|length }}</span></summary>
+  <div class="changes">{% for i in g.steps %}{% include "partials/change_row.html" %}{% endfor %}</div>
+</details>
+{% endfor %}

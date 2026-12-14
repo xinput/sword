@@ -160,7 +160,10 @@ def test_dashboard_page_renders(make_client):
     client.app.state.sword.manager.adb = adb = DeviceAdb("mdarcy")
     r = client.get(f"/devices/{_device(client)}/live")
     assert r.status_code == 200
-    assert 'hx-get="/devices/' in r.text and 'hx-trigger="load, every 10s"' in r.text
+    assert (
+        'hx-get="/devices/' in r.text
+        and "hx-trigger=\"load, every 10s [document.visibilityState === 'visible']\"" in r.text
+    )
     assert 'aria-current="page"' in r.text
     assert adb.calls == []  # the page never waits for the device
 
@@ -171,7 +174,7 @@ def test_dashboard_live_partial_renders(make_client):
     r = client.get(f"/devices/{_device(client)}/dashboard/live")
     for text in ("eth0", "192.0.2.149", "Asleep", "5d 20h 53m", "CPU", "57.0 °C", "GPU", "55.0 °C", "/data"):
         assert text in r.text, text
-    assert 'hx-trigger="every 10s"' in r.text
+    assert "hx-trigger=\"every 10s [document.visibilityState === 'visible']\"" in r.text
     assert "Load" not in r.text and "Wi-Fi" not in r.text
     assert len([c for c in adb.calls if c[0] == "shell"]) == 1
     assert adb.timeouts == [20]
@@ -196,7 +199,7 @@ def test_dashboard_offline_banner(make_client):
     assert live.status_code == 200
     assert "banner" in live.text and "offline" in live.text
     assert "Latest snapshot" in live.text and "2h" in live.text
-    assert 'hx-trigger="every 10s"' in live.text  # keeps polling
+    assert "hx-trigger=\"every 10s [document.visibilityState === 'visible']\"" in live.text  # keeps polling
 
 
 def test_dashboard_live_partial_one_shell_call(make_client):
