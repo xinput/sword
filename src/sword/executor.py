@@ -267,8 +267,13 @@ class _Runner:
                 # restoring would wipe every profile setting off the device
                 raise _RunFailed("failed", f"no backup of {self.device.name} to restore profile defaults from")
             keys = [(s.ns, s.key) for s in self.profile.settings]
-            values = oldest_values(self.settings.backups_dir, self.device.name, keys)
-            return restore_from_profile(state, self.profile, values, spec.include_ota)
+            ime_key = ("secure", "default_input_method")
+            values = oldest_values(self.settings.backups_dir, self.device.name, [*keys, ime_key])
+            ime = values[ime_key] if ime_key in keys else values.pop(ime_key)
+            # HOME and keyboard as they were before sword: from the oldest backup, like the settings
+            backups = list_backups(self.settings.backups_dir, self.device.name)
+            home = parse_backup(backups[-1]).home if backups else None
+            return restore_from_profile(state, self.profile, values, spec.include_ota, home=home, ime=ime)
         if spec.backup_path is None:
             raise _RunFailed("failed", "restore from a backup needs a backup file")
         path = Path(spec.backup_path).resolve()

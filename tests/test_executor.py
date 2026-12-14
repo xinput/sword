@@ -1610,3 +1610,24 @@ def test_check_with_unresolved_release_keeps_its_drift(env, tmp_path):
     row = status_row(sm)
     assert "install_apk:smarttube" in {e["step_id"] for e in json.loads(row.drift)}
     assert row.drift_fp == first.drift_fp
+
+
+def test_restore_from_profile_plans_home_back_to_the_replaced_launcher(env, tmp_path):
+    settings, _ = env
+    old = make_adb()
+    old.replies["settings list secure"] = f"default_input_method={GBOARD_IME}\n"
+    write_backup(old, SER, "tv", settings.backups_dir, now=datetime(2026, 1, 1))
+    adb = make_adb(
+        installed={PROJ, STOCK, ST, LK, "com.google.android.inputmethod.latin"},
+        disabled={BLOAT, STOCK},
+        versions={ST: "29.0", LK: "6.1"},
+        anim="0.5",
+        default_ime=LK_IME,
+        home=PROJ_HOME,
+    )
+    status, _ = go(env, adb, default_sources(tmp_path), kind="plan", restore=RestoreSpec("profile", None))
+    assert status == "ok"
+    rows = steps(env[1])
+    assert f"enable_pkg:{STOCK}" in rows
+    assert rows[f"set_home:{STOCK_HOME}"].after == STOCK_HOME
+    assert rows["set_ime:com.google.android.inputmethod.latin"].before == LK_IME
