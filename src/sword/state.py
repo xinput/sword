@@ -85,6 +85,9 @@ def setting_value(text: str) -> str | None:
     return None if v in ("", "null") else v
 
 
+_value = setting_value  # the old private name, still imported by sword.devtools
+
+
 def read_state(
     adb: Adb | FakeAdb, serial: str, config: Config, profile: Profile, timeout: float | None = None
 ) -> DeviceState:
