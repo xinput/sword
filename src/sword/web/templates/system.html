@@ -11,44 +11,41 @@
 {% set zone_hint %}times in <abbr title="{{ zone.name }}">{{ zone.abbr }}</abbr>{% endset %}
 <section class="card">
 <div class="card-head"><h2>Schedule</h2>{% if config.schedule %}{{ pill("On", "ok") }}{% else %}{{ pill("Off", "muted") }}{% endif %}</div>
-<form class="stack" method="post" action="/config/schedule">
+<div class="stack">
   <label>Cron expression for Apply all (empty = off)
     {#- after a rejected save the hint describes what was typed, not the saved value #}
     {%- set value = form.schedule if form.schedule is defined else (config.schedule or '') %}
-    <input name="schedule" value="{{ value }}" aria-describedby="schedule-hint">
+    <input form="system-settings" name="schedule" value="{{ value }}" aria-describedby="schedule-hint">
   </label>
   <small id="schedule-hint">{% if value %}{% set said = describe_cron(value) %}{% if said != value %}{{ said }} · {% endif %}{% else %}For example <code>0 4 * * 0</code>: Sundays at 04:00 · {% endif %}{{ zone_hint }}</small>
   <p>Next run: <strong>{{ next_run|sched }}</strong></p>
-  <button class="primary">Save schedule</button>
-</form>
+</div>
 </section>
 
 <section class="card">
 <div class="card-head"><h2>Drift check</h2>{% if config.drift_schedule %}{{ pill("On", "ok") }}{% else %}{{ pill("Off", "muted") }}{% endif %}</div>
-<form class="stack" method="post" action="/config/drift">
+<div class="stack">
   <label>Cron expression for Check all (empty = off)
     {%- set value = form.drift_schedule if form.drift_schedule is defined else (config.drift_schedule or '') %}
-    <input name="drift_schedule" value="{{ value }}" aria-describedby="drift-hint">
+    <input form="system-settings" name="drift_schedule" value="{{ value }}" aria-describedby="drift-hint">
   </label>
   <small id="drift-hint">{% if value %}{% set said = describe_cron(value) %}{% if said != value %}{{ said }} · {% endif %}{% else %}For example <code>0 */6 * * *</code>: every 6 hours · {% endif %}{{ zone_hint }}</small>
-  <label class="check"><input type="checkbox" name="notify_updates" value="1"{% if (form.notify_updates if form.notify_updates is defined else config.notify_updates) %} checked{% endif %}> Notify about available updates</label>
+  <label class="check"><input form="system-settings" type="checkbox" name="notify_updates" value="1"{% if (form.notify_updates if form.notify_updates is defined else config.notify_updates) %} checked{% endif %}> Notify about available updates</label>
   <p>Next check: <strong>{{ next_check|sched }}</strong></p>
-  <button class="primary">Save drift check</button>
-</form>
+</div>
 </section>
 
 <section class="card">
 <h2>Notifications (ntfy)</h2>
-<form class="stack" method="post" action="/config/ntfy">
+<div class="stack">
   <label>Topic URL (empty = off)
-    <input name="url" value="{{ form.url if form.url is defined else (config.ntfy.url if config.ntfy else '') }}" placeholder="https://ntfy.example/topic">
+    <input form="system-settings" name="url" value="{{ form.url if form.url is defined else (config.ntfy.url if config.ntfy else '') }}" placeholder="https://ntfy.example/topic">
   </label>
   <label>Name of the environment variable that holds the token
-    <input name="token_env" value="{{ form.token_env if form.token_env is defined else (config.ntfy.token_env if config.ntfy else 'NTFY_TOKEN') }}">
+    <input form="system-settings" name="token_env" value="{{ form.token_env if form.token_env is defined else (config.ntfy.token_env if config.ntfy else 'NTFY_TOKEN') }}">
   </label>
   <small>The token itself is never stored or shown.</small>
-  <button class="primary">Save ntfy</button>
-</form>
+</div>
 <form class="inline" method="post" action="/config/ntfy/test"><button>Send test notification</button></form>
 </section>
 
@@ -61,14 +58,17 @@
 <section class="card wide">
 <h2>Protected packages</h2>
 <p class="hint">These are never disabled or uninstalled. Built in: {% for p in floor %}<code>{{ p }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
-<form class="stack wide" method="post" action="/config/protected">
+<div class="stack wide">
   {#- one span: a grid label would put each text node and the <code> on its own row #}
   <label><span>One package per line (a trailing <code class="nowrap">.*</code> matches a prefix)</span>
-    <textarea name="protected" rows="8">{{ form.protected if form.protected is defined else config.protected|join("\n") }}</textarea>
+    <textarea form="system-settings" name="protected" rows="8">{{ form.protected if form.protected is defined else config.protected|join("\n") }}</textarea>
   </label>
-  <button class="primary">Save protected list</button>
-</form>
+</div>
 </section>
+<form id="system-settings" class="card wide save-bar" method="post" action="/config/settings">
+  <p class="hint">One save for schedule, drift check, notifications and protected packages.</p>
+  <button class="primary">Save changes</button>
+</form>
 {% endif %}
 
 <section class="card">

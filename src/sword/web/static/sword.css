@@ -65,6 +65,8 @@ main { min-width: 0; padding: 28px 40px 48px; display: flex; flex-direction: col
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); padding: 22px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .card-head { display: flex; align-items: baseline; gap: 12px; }
 .card-head h2 { margin-right: auto; }
+.card.save-bar { position: sticky; bottom: 12px; z-index: 5; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; background: var(--raised); }
+.card.save-bar .hint { margin: 0; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; align-items: start; }
 .grid > .wide { grid-column: 1 / -1; }
 .tile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
