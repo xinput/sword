@@ -64,7 +64,7 @@ def test_apply_all_asks_first_with_counts_per_device(make_client):
 def test_apply_all_confirm_without_plan(make_client):
     client = make_client()
     msg = confirm_of(client.get("/").text)
-    assert "Lounge: not planned yet." in msg and msg.startswith("Apply to 2 devices?")
+    assert "Lounge and Study: not planned yet." in msg and msg.startswith("Apply to 2 devices?")
 
 
 def test_single_device_apply_has_no_confirmation(make_client):
@@ -81,17 +81,18 @@ def test_one_change_count_everywhere(make_client):
     put_status(client, "Lounge", drift=19, updates=2)
     home = client.get("/").text
     assert "21 changes</span>" in home and "19 drifted" not in home
-    assert "21 changes · 19 drift, 2 updates" in home
+    assert '<p class="hint change-split">19 drift, 2 updates</p>' in home and "21 changes · " not in home
     dev = client.get("/devices/Lounge").text
     assert "21 changes</span>" in dev and "Apply 21 changes<" in dev
-    assert "21 changes · 19 drift, 2 updates" in dev
+    assert '<p class="hint change-split">19 drift, 2 updates</p>' in dev and "21 changes · " not in dev
 
 
 def test_change_count_from_status_without_plan(make_client):
     client = make_client()
     put_status(client, "Study", updates=1)
     home = client.get("/").text
-    assert "1 change</span>" in home and "1 change · 1 update" in home
+    # one kind only: the badge says it all, no split line under it
+    assert "1 change</span>" in home and "change-split" not in home
 
 
 def test_device_changes_grouped_and_long_groups_folded(make_client):
@@ -167,7 +168,9 @@ def test_activity_relative_time_duration_and_check_wording(make_client):
     assert "12 s" in row
     assert "19 drift, 2 updates" in row and "planned" not in row
     assert "<th>Duration</th>" in t
-    assert 'onchange="this.requestSubmit' in t and "<noscript><button>Filter</button></noscript>" in t
+    # auto-submit only for pointer choices (sword.js); a visible Filter button for keyboard users
+    assert '<form class="toolbar" method="get" action="/activity" data-autosubmit>' in t
+    assert "onchange=" not in t and "<button>Filter</button>" in t and "<noscript><button>Filter" not in t
 
 
 def test_packages_page_filter_chips(make_client):
@@ -175,3 +178,68 @@ def test_packages_page_filter_chips(make_client):
     t = client.get("/devices/Lounge/packages?status=user").text
     assert '<label class="chip"><input type="checkbox" name="status" value="user" checked>' in t
     assert "<noscript><button>Filter</button></noscript>" in t
+
+
+# -- one wording for change counts and runs (UI review round 2) ------------------
+
+BRIDGE = "com.google.android.tv.remote.service/.ImeBridgeService"
+
+
+def test_overview_split_only_when_more_than_one_kind(make_client):
+    client = make_client()
+    add_run(client, "Lounge", mixed(19, 2))
+    add_run(client, "Study", mixed(0, 1))
+    t = client.get("/").text
+    assert '<p class="hint change-split">19 drift, 2 updates</p>' in t
+    assert "21 changes · 19 drift" not in t and "1 change · 1 update" not in t
+    assert ">Apply 21 changes</button>" in t and ">Apply 1 change</button>" in t
+
+
+def test_apply_all_confirm_sums_up_devices_in_sync(make_client):
+    client = make_client()
+    add_run(client, "Lounge", mixed(2, 0))
+    add_run(client, "Study", [])
+    msg = confirm_of(client.get("/").text)
+    assert msg == "Apply to 2 devices? Lounge: 2 changes. Study is in sync. A backup is taken first."
+
+
+def test_temporary_keyboard_is_not_drift(make_client):
+    client = make_client()
+    add_run(client, "Lounge", [("set_ime", "leankey", BRIDGE, "org.x")])
+    put_status(client, "Lounge")
+    t = client.get("/").text
+    assert ">Switch keyboard back</button>" in t
+    assert "Lounge: switch keyboard back." in confirm_of(t)
+    assert "drift" not in client.get("/devices/Lounge").text.split("<main", 1)[-1].split("What Apply would change")[0]
+
+
+def test_in_sync_badge_not_shown_with_pending_drift(make_client):
+    client = make_client()
+    add_run(client, "Lounge", mixed(1, 0))
+    put_status(client, "Lounge")
+    t = client.get("/devices/Lounge").text
+    assert '<span class="pill pill-ok">in sync</span>' not in t and ">Apply 1 change</button>" in t
+
+
+def test_history_uses_run_wording_and_relative_time(make_client):
+    client = make_client()
+    start = datetime.now(UTC) - timedelta(hours=2)
+    add_run(client, "Lounge", mixed(1, 1), kind="check", started_at=start, finished_at=start + timedelta(seconds=60))
+    add_run(client, "Lounge", mixed(3, 0), started_at=start, finished_at=start + timedelta(seconds=61))
+    t = client.get("/devices/Lounge/history").text
+    assert (
+        "1 drift, 1 update" in t
+        and "3 changes planned" in t
+        and " planned</span>" not in t.replace("changes planned</span>", "")
+    )
+    assert "2 h ago</time>" in t
+    run = client.get("/runs/1").text
+    assert "2 h ago</time> · 1 min</p>" in run and "1 drift, 1 update" in run
+    assert "1 min 1 s" in client.get("/activity").text
+
+
+def test_running_run_duration(make_client):
+    client = make_client()
+    add_run(client, "Lounge", [], kind="apply", status="running", started_at=datetime.now(UTC))
+    t = client.get("/activity").text
+    assert '<td data-label="Duration" class="nowrap">running…</td>' in t

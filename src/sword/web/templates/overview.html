@@ -31,7 +31,7 @@
       </div>
       {% with b=change_badge(c.badge, ch) %}{% include "partials/badge.html" %}{% endwith %}
     </div>
-    {% if ch and ch.total and c.badge.css in ("drift", "updates") %}<p class="hint change-split">{{ ch.label }} · {{ ch.split }}</p>{% endif %}
+    {% if ch and ch.split %}<p class="hint change-split">{{ ch.split }}</p>{% endif %}
     <div class="live-facts" hx-get="{{ dev_url }}/card/live" hx-trigger="load, every 30s [document.visibilityState === 'visible']" hx-swap="outerHTML">
       <p class="hint">Reading the device&hellip;</p>
     </div>
@@ -39,11 +39,12 @@
       <div><dt>Firmware</dt><dd>{{ c.snapshot.firmware if c.snapshot and c.snapshot.firmware else "–" }}</dd></div>
       <div class="span2"><dt>Last run</dt><dd>{% if c.last %}<a href="/runs/{{ c.last.id }}"{% if c.last.status in ("failed", "unreachable", "aborted") %} class="text-error"{% endif %}>{{ c.last.kind|capitalize }}{% if c.last.status in ("failed", "unreachable", "aborted") %} {{ c.last.status }}{% endif %} · {{ c.last.started_at|when }}</a>{% else %}–{% endif %}</dd></div>
     </dl>
-    {% if c.reason %}<p class="note">{{ icon("warn", 18) }}<span>{{ c.reason }}</span></p>{% endif %}
+    {%- set reason = ch.reason if ch else c.reason %}
+    {% if reason %}<p class="note">{{ icon("warn", 18) }}<span>{{ reason }}</span></p>{% endif %}
     <div class="actions fill">
       <form method="post" action="{{ dev_url }}/run?kind=check"><button>Check</button></form>
       <form method="post" action="{{ dev_url }}/run?kind=plan"><button>Plan</button></form>
-      <form method="post" action="{{ dev_url }}/run?kind=apply"><button class="primary">Apply</button></form>
+      <form method="post" action="{{ dev_url }}/run?kind=apply"><button class="primary">{{ ch.apply_label if ch else "Apply" }}</button></form>
     </div>
   </article>
 {% else %}

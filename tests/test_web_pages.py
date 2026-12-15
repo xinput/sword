@@ -732,7 +732,8 @@ def test_schedule_save_updates_next_run(make_client) -> None:
     page = client.get("/system").text
     # the same format as the sidebar footer, with the zone
     assert after.strftime("%a, %-d %b · %H:%M %Z") in page
-    assert f"times in {st.scheduler.tz}" in page or f"times in {st.scheduler.tz.key}" in page
+    zone = str(getattr(st.scheduler.tz, "key", st.scheduler.tz))
+    assert f'times in <abbr title="{zone}">{after.strftime("%Z")}</abbr>' in page
     client.post("/config/schedule", data={"schedule": ""})
     assert st.config.schedule is None and st.scheduler.next_run() is None
     assert "off" in client.get("/system").text

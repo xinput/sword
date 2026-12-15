@@ -6,14 +6,18 @@
 <div class="grid two">
 {% if config %}
 {% from "partials/pill.html" import pill %}
+{#- the zone as the schedule times show it (sidebar, overview: "04:00 CET"); its name in the tooltip #}
 {% set zone = sched_zone(state) %}
+{% set zone_hint %}times in <abbr title="{{ zone.name }}">{{ zone.abbr }}</abbr>{% endset %}
 <section class="card">
 <div class="card-head"><h2>Schedule</h2>{% if config.schedule %}{{ pill("On", "ok") }}{% else %}{{ pill("Off", "muted") }}{% endif %}</div>
 <form class="stack" method="post" action="/config/schedule">
   <label>Cron expression for Apply all (empty = off)
-    <input name="schedule" value="{{ form.schedule if form.schedule is defined else (config.schedule or '') }}" aria-describedby="schedule-hint">
+    {#- after a rejected save the hint describes what was typed, not the saved value #}
+    {%- set value = form.schedule if form.schedule is defined else (config.schedule or '') %}
+    <input name="schedule" value="{{ value }}" aria-describedby="schedule-hint">
   </label>
-  <small id="schedule-hint">{% if config.schedule %}{{ describe_cron(config.schedule) }} · {% else %}For example <code>0 4 * * 0</code>: Sundays at 04:00 · {% endif %}times in {{ zone }}</small>
+  <small id="schedule-hint">{% if value %}{% set said = describe_cron(value) %}{% if said != value %}{{ said }} · {% endif %}{% else %}For example <code>0 4 * * 0</code>: Sundays at 04:00 · {% endif %}{{ zone_hint }}</small>
   <p>Next run: <strong>{{ next_run|sched }}</strong></p>
   <button class="primary">Save schedule</button>
 </form>
@@ -23,9 +27,10 @@
 <div class="card-head"><h2>Drift check</h2>{% if config.drift_schedule %}{{ pill("On", "ok") }}{% else %}{{ pill("Off", "muted") }}{% endif %}</div>
 <form class="stack" method="post" action="/config/drift">
   <label>Cron expression for Check all (empty = off)
-    <input name="drift_schedule" value="{{ form.drift_schedule if form.drift_schedule is defined else (config.drift_schedule or '') }}" aria-describedby="drift-hint">
+    {%- set value = form.drift_schedule if form.drift_schedule is defined else (config.drift_schedule or '') %}
+    <input name="drift_schedule" value="{{ value }}" aria-describedby="drift-hint">
   </label>
-  <small id="drift-hint">{% if config.drift_schedule %}{{ describe_cron(config.drift_schedule) }} · {% else %}For example <code>0 */6 * * *</code>: every 6 hours · {% endif %}times in {{ zone }}</small>
+  <small id="drift-hint">{% if value %}{% set said = describe_cron(value) %}{% if said != value %}{{ said }} · {% endif %}{% else %}For example <code>0 */6 * * *</code>: every 6 hours · {% endif %}{{ zone_hint }}</small>
   <label class="check"><input type="checkbox" name="notify_updates" value="1"{% if (form.notify_updates if form.notify_updates is defined else config.notify_updates) %} checked{% endif %}> Notify about available updates</label>
   <p>Next check: <strong>{{ next_check|sched }}</strong></p>
   <button class="primary">Save drift check</button>
