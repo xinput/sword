@@ -47,18 +47,9 @@ jobs:
           echo "version=$(uv version --short)" >> "$GITHUB_OUTPUT"
 
       - name: Build release notes
-        run: |
-          set -euo pipefail
-          prev_tag=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
-          if [ -n "$prev_tag" ]; then
-            range="${prev_tag}..HEAD"
-          else
-            range="HEAD"
-          fi
-          git log "$range" --pretty=format:'- %s' --no-merges > "$RUNNER_TEMP/release_notes.txt"
-          if [ ! -s "$RUNNER_TEMP/release_notes.txt" ]; then
-            echo "- chore: version bump" > "$RUNNER_TEMP/release_notes.txt"
-          fi
+        # Markdown notes grouped into Features, Fixes, Performance,
+        # Documentation and Maintenance (see the script header).
+        run: bash .github/scripts/release-notes.sh "$RUNNER_TEMP/release_notes.txt"
 
       - name: Configure git identity
         run: |
@@ -93,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="v${{ steps.bump.outputs.version }}"
-          gh release create "$tag" --verify-tag --title "$tag" --generate-notes
+          gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/release_notes.txt"
 
       - name: Trigger Docker image build
         env:
