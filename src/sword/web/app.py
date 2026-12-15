@@ -1,6 +1,7 @@
 import logging
+import threading
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -80,6 +81,12 @@ def create_app(
         except ConfigError as e:
             config_error = e.errors
             log.error("config.yaml is invalid: %s", e)
+            # the banner and the log are easy to miss, and no scheduled run happens until the config is fixed
+            threading.Thread(
+                target=_notify_config_invalid,
+                args=(notifier_factory or notifier_from_config, settings.config_path, e.errors),
+                daemon=True,
+            ).start()
 
         if config is not None:
             _migrate_v1_cache(real_sources, settings.cache_dir, config)
@@ -178,6 +185,26 @@ def back_url(request: Request) -> str:
     if ref.scheme in ("http", "https") and ref.netloc == request.url.netloc and ref.path.startswith("/"):
         return ref.path + (f"?{ref.query}" if ref.query else "")
     return "/"
+
+
+def _notify_config_invalid(notifier_factory: Any, path: Path, errors: list[str]) -> None:
+    """Send the config errors found at startup to the ntfy topic of the (invalid) config; never raises."""
+    try:
+        ntfy = cfg.load_ntfy(path)
+        if ntfy is None:
+            return
+        notifier = notifier_factory(Config(ntfy=ntfy))
+        if notifier is None:
+            return
+        with closing(notifier):
+            lines = errors[:10] + ([f"... and {len(errors) - 10} more"] if len(errors) > 10 else [])
+            notifier.send(
+                "S.W.O.R.D.: config.yaml is invalid",
+                "Scheduled runs are stopped until it is fixed.\n" + "\n".join(lines),
+                "high",
+            )
+    except Exception:
+        log.exception("cannot send the invalid-config notification")
 
 
 def _migrate_v1_cache(sources: Any, cache_dir: Path, config: Config) -> None:

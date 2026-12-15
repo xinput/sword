@@ -650,6 +650,20 @@ def load(path: Path) -> Config:
     return parse(text)
 
 
+def load_ntfy(path: Path) -> Ntfy | None:
+    """The `ntfy` section of a config file that may be invalid otherwise; None when it has none or it is invalid.
+
+    Lets sword report an invalid config.yaml (which stops every scheduled run) to the configured ntfy topic.
+    """
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("ntfy") is None:
+            return None
+        return Ntfy.model_validate(data["ntfy"])
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError):
+        return None
+
+
 def to_data(config: Config) -> dict[str, Any]:
     data = config.model_dump(mode="json", exclude_none=True)
     if not config.notify_updates:
