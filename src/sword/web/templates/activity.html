@@ -13,14 +13,14 @@
 {% endblock %}
 {% block tabs %}{% with tab="runs" %}{% include "partials/activity_tabs.html" %}{% endwith %}{% endblock %}
 {% block content %}
-{#- a changed filter applies at once; the Filter button stays for browsers without scripts #}
-<form class="toolbar" method="get" action="/activity" onchange="this.requestSubmit ? this.requestSubmit() : this.submit()">
+{#- a choice made with a pointer applies at once (sword.js); keyboard users and browsers without scripts use Filter #}
+<form class="toolbar" method="get" action="/activity" data-autosubmit>
   <label>Device <select name="device"><option value="">all</option>{% for d in devices %}<option{% if f.device == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
   <label>Status <select name="status"><option value="">all</option>{% for x in statuses %}<option{% if f.status == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
   <label>Trigger <select name="trigger"><option value="">all</option>{% for x in triggers %}<option{% if f.trigger == x %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label>
   <label>Kind <select name="kind"><option value="">all</option>{% for x in kinds %}<option value="{{ x }}"{% if f.kind == x %} selected{% endif %}>{{ x|capitalize }}</option>{% endfor %}</select></label>
   <label class="check"><input type="checkbox" name="show_checks" value="1"{% if f.show_checks %} checked{% endif %}> Show empty checks</label>
-  <noscript><button>Filter</button></noscript>
+  <button>Filter</button>
 </form>
 <div class="table-wrap">
 <table class="stack-sm">
@@ -35,8 +35,7 @@
   <td class="nolabel">{% with status=r.status %}{% include "partials/status.html" %}{% endwith %}</td>
   <td data-label="Started" class="nowrap"><time datetime="{{ r.started_at|ts }}" title="{{ r.started_at|ts }}">{{ r.started_at|ago }}</time></td>
   <td data-label="Duration" class="nowrap">{{ r|duration }}</td>
-  {%- set summary = summaries[r.id] if r.id in summaries else r.summary %}
-  <td data-label="Summary">{{ summary|plain_summary if summary else "" }}</td>
+  <td data-label="Summary">{{ summaries[r.id] if r.status != "running" else "" }}</td>
 </tr>
 {% else %}<tr><td colspan="8">No runs.</td></tr>{% endfor %}
 </tbody>
