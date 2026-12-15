@@ -1,7 +1,8 @@
+import dataclasses
 import json
 import logging
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -342,9 +343,8 @@ def edit_device(
 
     # the device lock (never waiting) keeps runs and device tools off the device while its address or name
     # changes; a run queued for the lock still carries the old config, so it refuses the edit as well
-    names = sorted({name, new_name})
-    with ExitStack() as stack:
-        if not all(stack.enter_context(st.manager.device_lock(n)) for n in names) or _run_pending(st, name):
+    with _device_idle(st, name, new_name) as idle:
+        if not idle:
             return _settings_page(request, name, 409, [f"a run is active on {name}: save again once it is done"])
         try:
             if new_name == name:
@@ -354,6 +354,26 @@ def edit_device(
         except ConfigError as e:
             return _settings_page(request, name, 400, e.errors)
     return redirect(f"/devices/{quote(new_name, safe='')}/settings", "device saved")
+
+
+@contextmanager
+def _device_idle(st: AppState, *names: str) -> Iterator[bool]:
+    """Hold the device locks of `names` (never waiting) and yield True, or yield False when one is busy or a run is
+    still queued for `names[0]`.
+
+    While held, no run or device tool can start on the devices; a run queued for the lock still carries the old
+    config, so it counts as busy too.
+    """
+    with ExitStack() as stack:
+        yield all(stack.enter_context(st.manager.device_lock(n)) for n in sorted(set(names))) and not _run_pending(
+            st, names[0]
+        )
+
+
+def device_busy(st: AppState, name: str) -> bool:
+    """A run or device tool holds the device lock right now, or a run is queued for the device."""
+    with _device_idle(st, name) as idle:
+        return not idle
 
 
 def _run_pending(st: AppState, name: str) -> bool:
@@ -380,7 +400,7 @@ def _rename(st: AppState, old: str, new: str, save: Callable[[], None]) -> None:
     with st.sessions() as s:
         taken = dst.exists() or any(
             s.scalar(select(exists().where(col == new)))
-            for col in (Run.device, Snapshot.device, DeviceStatus.device, BackupRow.device)
+            for col in (Run.device, Snapshot.device, DeviceStatus.device, BackupRow.device, LogRow.device)
         )
         if taken:
             raise ConfigError([f"{new} still has history from an earlier device: pick another name"])
@@ -402,7 +422,17 @@ def _rename(st: AppState, old: str, new: str, save: Callable[[], None]) -> None:
                 dst.rename(src)
             raise
         s.commit()
+    _move_restore_specs(st, src, dst)
     log.info("device %s renamed to %s; its history moved along", old, new)
+
+
+def _move_restore_specs(st: AppState, src: Path, dst: Path) -> None:
+    """Point the remembered restore specs (the run page's "Apply this restore") at the moved backups folder."""
+    manager = st.manager
+    with manager._guard:  # RunManager has no accessor for this; its guard is what protects `_restores`
+        for run_id, spec in manager._restores.items():
+            if spec.backup_path is not None and spec.backup_path.parent == src:
+                manager._restores[run_id] = dataclasses.replace(spec, backup_path=dst / spec.backup_path.name)
 
 
 @router.post("/devices/{name}/delete")
@@ -412,7 +442,11 @@ def delete_device(request: Request, name: str, cfgd: Annotated[Config, Depends(r
         cfgd.device(name)
     except KeyError:
         raise HTTPException(404, "unknown device") from None
-    st.update_config(lambda c: _with(c, lambda c: setattr(c, "devices", [d for d in c.devices if d.name != name])))
+    # like an edit: no run or device tool may be working on the device while it goes away
+    with _device_idle(st, name) as idle:
+        if not idle:
+            return _settings_page(request, name, 409, [f"a run is active on {name}: remove it once it is done"])
+        st.update_config(lambda c: _with(c, lambda c: setattr(c, "devices", [d for d in c.devices if d.name != name])))
     return redirect("/devices", f"removed device {name}")
 
 
