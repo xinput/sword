@@ -228,3 +228,19 @@ def test_disconnect_command(adb, tmp_path):
     assert "disconnect h:5555" in (tmp_path / "log.txt").read_text()
     f = FakeAdb()
     assert f.disconnect("s").ok and f.calls == [("disconnect", "s")]
+
+
+@pytest.mark.parametrize(
+    ("mode", "state"),
+    [
+        ("offline", "offline"),
+        ("unauthorized", "unauthorized"),
+        ("notfound", ""),
+        ("exit1", ""),
+        ("state_device", "device"),
+    ],
+)
+def test_get_state_maps_adb_errors(adb, monkeypatch, mode, state):
+    # a real `adb get-state` reports an offline or unauthorised transport on stderr with exit code 1
+    monkeypatch.setenv("FAKE_ADB_MODE", mode)
+    assert adb.get_state("h:5555") == state

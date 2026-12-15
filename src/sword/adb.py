@@ -46,6 +46,17 @@ def install_timeout(apk: Path) -> float:
     return min(3600, max(300, size / 1_000_000 + 120))
 
 
+def _state_from_error(text: str) -> str:
+    """The transport state an `adb get-state` error names; "" for `device 'X' not found` or anything else."""
+    for line in text.splitlines():
+        s = line.strip().lower()
+        if s.startswith("error: device offline"):
+            return "offline"
+        if s.startswith("error: device unauthorized"):
+            return "unauthorized"
+    return ""
+
+
 class Adb:
     def __init__(self, key_file: Path, binary: str = "adb", timeout: float = 60):
         self.key_file = key_file
@@ -84,8 +95,15 @@ class Adb:
         return self._run(["disconnect", serial], timeout)
 
     def get_state(self, serial: str, timeout: float | None = None) -> str:
+        """`device`, `offline`, `unauthorized` (and other adb states), or "" when adb knows no such device.
+
+        adb reports an offline or unauthorised transport as an error (`error: device offline`, exit code 1), not
+        on stdout, so those messages are mapped back to the state.
+        """
         r = self._run(["-s", serial, "get-state"], timeout)
-        return r.stdout.strip() if r.ok else ""
+        if r.ok:
+            return r.stdout.strip()
+        return _state_from_error(r.stderr + "\n" + r.stdout)
 
     def shell(self, serial: str, *args: str, timeout: float | None = None) -> Result:
         return self._run(["-s", serial, "shell", *args], timeout)
