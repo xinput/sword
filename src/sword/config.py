@@ -529,7 +529,7 @@ def _validate(cfg: Config) -> list[str]:
         if expr:
             try:
                 cron_trigger(expr)
-            except ValueError as e:
+            except (ValueError, LookupError) as e:  # LookupError: ZoneInfoNotFoundError, should a zone be read
                 errors.append(f"{label} {expr!r} is not a valid cron expression: {e}")
     for pattern in cfg.protected:
         if not PROTECTED_RE.fullmatch(pattern):
