@@ -1,0 +1,10 @@
+{#- a live partial whose device read failed. htmx swaps only 2xx answers, so this comes as a 200 in place of the
+    partial: same wrapper (`wrap_id` / `wrap_class`), and with `poll` (a URL) and `every` the wrapper keeps polling -#}
+{% set wrap = wrap_id or wrap_class %}
+{% if wrap %}<div{% if wrap_id %} id="{{ wrap_id }}"{% endif %}{% if wrap_class %} class="{{ wrap_class }}"{% endif %}{% if poll %} hx-get="{{ poll }}" hx-trigger="every {{ every }} [document.visibilityState === 'visible']" hx-swap="outerHTML"{% endif %}>{% endif %}
+{% if compact %}
+<p class="hint">{{ error }}</p>
+{% else %}
+<div class="banner" role="alert"><strong>{{ error }}</strong></div>
+{% endif %}
+{% if wrap %}</div>{% endif %}

@@ -83,25 +83,65 @@ def device_live(request: Request, name: str) -> Response:
     return _tab(request, st, device, "live", "device_live.html")
 
 
+def _live(request: Request, device: Device, template: str, read: Callable[[], dict], **on_error: Any) -> Response:
+    """Render a live partial from `read()`. A read that fails (other than offline, which `read` handles) is logged;
+    for htmx it answers a 200 error partial (`on_error`: its wrapper, see live_error.html), as htmx swaps only 2xx
+    answers and would leave the page on its loading state for good.
+    """
+    try:
+        ctx = read()
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("live read of %s for %s failed", device.name, request.url.path)
+        if not request.headers.get("HX-Request"):
+            raise
+        error = f"Reading {device.name} failed; the server log has the details."
+        return render(request, "partials/live_error.html", device=device, error=error, **on_error)
+    return render(request, template, device=device, **ctx)
+
+
+def _live_url(device: Device, part: str) -> str:
+    return f"/devices/{quote(device.name, safe='')}/{part}"
+
+
 @router.get("/devices/{name}/dashboard/live")
 def device_dashboard_live(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device(st, name)
-    return render(request, "partials/dashboard_live.html", device=device, **_dashboard_ctx(st, device))
+    return _live(
+        request,
+        device,
+        "partials/dashboard_live.html",
+        lambda: _dashboard_ctx(st, device),
+        wrap_id="live",
+        poll=_live_url(device, "dashboard/live"),
+        every="10s",
+    )
 
 
 @router.get("/devices/{name}/live/tiles")
 def device_live_tiles(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device(st, name)
-    return render(request, "partials/device_live_tiles.html", device=device, **_dashboard_ctx(st, device))
+    # swapped into #tiles, which keeps polling itself
+    return _live(request, device, "partials/device_live_tiles.html", lambda: _dashboard_ctx(st, device))
 
 
 @router.get("/devices/{name}/card/live")
 def device_card_live(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device(st, name)
-    return render(request, "partials/overview_card_live.html", device=device, **_dashboard_ctx(st, device))
+    return _live(
+        request,
+        device,
+        "partials/overview_card_live.html",
+        lambda: _dashboard_ctx(st, device),
+        wrap_class="live-facts",
+        poll=_live_url(device, "card/live"),
+        every="30s",
+        compact=True,
+    )
 
 
 # -- package explorer ------------------------------------------------------------------
@@ -179,19 +219,23 @@ def device_packages_live(
     statuses = _statuses(status)
     config = st.config
     assert config is not None  # _device answered 404 otherwise
-    try:
-        found = pk.read_packages(st.manager.adb, device)
-    except DeviceOffline as e:
-        return render(request, "partials/packages_live.html", device=device, offline=e.reason, rows=[], total=0)
-    live = component_package(found.ime) | component_package(found.home)
-    roles = profile_roles(config, device.profile)
-    prof = resolve_profile(config, device.profile)
-    names = _app_names(config)
-    for r in found.rows:
-        r.app_name = names.get(r.package)
-        r.role = _role(config, prof, device.profile, r.package, live, roles)
-    rows = pk.filter_rows(found.rows, q, statuses)
-    return render(request, "partials/packages_live.html", device=device, offline=None, rows=rows, total=len(found.rows))
+
+    def read() -> dict:
+        try:
+            found = pk.read_packages(st.manager.adb, device)
+        except DeviceOffline as e:
+            return {"offline": e.reason, "rows": [], "total": 0}
+        live = component_package(found.ime) | component_package(found.home)
+        roles = profile_roles(config, device.profile)
+        prof = resolve_profile(config, device.profile)
+        names = _app_names(config)
+        for r in found.rows:
+            r.app_name = names.get(r.package)
+            r.role = _role(config, prof, device.profile, r.package, live, roles)
+        return {"offline": None, "rows": pk.filter_rows(found.rows, q, statuses), "total": len(found.rows)}
+
+    # the filter form targets #packages: the error keeps that wrapper
+    return _live(request, device, "partials/packages_live.html", read, wrap_id="packages")
 
 
 @router.get("/devices/{name}/packages/{package}")

@@ -82,3 +82,41 @@ def test_htmx_partial_does_not_consume_the_flash(make_client) -> None:
     r = client.get("/devices")
     assert "saved" in r.text
     assert 'flash=""' in r.headers.get("set-cookie", "")  # the full page shows it once, then it is gone
+
+
+# -- live partials answer htmx with a 200 error partial -------------------------------------
+
+
+def _boom(*a, **k):
+    raise RuntimeError("parser fell over")
+
+
+LIVE_PARTS = [
+    ("dashboard/live", 'id="live"', "every 10s"),
+    ("live/tiles", None, None),
+    ("card/live", 'class="live-facts"', "every 30s"),
+    ("packages/live", 'id="packages"', None),
+]
+
+
+def test_live_partials_answer_htmx_errors_with_200(make_client, monkeypatch, caplog) -> None:
+    import pytest
+
+    from sword.devtools import dashboard, packages
+
+    monkeypatch.setattr(dashboard, "read_dashboard", _boom)
+    monkeypatch.setattr(packages, "read_packages", _boom)
+    client = make_client()
+    name = state(client).config.devices[0].name
+    for part, wrapper, poll in LIVE_PARTS:
+        r = client.get(f"/devices/{name}/{part}", headers={"HX-Request": "true"})
+        assert r.status_code == 200, part
+        assert f"Reading {name} failed" in r.text and "parser fell over" not in r.text
+        if wrapper:
+            assert wrapper in r.text, part
+        if poll:
+            assert f'hx-get="/devices/{name}/{part}"' in r.text and poll in r.text  # keeps polling
+        # not htmx: the error stays an error
+        with pytest.raises(RuntimeError):
+            client.get(f"/devices/{name}/{part}")
+    assert "parser fell over" in caplog.text
