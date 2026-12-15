@@ -63,8 +63,9 @@ def test_form_post_error_ignores_foreign_referer(make_client) -> None:
     r = client.post(
         f"/devices/{name}/packages/a.b/profile",
         data={"choice": "bogus"},
-        headers={**BROWSER, "referer": "https://evil.example/x"},
+        headers={**BROWSER, "referer": "https://evil.example//evil.example/x"},
     )
+    # only the Referer's path counts (never its host), and only a local one
     assert r.status_code == 303 and r.headers["location"] == "/"
 
 

@@ -173,11 +173,19 @@ def browser_form_post(request: Request) -> bool:
 
 
 def back_url(request: Request) -> str:
-    """Path (and query) of the page the form was on, from a same-origin Referer; the overview otherwise."""
+    """Path (and query) of the page the form was on, from the Referer; the overview otherwise.
+
+    Only the Referer's path and query are used, never its host: behind a proxy that rewrites Host the two hosts
+    never match, and a redirect to a local path cannot leave the app anyway. A path that is not local (`//host`)
+    or not under the root path sword is mounted at is ignored; the overview then gets the root path too.
+    """
+    root = request.scope.get("root_path", "").rstrip("/")
     ref = urlsplit(request.headers.get("referer", ""))
-    if ref.scheme in ("http", "https") and ref.netloc == request.url.netloc and ref.path.startswith("/"):
-        return ref.path + (f"?{ref.query}" if ref.query else "")
-    return "/"
+    if ref.scheme in ("http", "https"):
+        local = ref.path + (f"?{ref.query}" if ref.query else "")
+        if routes_auth.safe_next(local) == local and (not root or ref.path == root or ref.path.startswith(root + "/")):
+            return local
+    return root + "/"
 
 
 def _migrate_v1_cache(sources: Any, cache_dir: Path, config: Config) -> None:

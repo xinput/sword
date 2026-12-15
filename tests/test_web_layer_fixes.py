@@ -120,3 +120,41 @@ def test_live_partials_answer_htmx_errors_with_200(make_client, monkeypatch, cap
         with pytest.raises(RuntimeError):
             client.get(f"/devices/{name}/{part}")
     assert "parser fell over" in caplog.text
+
+
+# -- back_url: Referer path only, under the root path ---------------------------------------
+
+
+def _back(referer: str, root_path: str = "", host: str = "sword.lan") -> str:
+    from starlette.requests import Request
+
+    from sword.web.app import back_url
+
+    headers = [(b"host", host.encode())] + ([(b"referer", referer.encode())] if referer else [])
+    scope = {"type": "http", "method": "POST", "path": "/x", "root_path": root_path, "headers": headers}
+    return back_url(Request(scope))
+
+
+def test_back_url_ignores_the_referer_host() -> None:
+    # behind a proxy that rewrites Host, the browser's host never matches the one the app sees
+    assert _back("https://tv.example.com/devices/a/files?path=%2Fsdcard", host="127.0.0.1:8000") == (
+        "/devices/a/files?path=%2Fsdcard"
+    )
+
+
+def test_back_url_keeps_the_root_path() -> None:
+    assert _back("https://tv.example.com/sword/devices/a", root_path="/sword") == "/sword/devices/a"
+    assert _back("https://tv.example.com/other/app", root_path="/sword") == "/sword/"  # not our page
+    assert _back("", root_path="/sword/") == "/sword/"
+    assert _back("") == "/"
+
+
+def test_back_url_refuses_non_local_paths() -> None:
+    for ref in (
+        "https://a.example//evil.example/x",
+        "https://a.example/%2F%2Fevil.example",
+        "https://a.example/\\\\evil.example",
+        "javascript:alert(1)",
+        "/relative/only",
+    ):
+        assert _back(ref) == "/", ref
