@@ -4,6 +4,7 @@ import logging
 import re
 import threading
 import time
+from dataclasses import dataclass
 from typing import Annotated, Any
 from urllib.parse import quote
 
@@ -23,7 +24,7 @@ from sword.config import (
     resolve_profile,
     set_member,
 )
-from sword.db import Run, Snapshot
+from sword.db import Run, Snapshot, StepRow
 from sword.executor import TAG_TARGET, RollbackSpec, RunRequest
 from sword.sources import ApkInfo, SourceError, list_release_assets, suggest_source
 from sword.sources.models import tag_version
@@ -43,6 +44,20 @@ BLOCK_POLL = 2.0
 BLOCK_WAIT = 4 * 3600.0
 # run statuses of a rollback that went through (the app is on the target version now)
 ROLLED_BACK = ("ok", "changed", "partial")
+
+
+@dataclass
+class _Claim:
+    """A blocked version that rollbacks still in flight want kept blocked."""
+
+    count: int = 0  # rollbacks in flight that roll a device off this version
+    owned: bool = False  # a rollback added the block (not the user): it may take it back out
+    keep: bool = False  # a device left this version: the block stays
+
+
+# (app id, version) -> claim; the last rollback to settle decides whether an owned block is taken back out
+_claims: dict[tuple[str, str], _Claim] = {}
+_claims_lock = threading.Lock()
 
 
 def slugify(name: str) -> str:
@@ -501,27 +516,41 @@ def _rollback_context(st: AppState, app_id: str, app: App) -> dict[str, Any]:
     in_profile = {d.name: app_id in resolve_profile(cfg_, d.profile).apps for d in cfg_.devices}
     pre = [d.name for d in cfg_.devices if in_profile[d.name]]
     abi = next((snaps[n].abi for n in [*pre, *snaps] if snaps[n] is not None and snaps[n].abi), None)
-    options: list[dict[str, Any]] = []
-    for e in st.sources.cache.entries(app_id):
-        if e.abi in (abi, UNIVERSAL) and e.version not in app.skip:
-            options.append({"value": e.version, "version": e.version, "label": e.version, "cached": True})
     error = note = None
+    history = []
     if abi is None:
         note = "No device snapshot yet, so only universal cached versions are listed. Run a check first."
     else:
         try:
-            for h in st.sources.history(app_id, app, abi):
-                # blocked and installed versions are versionNames: compare the asset's versionName when known,
-                # else the tag without its "v" (v1.2.3 -> 1.2.3)
-                version = getattr(h, "version", None) or tag_version(h.tag)
-                if h.cached_version is not None or version in app.skip:
-                    continue
-                label = h.tag + (" (pre-release)" if h.prerelease else "")
-                # the tag, not this ABI's asset URL: each device matches the asset for its own ABI
-                options.append({"value": TAG_TARGET + h.tag, "version": version, "label": label, "cached": False})
+            history = list(st.sources.history(app_id, app, abi))
         except SourceError as e:
             log.info("no history for %s: %s", app_id, e)
             error = "GitHub not reachable, showing cached versions only"
+    # a version cached for `abi` that is a GitHub release goes by its tag: each device then matches the asset for
+    # its own ABI (from its cache, else downloaded) instead of failing on another ABI's cache
+    tags: dict[str, str] = {}
+    for h in history:
+        known = h.cached_version or getattr(h, "version", None)
+        if known is not None:
+            tags.setdefault(known, h.tag)
+    options: list[dict[str, Any]] = []
+    for e in st.sources.cache.entries(app_id):
+        if e.abi in (abi, UNIVERSAL) and e.version not in app.skip:
+            if any(o["version"] == e.version for o in options):
+                continue
+            value = TAG_TARGET + tags[e.version] if e.version in tags else e.version
+            options.append({"value": value, "version": e.version, "label": e.version, "cached": True})
+    for h in history:
+        # blocked and installed versions are versionNames: compare the asset's versionName when known,
+        # else the tag without its "v" (v1.2.3 -> 1.2.3)
+        version = getattr(h, "version", None) or tag_version(h.tag)
+        if h.cached_version is not None or version in app.skip:
+            continue
+        if any(o["value"] == TAG_TARGET + h.tag for o in options):
+            continue
+        label = h.tag + (" (pre-release)" if h.prerelease else "")
+        # the tag, not this ABI's asset URL: each device matches the asset for its own ABI
+        options.append({"value": TAG_TARGET + h.tag, "version": version, "label": label, "cached": False})
     preselected = {n for n in pre if installed[n] is not None}
     hidden = {installed[n] for n in preselected}
     offered = [o for o in options if o["version"] not in hidden]
@@ -567,7 +596,11 @@ def rollback_submit(
     ctx = _rollback_context(st, app_id, app)
     chosen = next((o for o in ctx["options"] if o["value"] == target), None)
     if chosen is None:
+        # a cached version by its versionName (a form from before it was offered by tag)
+        chosen = next((o for o in ctx["options"] if o["cached"] and o["version"] == target), None)
+    if chosen is None:
         raise HTTPException(400, "unknown rollback target")
+    target = chosen["value"]
     names = list(dict.fromkeys(device or []))
     if not names or any(n not in ctx["installed"] for n in names):
         raise HTTPException(400, "select at least one configured device")
@@ -576,27 +609,38 @@ def rollback_submit(
         # nothing to roll back there; refused before any skip entry is written or any run starts
         raise HTTPException(400, f"{app.name} is not installed on {', '.join(missing)}; an apply installs it")
     new: list[str] = []
+    wanted: list[str] = []
     if block:
-        new = [
-            v
-            for n in names
-            if (v := ctx["installed"][n]) and v not in app.skip and v not in (target, chosen["version"])
-        ]
-        new = list(dict.fromkeys(new))
+        # every version this rollback moves devices off, blocked already or not: a block another rollback added
+        # must not be taken back out while this one still needs it
+        wanted = list(
+            dict.fromkeys(v for n in names if (v := ctx["installed"][n]) and v not in (target, chosen["version"]))
+        )
+        new = [v for v in wanted if v not in app.skip]
+        _claim(app_id, wanted, new)
         if new:
             # written before the runs start: their config copy must already block it, or the re-read after the
             # rollback reports the newer version as an update
             try:
                 st.update_config(lambda c: _add_skip(c, app_id, new))
+            except KeyError as e:
+                _release(st, app_id, wanted, set(), drop=False)
+                raise HTTPException(404, "unknown app") from e
             except ConfigError as e:
+                _release(st, app_id, wanted, set(), drop=False)
                 return _list_page(request, 400, e.errors)
     spec = RollbackSpec(app_id, target, bool(allow_data_loss), bool(allow_signer_change))
     reqs = [RunRequest(kind="rollback", device=n, trigger="manual", rollback=spec) for n in names]
-    ids, busy = st.manager.start_many(reqs)
-    if not ids and new:
-        # every device was busy: nothing rolled back, so nothing may stay blocked
-        _drop_blocks(st, app_id, new)
-    elif new:
+    try:
+        ids, busy = st.manager.start_many(reqs)
+    except BaseException:
+        if wanted:
+            _release(st, app_id, wanted, set())
+        raise
+    if not ids and wanted:
+        # every device was busy: nothing rolled back, so nothing this rollback added may stay blocked
+        _release(st, app_id, wanted, set())
+    elif wanted:
         # a failed rollback (e.g. INSTALL_FAILED_VERSION_DOWNGRADE) leaves the device on the version just blocked:
         # once the runs are done, a block no device actually left behind is taken back out
         started = dict(zip([n for n in names if n not in busy], ids, strict=False))
@@ -604,6 +648,7 @@ def rollback_submit(
         threading.Thread(
             target=_settle_blocks,
             args=(st, app_id, started, versions, new),
+            kwargs={"wanted": wanted, "claimed": True},
             name=f"rollback-blocks-{app_id}",
             daemon=True,
         ).start()
@@ -614,6 +659,8 @@ def rollback_submit(
 
 
 def _add_skip(c: Config, app_id: str, versions: list[str]) -> Config:
+    if app_id not in c.apps:
+        raise KeyError(app_id)  # deleted since the form was read
     c.apps[app_id].skip += [v for v in versions if v not in c.apps[app_id].skip]
     return c
 
@@ -631,6 +678,78 @@ def _drop_blocks(st: AppState, app_id: str, versions: list[str]) -> None:
         log.exception("cannot take the rollback block of %s back out", app_id)
 
 
+def _claim(app_id: str, wanted: list[str], new: list[str]) -> None:
+    """Register a rollback in flight that wants `wanted` blocked; it added `new` itself."""
+    with _claims_lock:
+        for v in wanted:
+            claim = _claims.setdefault((app_id, v), _Claim())
+            claim.count += 1
+            if v in new:
+                claim.owned = True
+
+
+def _disown(app_id: str, versions: list[str]) -> None:
+    """The user changed the block of `versions` themselves: no rollback may take it back out any more."""
+    with _claims_lock:
+        for v in versions:
+            if (claim := _claims.get((app_id, v))) is not None:
+                claim.owned = False
+
+
+def _check_owned(st: AppState, app_id: str, versions: list[str]) -> None:
+    """A claimed block that is gone from the config was removed by the user: a later re-add is theirs."""
+    app = st.config.apps.get(app_id) if st.config is not None else None
+    skip = set(app.skip) if app is not None else set()
+    _disown(app_id, [v for v in versions if v not in skip])
+
+
+def _release(st: AppState, app_id: str, wanted: list[str], left: set[str], drop: bool = True) -> list[str]:
+    """This rollback is done: `left` are the versions its devices moved off. Takes back out (and returns) the blocks
+    a rollback added that no device left, once no other rollback in flight still claims them."""
+    out: list[str] = []
+    with _claims_lock:
+        for v in wanted:
+            claim = _claims.get((app_id, v))
+            if claim is None:
+                continue
+            claim.count -= 1
+            if v in left or not drop:
+                claim.keep = True
+            if claim.count <= 0:
+                del _claims[(app_id, v)]
+                if claim.owned and not claim.keep:
+                    out.append(v)
+    if out:
+        _drop_blocks(st, app_id, out)
+    return out
+
+
+def _left(st: AppState, app_id: str, device: str, run_id: int, status: str, version: str | None) -> bool:
+    """Whether the rollback run moved `device` off `version`: it went through, or it failed after it changed the
+    device (an uninstall already done, or the app not on that version any more in the re-read after the run)."""
+    if status in ROLLED_BACK:
+        return True
+    with st.sessions() as s:
+        run = s.get(Run, run_id)
+        if run is None:
+            return False
+        uninstalled = s.scalars(
+            select(StepRow.id).where(
+                StepRow.run_id == run_id, StepRow.action == "uninstall_pkg", StepRow.status == "ok"
+            )
+        ).first()
+        if uninstalled is not None:
+            return True
+        snap = s.scalars(
+            select(Snapshot)
+            .where(Snapshot.device == device, Snapshot.taken_at >= run.started_at)
+            .order_by(Snapshot.taken_at.desc(), Snapshot.id.desc())
+        ).first()
+        if snap is None:
+            return False
+        return (snap.app_versions or {}).get(app_id) != version
+
+
 def _settle_blocks(
     st: AppState,
     app_id: str,
@@ -639,34 +758,53 @@ def _settle_blocks(
     new: list[str],
     poll: float | None = None,
     wait: float | None = None,
+    wanted: list[str] | None = None,
+    claimed: bool = False,
 ) -> list[str]:
     """Wait for the rollback runs `started` (device -> run id), then unblock each of `new` that no device left.
 
-    A version stays blocked when a device that had it installed was rolled back. Returns the versions unblocked.
-    Never raises: it runs in its own thread.
+    Only blocks this rollback added (`new`) are ever taken back out, and only when no other rollback still in
+    flight wants them, the user did not remove (and maybe re-add) them meanwhile, and no device of any of those
+    rollbacks left the version. `wanted` (default `new`) are all the versions this rollback moves devices off;
+    `claimed` when the caller registered them already. Returns the versions unblocked. Never raises: it runs in
+    its own thread.
     """
+    wanted = list(new) if wanted is None else wanted
+    if not claimed:
+        _claim(app_id, wanted, new)
+    left: set[str] = set()
+    done = False
     try:
         deadline = time.monotonic() + (BLOCK_WAIT if wait is None else wait)
         while True:
+            _check_owned(st, app_id, wanted)
             with st.sessions() as s:
                 rows = s.query(Run.id, Run.status).filter(Run.id.in_(list(started.values()))).all()
             status = dict(rows)
             if len(status) < len(set(started.values())):
                 log.warning("rollback runs of %s not found; leaving the blocks %s", app_id, new)
-                return []
+                return _release(st, app_id, wanted, left, drop=False)
             if all(v != "running" for v in status.values()):
                 break
             if time.monotonic() >= deadline:
                 log.warning("rollback runs of %s still running; leaving the blocks %s", app_id, new)
-                return []
+                return _release(st, app_id, wanted, left, drop=False)
             time.sleep(BLOCK_POLL if poll is None else poll)
-        left = {installed.get(n) for n, rid in started.items() if status[rid] in ROLLED_BACK}
-        drop = [v for v in new if v not in left]
-        if drop:
-            _drop_blocks(st, app_id, drop)
-        return drop
+        _check_owned(st, app_id, wanted)
+        left = {
+            v
+            for n, rid in started.items()
+            if (v := installed.get(n)) is not None and _left(st, app_id, n, rid, status[rid], v)
+        }
+        done = True
+        return _release(st, app_id, wanted, left)
     except Exception:
         log.exception("cannot settle the rollback blocks of %s", app_id)
+        if not done:
+            try:
+                _release(st, app_id, wanted, left, drop=False)
+            except Exception:
+                log.exception("cannot release the rollback claims of %s", app_id)
         return []
 
 
@@ -688,4 +826,6 @@ def remove_skip(
         raise HTTPException(404, "unknown app") from e
     except ConfigError as e:
         return _list_page(request, 400, e.errors)
+    # the user's own decision: a rollback in flight that added this block no longer owns it
+    _disown(app_id, [version])
     return redirect("/apps", f"{version} is no longer blocked for {app_id}")
