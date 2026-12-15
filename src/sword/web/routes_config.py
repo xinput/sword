@@ -65,6 +65,57 @@ def config_page(request: Request) -> Response:
     return _page(request)
 
 
+@router.post("/config/settings")
+def save_settings(
+    request: Request,
+    _: Annotated[Config, Depends(require_config)],
+    schedule: Annotated[str, Form()] = "",
+    drift_schedule: Annotated[str, Form()] = "",
+    notify_updates: Annotated[str, Form()] = "",
+    url: Annotated[str, Form()] = "",
+    token_env: Annotated[str, Form()] = "",
+    protected: Annotated[str, Form()] = "",
+) -> Response:
+    """The System page's single Save: schedule, drift check, ntfy and protected list in one update."""
+    sched = schedule.strip() or None
+    drift = drift_schedule.strip() or None
+    notify = bool(notify_updates)  # an unchecked checkbox sends nothing
+    url, token_env = url.strip(), token_env.strip() or "NTFY_TOKEN"
+    lines = list(dict.fromkeys(ln.strip() for ln in protected.splitlines() if ln.strip()))
+    form = {
+        "schedule": schedule,
+        "drift_schedule": drift_schedule,
+        "notify_updates": notify,
+        "url": url,
+        "token_env": token_env,
+        "protected": protected,
+    }
+    errors: list[str] = []
+    if url and not ENV_NAME_RE.fullmatch(token_env):
+        errors.append(f"token variable name {token_env!r} is not a valid environment variable name")
+    elif url and not token_env_allowed(token_env):
+        errors.append(f"token variable name {token_env!r} must start with {TOKEN_ENV_PREFIX}")
+    if errors:
+        return _page(request, 400, errors, form)
+
+    def apply(c: Config) -> Config:
+        c.schedule = sched
+        c.drift_schedule = drift
+        c.notify_updates = notify
+        c.ntfy = Ntfy(url=url, token_env=token_env) if url else None  # type: ignore[arg-type]
+        c.protected = lines
+        return c
+
+    try:
+        get_state(request).update_config(apply)
+    except ValidationError as e:
+        return _page(request, 400, _messages(e), form)
+    except ConfigError as e:
+        return _page(request, 400, e.errors, form)
+    return redirect("/system", "settings saved")
+
+
+# The per-section endpoints below stay for scripts and older pages; the System page posts to /config/settings.
 @router.post("/config/schedule")
 def save_schedule(
     request: Request, _: Annotated[Config, Depends(require_config)], schedule: Annotated[str, Form()] = ""

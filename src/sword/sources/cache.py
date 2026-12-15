@@ -269,12 +269,13 @@ class ApkCache:
             )
         return out
 
-    def signer(self, app_id: str, version: str | None = None) -> str | None:
-        """Recorded signer of `version` of the app, else (no version, or not cached) of its newest signed entry."""
-        signed = [e for e in self.entries(app_id) if e.signer]
-        exact = [e for e in signed if e.version == version]
-        pick = exact or sorted(signed, key=lambda e: e.downloaded_at, reverse=True)
-        return pick[0].signer if pick else None
+    def signer(self, app_id: str, version: str | None) -> str | None:
+        """Recorded signer of exactly `version` of the app; None when that version is not cached (or unsigned).
+
+        Never another version's: the newest download may be the very APK whose signer is in question.
+        """
+        exact = [e for e in self.entries(app_id) if e.signer and e.version == version]
+        return exact[0].signer if exact else None
 
 
 def _opt_int(value: object) -> int | None:

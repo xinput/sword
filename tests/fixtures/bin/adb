@@ -11,6 +11,10 @@ notallowed) echo 'Operation not allowed: java.lang.SecurityException: Permission
 sleep) sleep 5 ;;
 keyenv) printf '%s' "$ADB_VENDOR_KEYS" ;;
 exit1) echo 'boom' >&2; exit 1 ;;
+state_device) echo device ;;
+offline) echo 'error: device offline' >&2; exit 1 ;;
+unauthorized) printf "error: device unauthorized.\nThis adb server's \$ADB_VENDOR_KEYS is not set\nTry 'adb kill-server' if that seems wrong.\nOtherwise check for a confirmation dialog on your device.\n" >&2; exit 1 ;;
+notfound) echo "error: device '$2' not found" >&2; exit 1 ;;
 nonutf8) printf 'caf\351.txt\n'; printf '\377 err\n' >&2 ;;
 *)
   if [ "$3" = "pubkey" ] || [ "$1" = "pubkey" ]; then echo 'PUBKEYDATA'; exit 0; fi

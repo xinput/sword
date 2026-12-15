@@ -732,7 +732,8 @@ def test_schedule_save_updates_next_run(make_client) -> None:
     page = client.get("/system").text
     # the same format as the sidebar footer, with the zone
     assert after.strftime("%a, %-d %b · %H:%M %Z") in page
-    assert f"times in {st.scheduler.tz}" in page or f"times in {st.scheduler.tz.key}" in page
+    zone = str(getattr(st.scheduler.tz, "key", st.scheduler.tz))
+    assert f'times in <abbr title="{zone}">{after.strftime("%Z")}</abbr>' in page
     client.post("/config/schedule", data={"schedule": ""})
     assert st.config.schedule is None and st.scheduler.next_run() is None
     assert "off" in client.get("/system").text
@@ -862,6 +863,7 @@ def test_config_mutations_409_when_invalid(make_client) -> None:
         ("/config/ntfy", {"url": "", "token_env": "X"}),
         ("/config/ntfy/test", {}),
         ("/config/protected", {"protected": ""}),
+        ("/config/settings", {}),
         ("/settings", {"profile": "p", "action": "add", "ns": "global", "key": "k", "value": "v"}),
     ):
         assert client.post(path, data=data).status_code == 409, path
@@ -1076,3 +1078,46 @@ def test_debloat_defaults_to_a_device_that_was_read(make_client) -> None:
 def test_protected_help_text_is_one_label_row(make_client) -> None:
     t = make_client().get("/system").text
     assert '<label><span>One package per line (a trailing <code class="nowrap">.*</code> matches a prefix)</span>' in t
+
+
+def test_system_page_saves_every_section_with_one_button(make_client) -> None:
+    client = make_client()
+    page = client.get("/system").text
+    assert page.count('form="system-settings"') == 6
+    assert 'action="/config/settings"' in page and "Save changes" in page
+    assert "Save schedule" not in page and "Save protected list" not in page
+    data = {
+        "schedule": "0 4 * * 0",
+        "drift_schedule": "0 */6 * * *",
+        "notify_updates": "1",
+        "url": "https://ntfy.example/topic",
+        "token_env": "NTFY_TOKEN",
+        "protected": "com.example.one\ncom.example.one",
+    }
+    r = client.post("/config/settings", data=data)
+    assert r.status_code == 303
+    c = state(client).config
+    assert (c.schedule, c.drift_schedule, c.notify_updates) == ("0 4 * * 0", "0 */6 * * *", True)
+    assert c.ntfy is not None and str(c.ntfy.url) == "https://ntfy.example/topic"
+    assert c.protected == ["com.example.one"]
+
+
+def test_system_single_save_is_all_or_nothing(make_client) -> None:
+    client = make_client()
+    before = config_text(client)
+    r = client.post("/config/settings", data={"schedule": "0 4 * * 0", "protected": "not a package"})
+    assert r.status_code == 400 and "not a package" in r.text
+    assert 'value="0 4 * * 0"' in r.text  # the typed values survive the rejected save
+    assert config_text(client) == before
+    r = client.post("/config/settings", data={"url": "https://ntfy.example/t", "token_env": "1BAD"})
+    assert r.status_code == 400 and "not a valid environment variable name" in r.text
+    assert config_text(client) == before
+
+
+def test_system_single_save_turns_sections_off(make_client) -> None:
+    client = make_client()
+    client.post("/config/settings", data={"schedule": "0 4 * * 0", "notify_updates": "1"})
+    r = client.post("/config/settings", data={})
+    assert r.status_code == 303
+    c = state(client).config
+    assert c.schedule is None and c.drift_schedule is None and not c.notify_updates and c.ntfy is None

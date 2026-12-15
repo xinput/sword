@@ -71,6 +71,9 @@ class RunManager:
         # (device, status) of the failures the last scheduled apply summary reported, so the same ones are not
         # sent again every night (in memory: after a restart they are reported once more)
         self._last_scheduled_bad: frozenset[tuple[str, str]] = frozenset()
+        # (device, status) of the failed or partial scheduled checks already reported, so a device that stays in
+        # the same state is not reported again on every drift tick (in memory, like the above)
+        self._last_check_bad: frozenset[tuple[str, str]] = frozenset()
         # devices with a scheduled (non-check) run queued, waiting for the lock or running: the next scheduled
         # run skips them instead of piling up behind the device lock
         self._scheduled: set[str] = set()
@@ -262,11 +265,16 @@ class RunManager:
         """Run in a pool thread; never raises. Returns (device, final status)."""
         status = "failed"
         try:
+            waited = not held
             if not held:
                 held = self._wait_for(lock)
             if not held:
                 reason = "sword is shutting down" if self._stopping.is_set() else "lock timeout"
                 status = self._fail(run_id, req, reason)
+                return req.device, status
+            if waited and (changed := self._device_changed(req.device, config)):
+                lock.release()
+                status = self._fail(run_id, req, f"{changed}: device was renamed or changed while queued")
                 return req.device, status
             with self._guard:
                 self._active[req.device] = run_id
@@ -292,6 +300,31 @@ class RunManager:
             self._unschedule(req)
             self._finish(run_id)
         return req.device, status
+
+    def _device_changed(self, name: str, config: Config) -> str | None:
+        """Why the run's config copy no longer matches the current config for `name`; None when it still does.
+
+        A run that waited for the device lock took its copy at submit time; a rename or a new host or port saved
+        meanwhile would otherwise run it under the old name or against the old address.
+        """
+        try:
+            current = self.get_config()
+        except Exception:
+            log.exception("cannot read the current config for %s", name)
+            return None
+        if current is None:  # the config became invalid: nothing to compare with
+            return None
+        try:
+            old = config.device(name)
+        except KeyError:
+            return None  # run_device reports an unknown device itself
+        try:
+            new = current.device(name)
+        except KeyError:
+            return f"{name} is no longer configured"
+        if (new.host, new.port) != (old.host, old.port):
+            return f"{name} is now {new.host}:{new.port}, was {old.host}:{old.port}"
+        return None
 
     def _wait_for(self, lock: threading.Lock) -> bool:
         """Wait up to SCHEDULE_LOCK_TIMEOUT for a busy device; give up at once when shutting down."""
@@ -354,13 +387,16 @@ class RunManager:
 
         With `report_failed` (scheduled checks) a check that failed is also reported: it records no drift state,
         so the drift notices alone would say nothing, night after night. So is a partial check (a release that
-        could not be resolved), whose drift status keeps that app's previous entries.
+        could not be resolved), whose drift status keeps that app's previous entries. A device is reported when
+        it enters such a state, not again while it stays in it; a partial-only report is not high priority.
         """
         try:
             results = _finished(futures)
             devices = [device for device, _ in results]
             # a partial check could not resolve some releases: its drift status is incomplete, so say so
             failed = [(d, st) for d, st in results if st in ("failed", "partial")] if report_failed else []
+            if report_failed:
+                failed = self._new_check_failures(devices, failed)
             config = self.get_config()
             notifier = self.notifier_factory(config)
         except Exception:
@@ -376,18 +412,31 @@ class RunManager:
                 except Exception:  # one device's failure must not hold back the others
                     log.exception("drift notification of %s failed", device)
             if failed:
+                any_failed = any(st == "failed" for _, st in failed)
                 try:
                     notifier.send(
-                        f"S.W.O.R.D.: check failed on {len(failed)} device(s)",
+                        f"S.W.O.R.D.: check {'failed' if any_failed else 'incomplete'} on {len(failed)} device(s)",
                         "\n".join(
                             f"{d}: check failed" if st == "failed" else f"{d}: check incomplete (release unknown)"
                             for d, st in failed
                         )
                         + "\nSee Activity for the reason.",
-                        "high",
+                        "high" if any_failed else "default",
                     )
                 except Exception:
                     log.exception("failed-check notification failed")
+
+    def _new_check_failures(self, devices: list[str], failed: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """The (device, status) pairs of `failed` not reported by an earlier scheduled check; remember them.
+
+        A device without a result this time (skipped while busy) keeps its earlier entry, so it is not reported
+        again when its next check fails the same way.
+        """
+        checked = set(devices)
+        with self._guard:
+            last = self._last_check_bad
+            self._last_check_bad = frozenset(failed) | frozenset(p for p in last if p[0] not in checked)
+        return [p for p in failed if p not in last]
 
     # -- event bus ------------------------------------------------------------
 

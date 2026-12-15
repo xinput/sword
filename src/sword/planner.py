@@ -308,15 +308,26 @@ def restore_from_profile(
         steps.append(Step(sid, "enable_pkg", pkg, "disabled", "enabled"))
         enable_ids[pkg] = sid
 
+    # before HOME and the keyboard: a launcher or keyboard from before sword may be one the profile uninstalled
+    reinstall_ids: dict[str, str] = {}
+    for pkg in profile.uninstall:
+        if pkg in state.known and pkg not in state.installed:
+            if pkg == OTA_PACKAGE and not include_ota:
+                warnings.append(OTA_WARNING)
+                continue
+            sid = f"reinstall_pkg:{pkg}"
+            steps.append(Step(sid, "reinstall_pkg", pkg, "uninstalled", "installed"))
+            reinstall_ids[pkg] = sid
+
     def ready(pkg: str | None, what: str, value: str) -> tuple[str, ...] | None:
         """Dependencies of a step that moves to `pkg`; None (with a warning) when it is not on the device."""
-        if pkg is None or (pkg not in state.installed and pkg not in enable_ids):
+        if pkg is None or (pkg not in state.installed and pkg not in enable_ids and pkg not in reinstall_ids):
             warnings.append(f"{what} {value} from the oldest backup is not on the device; not changed")
             return None
         if pkg in state.disabled and pkg not in enable_ids:
             warnings.append(f"{what} {value} from the oldest backup belongs to a disabled package; not changed")
             return None
-        return (enable_ids[pkg],) if pkg in enable_ids else ()
+        return tuple(ids[pkg] for ids in (reinstall_ids, enable_ids) if pkg in ids)
 
     # the profile's launcher replaced HOME: move HOME back to the one before sword
     if launcher is not None:
@@ -339,13 +350,6 @@ def restore_from_profile(
                         f"set_ime:{ime_pkg}", "set_ime", ime_pkg, state.default_ime, ime_pkg, deps, {"package": ime_pkg}
                     )
                 )
-
-    for pkg in profile.uninstall:
-        if pkg in state.known and pkg not in state.installed:
-            if pkg == OTA_PACKAGE and not include_ota:
-                warnings.append(OTA_WARNING)
-                continue
-            steps.append(Step(f"reinstall_pkg:{pkg}", "reinstall_pkg", pkg, "uninstalled", "installed"))
 
     for s in profile.settings:
         if (s.ns, s.key) not in backups_settings:

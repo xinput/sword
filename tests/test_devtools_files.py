@@ -1191,3 +1191,86 @@ def test_listing_shows_write_forms(make_client):
     assert '<option value="/sdcard/x/Mo&amp;vies">' in r.text
     assert "<script" not in r.text
     assert not re.search(r"<[^>]+\son\w+=", r.text)
+
+
+def asgi_upload_drained(client, dev, chunks: list[bytes], content_type: str = UPLOAD_CT) -> tuple[list[dict], int]:
+    """POST an upload straight to the app; the answer and how many body chunks were left unread when it started."""
+    messages = [{"type": "http.request", "body": c, "more_body": i < len(chunks) - 1} for i, c in enumerate(chunks)]
+    sent: list[dict] = []
+    unread_at_start: list[int] = []
+
+    async def receive():
+        return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            unread_at_start.append(len(messages))
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": f"/devices/{dev}/files/upload",
+        "raw_path": f"/devices/{dev}/files/upload".encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"content-type", content_type.encode()),
+            (b"accept", b"text/html"),
+            (b"cookie", f"sword_session={client.cookies['sword_session']}".encode()),
+        ],
+        "client": ("127.0.0.1", 1234),
+        "server": ("testserver", 80),
+        "state": {},
+    }
+    asyncio.run(client.app(scope, receive, send))
+    return sent, unread_at_start[0]
+
+
+def queue_run(client, dev) -> None:
+    from sword.db import Run
+
+    with client.app.state.sword.sessions() as s:
+        s.add(Run(trigger="manual", kind="apply", device=dev, status="running"))
+        s.commit()
+
+
+def test_upload_refused_while_busy_reads_the_body_before_answering(make_client):
+    # answering with the body unread makes the server reset the connection: the browser never sees the flash
+    client, adb, dev = wsetup(make_client, {**real("/sdcard"), **isdir("/sdcard")})
+    body = upload_body("a.bin", b"x" * (f.CHUNK * 4))
+    chunks = [body[i : i + f.CHUNK] for i in range(0, len(body), f.CHUNK)]
+    with client.app.state.sword.manager.device_lock(dev):
+        sent, unread = asgi_upload_drained(client, dev, chunks)
+    assert unread == 0
+    assert sent[0]["status"] == 303  # the form error redirect back, with its flash
+    assert adb.calls == [] and tmp_files(client) == []
+
+
+def test_upload_refused_while_a_run_is_queued(make_client):
+    client, adb, dev = wsetup(make_client, {**real("/sdcard"), **isdir("/sdcard")})
+    queue_run(client, dev)
+    r = client.post(f"/devices/{dev}/files/upload", data={"path": "/sdcard"}, files={"file": ("u", b"x")})
+    assert r.status_code == 409 and r.json()["detail"] == f"a run is active on {dev}"
+    assert adb.calls == [] and tmp_files(client) == []
+
+
+def test_upload_malformed_body_is_read_before_answering(make_client):
+    client, adb, dev = wsetup(make_client, {**real("/sdcard"), **isdir("/sdcard")})
+    sent, unread = asgi_upload_drained(client, dev, [b"y" * f.CHUNK] * 3, content_type="text/plain")
+    assert unread == 0 and sent[0]["status"] == 303
+    assert adb.calls == [] and tmp_files(client) == []
+
+
+def test_upload_drain_is_bounded(make_client, monkeypatch):
+    import sword.web.routes_devtools as rd
+
+    monkeypatch.setattr(rd, "UPLOAD_BODY_LIMIT", f.CHUNK)
+    client, _adb, dev = wsetup(make_client, {**real("/sdcard"), **isdir("/sdcard")})
+    with client.app.state.sword.manager.device_lock(dev):
+        sent, unread = asgi_upload_drained(client, dev, [b"y" * f.CHUNK] * 5)
+    assert unread == 3 and sent[0]["status"] == 303  # read just past the limit, then gave up

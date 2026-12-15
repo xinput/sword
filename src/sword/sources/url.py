@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 import httpx
@@ -13,6 +14,8 @@ from .models import SourceError
 
 # far above any TV app; stops a wrong URL or an endless response from filling the disk
 MAX_DOWNLOAD = 2 * 2**30
+# wall-clock limit of one download: the client timeout is per read, so a server trickling bytes never hits it
+DOWNLOAD_DEADLINE = 15 * 60.0
 
 
 def download(
@@ -44,6 +47,7 @@ def _download(
                     return None
                 if resp.status_code != 200:
                     raise SourceError(f"download of {url} failed: HTTP {resp.status_code}")
+                deadline = time.monotonic() + DOWNLOAD_DEADLINE
                 with os.fdopen(fd, "wb") as f:
                     fd = -1
                     size = 0
@@ -51,6 +55,10 @@ def _download(
                         size += len(chunk)
                         if size > MAX_DOWNLOAD:
                             raise SourceError(f"download of {url} is larger than {MAX_DOWNLOAD // 2**20} MiB")
+                        if time.monotonic() > deadline:
+                            raise SourceError(
+                                f"download of {url} took longer than {int(DOWNLOAD_DEADLINE // 60)} min; giving up"
+                            )
                         f.write(chunk)
                 resp_headers = resp.headers
         except httpx.HTTPError as e:

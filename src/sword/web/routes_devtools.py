@@ -5,7 +5,7 @@ import posixpath
 import re
 import secrets
 import shlex
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -26,7 +26,7 @@ from sword.devtools import packages as pk
 from sword.devtools.live import DeviceOffline, audit, open_device
 from sword.web.deps import AppState, ConfigInvalid, get_state, moved, redirect, render, templates
 from sword.web.protection import component_package, profile_roles, protection_reason, snapshot_live
-from sword.web.routes_devices import device_frame
+from sword.web.routes_devices import device_busy, device_frame
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -83,25 +83,65 @@ def device_live(request: Request, name: str) -> Response:
     return _tab(request, st, device, "live", "device_live.html")
 
 
+def _live(request: Request, device: Device, template: str, read: Callable[[], dict], **on_error: Any) -> Response:
+    """Render a live partial from `read()`. A read that fails (other than offline, which `read` handles) is logged;
+    for htmx it answers a 200 error partial (`on_error`: its wrapper, see live_error.html), as htmx swaps only 2xx
+    answers and would leave the page on its loading state for good.
+    """
+    try:
+        ctx = read()
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("live read of %s for %s failed", device.name, request.url.path)
+        if not request.headers.get("HX-Request"):
+            raise
+        error = f"Reading {device.name} failed; the server log has the details."
+        return render(request, "partials/live_error.html", device=device, error=error, **on_error)
+    return render(request, template, device=device, **ctx)
+
+
+def _live_url(device: Device, part: str) -> str:
+    return f"/devices/{quote(device.name, safe='')}/{part}"
+
+
 @router.get("/devices/{name}/dashboard/live")
 def device_dashboard_live(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device(st, name)
-    return render(request, "partials/dashboard_live.html", device=device, **_dashboard_ctx(st, device))
+    return _live(
+        request,
+        device,
+        "partials/dashboard_live.html",
+        lambda: _dashboard_ctx(st, device),
+        wrap_id="live",
+        poll=_live_url(device, "dashboard/live"),
+        every="10s",
+    )
 
 
 @router.get("/devices/{name}/live/tiles")
 def device_live_tiles(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device(st, name)
-    return render(request, "partials/device_live_tiles.html", device=device, **_dashboard_ctx(st, device))
+    # swapped into #tiles, which keeps polling itself
+    return _live(request, device, "partials/device_live_tiles.html", lambda: _dashboard_ctx(st, device))
 
 
 @router.get("/devices/{name}/card/live")
 def device_card_live(request: Request, name: str) -> Response:
     st = get_state(request)
     device = _device(st, name)
-    return render(request, "partials/overview_card_live.html", device=device, **_dashboard_ctx(st, device))
+    return _live(
+        request,
+        device,
+        "partials/overview_card_live.html",
+        lambda: _dashboard_ctx(st, device),
+        wrap_class="live-facts",
+        poll=_live_url(device, "card/live"),
+        every="30s",
+        compact=True,
+    )
 
 
 # -- package explorer ------------------------------------------------------------------
@@ -179,19 +219,23 @@ def device_packages_live(
     statuses = _statuses(status)
     config = st.config
     assert config is not None  # _device answered 404 otherwise
-    try:
-        found = pk.read_packages(st.manager.adb, device)
-    except DeviceOffline as e:
-        return render(request, "partials/packages_live.html", device=device, offline=e.reason, rows=[], total=0)
-    live = component_package(found.ime) | component_package(found.home)
-    roles = profile_roles(config, device.profile)
-    prof = resolve_profile(config, device.profile)
-    names = _app_names(config)
-    for r in found.rows:
-        r.app_name = names.get(r.package)
-        r.role = _role(config, prof, device.profile, r.package, live, roles)
-    rows = pk.filter_rows(found.rows, q, statuses)
-    return render(request, "partials/packages_live.html", device=device, offline=None, rows=rows, total=len(found.rows))
+
+    def read() -> dict:
+        try:
+            found = pk.read_packages(st.manager.adb, device)
+        except DeviceOffline as e:
+            return {"offline": e.reason, "rows": [], "total": 0}
+        live = component_package(found.ime) | component_package(found.home)
+        roles = profile_roles(config, device.profile)
+        prof = resolve_profile(config, device.profile)
+        names = _app_names(config)
+        for r in found.rows:
+            r.app_name = names.get(r.package)
+            r.role = _role(config, prof, device.profile, r.package, live, roles)
+        return {"offline": None, "rows": pk.filter_rows(found.rows, q, statuses), "total": len(found.rows)}
+
+    # the filter form targets #packages: the error keeps that wrapper
+    return _live(request, device, "partials/packages_live.html", read, wrap_id="packages")
 
 
 @router.get("/devices/{name}/packages/{package}")
@@ -605,6 +649,38 @@ def file_mkdir(
     return _file_write(st, device, "mkdir", target, folder, lambda adb, ser: fs.mkdir(adb, ser, folder, n))
 
 
+# the most body an upload may send: the file plus room for the boundaries and the small text fields
+UPLOAD_BODY_LIMIT = fs.UPLOAD_LIMIT + 1024**2
+
+
+class _CountedBody:
+    """The request body as one async iterator that counts what it read, so a refusal can drain the rest.
+
+    Answering before the client finished sending makes the server close the connection with the body unread, and
+    browsers then show a connection reset instead of the answer. `drain()` reads and discards the rest, up to
+    UPLOAD_BODY_LIMIT in all.
+    """
+
+    def __init__(self, chunks: AsyncIterator[bytes]):
+        self._chunks = chunks
+        self.read = 0
+
+    def __aiter__(self) -> "_CountedBody":
+        return self
+
+    async def __anext__(self) -> bytes:
+        chunk = await self._chunks.__anext__()
+        self.read += len(chunk)
+        return chunk
+
+    async def drain(self) -> None:
+        try:
+            while self.read <= UPLOAD_BODY_LIMIT:
+                await self.__anext__()
+        except (StopAsyncIteration, ClientDisconnect):
+            pass
+
+
 @router.post("/devices/{name}/files/upload")
 async def file_upload(request: Request, name: str) -> Response:
     """Multipart `file`, `path` (folder), `overwrite`: streamed to <data>/tmp, then pushed under the device lock.
@@ -614,8 +690,10 @@ async def file_upload(request: Request, name: str) -> Response:
     """
     st = get_state(request)
     device = _device(st, name)
-    if device.name in st.manager.active():
-        # refuse before the body arrives: a run would only refuse the push after the whole upload
+    body = _CountedBody(request.stream())
+    if await run_in_threadpool(device_busy, st, device.name):
+        # refuse before storing anything: a run would only refuse the push after the whole upload
+        await body.drain()
         raise HTTPException(409, f"a run is active on {device.name}")
     tmp = st.settings.tmp_dir
     tmp.mkdir(parents=True, exist_ok=True)
@@ -624,16 +702,16 @@ async def file_upload(request: Request, name: str) -> Response:
     try:
         with local.open("xb") as out:
             try:
-                up = await fs.receive_upload(
-                    request.stream(), request.headers.get("content-type", ""), out, fs.UPLOAD_LIMIT
-                )
+                up = await fs.receive_upload(body, request.headers.get("content-type", ""), out, fs.UPLOAD_LIMIT)
             except ClientDisconnect:
                 # the client is gone mid-body: nothing to push and nobody to answer; the temp file goes in `finally`
                 log.info("upload to %s: client disconnected", device.name)
                 return Response(status_code=400)
             except fs.UploadTooLarge:
+                # past the limit there is nothing more to read: the rest of the body is left unread
                 raise HTTPException(413, "the file is larger than 2 GiB") from None
             except ValueError as e:
+                await body.drain()
                 raise HTTPException(400, str(e)) from None
         if up.filename is None:
             raise HTTPException(400, "no file given")

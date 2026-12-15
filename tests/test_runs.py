@@ -753,3 +753,85 @@ def test_scheduled_apply_skips_device_with_scheduled_run_pending(mk):
     third = m.start_all("apply", "schedule")
     assert len(third) == 2
     drain(sm, third)
+
+
+def _check_notices(spy) -> list[tuple]:
+    return [s for s in spy.sent if s[0].startswith("S.W.O.R.D.: check")]
+
+
+def test_scheduled_check_does_not_repeat_the_same_failure(mk):
+    # the drift check runs every tick: a device stuck partial (release unknown) must not page every time
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    fake.status = {"a": "partial", "b": "ok"}
+    _settle(m, sm, m.start_all("check", "schedule"))
+    assert _check_notices(spy) == [
+        (
+            "S.W.O.R.D.: check incomplete on 1 device(s)",
+            "a: check incomplete (release unknown)\nSee Activity for the reason.",
+            "default",
+        )
+    ]
+    _settle(m, sm, m.start_all("check", "schedule"))
+    assert len(_check_notices(spy)) == 1  # same state: no repeat
+    fake.status = {"a": "partial", "b": "failed"}
+    _settle(m, sm, m.start_all("check", "schedule"))
+    assert _check_notices(spy)[-1] == (
+        "S.W.O.R.D.: check failed on 1 device(s)",
+        "b: check failed\nSee Activity for the reason.",
+        "high",
+    )  # only the new failure, at high priority
+    fake.status = {"a": "ok", "b": "failed"}
+    _settle(m, sm, m.start_all("check", "schedule"))
+    fake.status = {"a": "partial", "b": "failed"}
+    _settle(m, sm, m.start_all("check", "schedule"))
+    assert _check_notices(spy)[-1][1].startswith("a: check incomplete")  # back after a clean check: reported
+    assert len(_check_notices(spy)) == 3
+
+
+@pytest.mark.parametrize(
+    ("changed", "why"),
+    [
+        (lambda: cfg("c", "b"), "a is no longer configured"),
+        (
+            lambda: Config(
+                profiles={"p": Profile()},
+                devices=[
+                    Device(name="a", host="10.0.0.9", profile="p"),
+                    Device(name="b", host="10.0.0.2", profile="p"),
+                ],
+            ),
+            "a is now 10.0.0.9:5555, was 10.0.0.1:5555",
+        ),
+    ],
+)
+def test_queued_run_fails_when_its_device_changed_meanwhile(mk, changed, why):
+    make, fake, _spy, sm, state = mk
+    m = make()
+    fake.gate("a")
+    m.start(req())
+    assert fake.started["a"].wait(5)
+    queued = m.start(req(trigger="schedule"))  # took its config copy now, waits for the lock
+    state["config"] = changed()  # renamed (or moved) while queued
+    fake.gates["a"].set()
+    drain(sm, [queued])
+    r = row(sm, queued)
+    assert r.status == "failed"
+    assert r.summary == f"{why}: device was renamed or changed while queued"
+    assert fake.order == ["a"]
+    assert not m._lock("a").locked()
+
+
+def test_queued_run_still_runs_when_other_devices_changed(mk):
+    make, fake, _spy, sm, state = mk
+    m = make()
+    fake.gate("a")
+    m.start(req())
+    assert fake.started["a"].wait(5)
+    queued = m.start(req(trigger="schedule"))
+    state["config"] = cfg("a", "z")
+    fake.gates["a"].set()
+    drain(sm, [queued])
+    assert row(sm, queued).status == "ok"

@@ -292,3 +292,36 @@ def test_unresolved_release_drops_entry_once_device_runs_that_version(session):
     state.versions["app"] = "2"
     row = record(session, "tv", Plan(), state, 2, unresolved={"app"})
     assert json.loads(row.updates) == []
+
+
+def _old_fp(*ids: str) -> str:
+    import hashlib
+
+    return hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest()
+
+
+def test_old_format_notified_fingerprint_is_migrated_silently(session):
+    # stored by a version that fingerprinted step ids only: the same steps must not notify again after the upgrade
+    row = record(session, "tv", Plan([_apk(), _apk("gone", "com.gone")]), _state({"com.app"}), 1)
+    row.notified_update_fp = _old_fp("install_apk:app")
+    row.notified_drift_fp = _old_fp("install_apk:gone")
+    session.commit()
+    n = FakeNotifier()
+    send_notices(session, "tv", n, notify_updates=True)
+    assert n.sent == []
+    row = session.get(DeviceStatus, "tv")
+    assert row.notified_update_fp == row.update_fp and row.notified_drift_fp == row.drift_fp
+    # a newer version still notifies afterwards
+    newer = _step("install_apk", "app", before="1", after="3", data={"package": "com.app"})
+    record(session, "tv", Plan([newer, _apk("gone", "com.gone")]), _state({"com.app"}), 2)
+    send_notices(session, "tv", n, notify_updates=True)
+    assert [t for t, _, _ in n.sent] == ["tv: 1 update"]
+
+
+def test_old_format_fingerprint_of_other_steps_still_notifies(session):
+    row = record(session, "tv", Plan([_apk("gone", "com.gone")]), _state(), 1)
+    row.notified_drift_fp = _old_fp("install_apk:other")
+    session.commit()
+    n = FakeNotifier()
+    send_notices(session, "tv", n, notify_updates=True)
+    assert [t for t, _, _ in n.sent] == ["tv: 1 drifted"]

@@ -529,7 +529,7 @@ def _validate(cfg: Config) -> list[str]:
         if expr:
             try:
                 cron_trigger(expr)
-            except ValueError as e:
+            except (ValueError, LookupError) as e:  # LookupError: ZoneInfoNotFoundError, should a zone be read
                 errors.append(f"{label} {expr!r} is not a valid cron expression: {e}")
     for pattern in cfg.protected:
         if not PROTECTED_RE.fullmatch(pattern):
@@ -648,6 +648,20 @@ def load(path: Path) -> Config:
     except (OSError, UnicodeDecodeError) as e:
         raise ConfigError([f"cannot read {path}: {e}"]) from e
     return parse(text)
+
+
+def load_ntfy(path: Path) -> Ntfy | None:
+    """The `ntfy` section of a config file that may be invalid otherwise; None when it has none or it is invalid.
+
+    Lets sword report an invalid config.yaml (which stops every scheduled run) to the configured ntfy topic.
+    """
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("ntfy") is None:
+            return None
+        return Ntfy.model_validate(data["ntfy"])
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValidationError):
+        return None
 
 
 def to_data(config: Config) -> dict[str, Any]:

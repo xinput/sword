@@ -334,7 +334,7 @@ def smarttube(skip: list[str] | None = None) -> App:
 
 @respx.mock
 def test_history_matches_assets_and_skips_drafts(sources):
-    respx.get(releases_api(ST), params={"per_page": "15"}).respond(
+    respx.get(releases_api(ST), params={"per_page": "100", "page": "1"}).respond(
         json=[
             gh_release("25.13", draft=True),
             gh_release("25.12"),
@@ -372,7 +372,8 @@ def test_history_cached_one_hour(sources, monkeypatch):
     sources.history("smarttube", app, "arm64-v8a")
     sources.history("smarttube", app, "x86")
     assert route.call_count == 1
-    assert (sources.cache_dir / "releases" / "yuliskov__SmartTube__history.json").exists()
+    # kept per asset pattern list: another app of the repo may match other assets
+    assert len(list((sources.cache_dir / "releases").glob("yuliskov__SmartTube__*__history.json"))) == 1
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now + 3601)
     sources.history("smarttube", app, "arm64-v8a")

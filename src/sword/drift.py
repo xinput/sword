@@ -51,6 +51,31 @@ def fingerprint(steps: list[Step] | list[dict[str, Any]]) -> str:
     return hashlib.sha256("\n".join(sorted(_fp_key(s) for s in steps)).encode()).hexdigest()
 
 
+def _legacy_fingerprint(entries: list[dict[str, Any]]) -> str:
+    """The fingerprint of stored entries as older versions computed it: step ids only, no `@after`."""
+    if not entries:
+        return ""
+    return hashlib.sha256("\n".join(sorted(e["step_id"] for e in entries)).encode()).hexdigest()
+
+
+def _migrate_notified(row: DeviceStatus) -> None:
+    """Carry a notified_* fingerprint in the old id-only format over to the current one.
+
+    The install entries now count their target version (`id@after`); a fingerprint stored before that never
+    matches again, which would repeat every drift and update notice once after the upgrade. When the stored one
+    is the old fingerprint of the same steps, they were already notified.
+    """
+    for entries_json, fp_attr, notified_attr in (
+        (row.drift, "drift_fp", "notified_drift_fp"),
+        (row.updates, "update_fp", "notified_update_fp"),
+    ):
+        fp, notified = getattr(row, fp_attr), getattr(row, notified_attr)
+        if not fp or not notified or fp == notified:
+            continue
+        if notified == _legacy_fingerprint(json.loads(entries_json or "[]")):
+            setattr(row, notified_attr, fp)
+
+
 def _entry(step: Step) -> dict[str, Any]:
     return {
         "step_id": step.id,
@@ -166,6 +191,7 @@ def send_notices(session: Session, device: str, notifier: Notifier, notify_updat
     row = session.get(DeviceStatus, device)
     if row is None:
         return
+    _migrate_notified(row)
     for notice in notices(row, notify_updates):
         # a failed send leaves the mark unset, so the next check tries again
         if notifier.send(notice.title, notice.message or notice.title, notice.priority):

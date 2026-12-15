@@ -15,18 +15,20 @@
 {% include "partials/errors.html" %}
 <div class="table-wrap">
 <table class="stack-sm">
-<thead><tr><th>Name</th><th>Status</th><th>Model</th><th>Room</th><th>Host</th><th>Firmware</th><th>Last run</th><th>Pending changes</th></tr></thead>
+<thead><tr><th>Name</th><th>Status</th><th>Model</th><th>Room</th><th>Host</th><th>Firmware</th><th>Last run</th><th>Changes</th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr>
   <td class="nolabel"><a href="/devices/{{ r.device.name|urlencode }}"><strong>{{ r.device.name }}</strong></a></td>
-  <td class="nolabel">{% with b=change_badge(r.badge, device_changes(state, r.device.name)) %}{% include "partials/badge.html" %}{% endwith %}</td>
+  {%- set ch = device_changes(state, r.device.name) %}
+  <td class="nolabel">{% with b=change_badge(r.badge, ch) %}{% include "partials/badge.html" %}{% endwith %}</td>
   <td data-label="Model">{{ r.snapshot.model if r.snapshot and r.snapshot.model else "–" }}</td>
   <td data-label="Room">{{ r.device.room or "–" }}</td>
   <td data-label="Host"><span class="mono">{{ r.device.host }}:{{ r.device.port }}</span></td>
   <td data-label="Firmware">{{ r.snapshot.firmware if r.snapshot and r.snapshot.firmware else "–" }}</td>
   <td data-label="Last run">{% if r.last %}<a href="/runs/{{ r.last.id }}">{% with status=r.last.status %}{% include "partials/status.html" %}{% endwith %}</a>{% else %}–{% endif %}</td>
-  <td data-label="Pending changes" data-pending="{{ r.pending if r.pending is not none else '' }}">{{ r.pending if r.pending is not none else "–" }}</td>
+  {#- the badge already shows the count: this column names its kinds, so a phone does not show the number twice #}
+  <td data-label="Changes" data-pending="{{ ch.total if ch else '' }}">{{ (ch.kinds or "none") if ch else "–" }}</td>
 </tr>
 {% else %}
 <tr><td colspan="8">No devices yet.</td></tr>
