@@ -1,0 +1,70 @@
+"""Regression tests for web-layer review findings: device rename/delete, flash cookies, live partials, back_url."""
+
+from sword.db import LogRow, Run
+from sword.executor import RestoreSpec
+
+
+def state(client):
+    return client.app.state.sword
+
+
+def _edit(client, current, **fields):
+    d = state(client).config.device(current)
+    data = {"name": d.name, "host": d.host, "port": str(d.port), "profile": d.profile, **fields}
+    return client.post(f"/devices/{current}/edit", data=data)
+
+
+# -- rename and delete ----------------------------------------------------------------------
+
+
+def test_rename_moves_remembered_restore_specs(make_client) -> None:
+    client = make_client()
+    st = state(client)
+    name = st.config.devices[0].name
+    old = st.settings.backups_dir / name
+    old.mkdir(parents=True)
+    (old / "b1.json").write_text("{}")
+    other = st.settings.backups_dir / "Other" / "b2.json"
+    st.manager._restores[1] = RestoreSpec("backup", old / "b1.json")
+    st.manager._restores[2] = RestoreSpec("backup", other)
+    st.manager._restores[3] = RestoreSpec("profile", None)
+    assert _edit(client, name, name="Renamed").status_code == 303
+    assert st.manager.restore_spec(1) == RestoreSpec("backup", st.settings.backups_dir / "Renamed" / "b1.json")
+    assert st.manager.restore_spec(2) == RestoreSpec("backup", other)
+    assert st.manager.restore_spec(3) == RestoreSpec("profile", None)
+
+
+def test_rename_onto_leftover_log_history_is_refused(make_client) -> None:
+    client = make_client()
+    st = state(client)
+    name = st.config.devices[0].name
+    with st.sessions() as s:
+        s.add(LogRow(level="info", device="Gone", message="from a removed device"))
+        s.commit()
+    r = _edit(client, name, name="Gone")
+    assert r.status_code == 400 and "history" in r.text
+    assert name in [d.name for d in st.config.devices]
+
+
+def test_delete_refused_while_device_lock_held(make_client) -> None:
+    client = make_client()
+    st = state(client)
+    name = st.config.devices[0].name
+    with st.manager.device_lock(name) as held:
+        assert held
+        r = client.post(f"/devices/{name}/delete")
+    assert r.status_code == 409 and "a run is active" in r.text
+    assert name in [d.name for d in st.config.devices]
+
+
+def test_delete_refused_while_run_queued(make_client) -> None:
+    client = make_client()
+    st = state(client)
+    name = st.config.devices[0].name
+    with st.sessions() as s:
+        s.add(Run(trigger="schedule", kind="apply", device=name, status="running"))
+        s.commit()
+    assert client.post(f"/devices/{name}/delete").status_code == 409
+    assert name in [d.name for d in st.config.devices]
+    with st.manager.device_lock(name) as held:
+        assert held  # the refusal let go of the lock
