@@ -9,12 +9,13 @@
   <div class="title">
     <div class="title-row"><h1>{{ run.kind|capitalize }} on <a href="/devices/{{ run.device|urlencode }}">{{ run.device }}</a></h1>
       <span id="run-status">{% with status=run.status %}{% include "partials/status.html" %}{% endwith %}</span></div>
-    <p>Run #{{ run.id }} · {{ run.trigger }} · started {{ run.started_at|ts }}{% if run.finished_at %} · finished {{ run.finished_at|ts }}{% endif %}</p>
+    <p>Run #{{ run.id }} · {{ run.trigger }} · started <time datetime="{{ run.started_at|ts }}" title="{{ run.started_at|ts_zone }}">{{ run.started_at|ago }}</time>{% set took = run|duration %}{% if took != "–" %} · {{ took }}{% endif %}</p>
   </div>
 </header>
 {% endblock %}
 {% block content %}
-{% if run.summary %}{% if run.status in ("failed", "unreachable", "aborted") %}<div class="note error" role="status">{{ icon("error", 18) }}<span>{{ run.summary }}</span></div>{% else %}<p>{{ run.summary }}</p>{% endif %}{% endif %}
+{% if run.status in ("failed", "unreachable", "aborted") %}{% if run.summary %}<div class="note error" role="status">{{ icon("error", 18) }}<span>{{ run.summary }}</span></div>{% endif %}
+{% elif run.status != "running" and (run.summary or run.kind in ("plan", "check")) %}<p>{{ run_line(state, run, steps) }}</p>{% endif %}
 
 {% if run.status == "running" %}
 <section class="card">

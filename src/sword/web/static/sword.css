@@ -69,7 +69,7 @@ main { min-width: 0; padding: 28px 40px 48px; display: flex; flex-direction: col
 .grid > .wide { grid-column: 1 / -1; }
 .tile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .tile { padding: 14px; border-radius: var(--r-tile); background: var(--raised); display: flex; flex-direction: column; gap: 4px; color: var(--text); min-width: 0; }
-.tile .label { color: var(--muted); font-size: 12px; }
+.tile .label { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .tile .value { font-family: var(--display); font-size: 22px; font-weight: 600; }
 a.tile:hover { background: var(--raised-2); color: var(--text); }
 
@@ -182,7 +182,12 @@ code.chip-to { background: var(--info-bg); color: var(--info); }
 .change .grow { display: flex; flex-direction: column; gap: 4px; margin-right: auto; min-width: 0; }
 .change .fromto { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
 /* device: what Apply would change, grouped by kind; a long group starts folded */
-details.change-group > summary { cursor: pointer; display: flex; align-items: center; gap: 10px; min-height: var(--touch); color: var(--text-2); font-weight: 600; }
+/* display:flex drops the disclosure marker in Chrome and Firefox: a chevron that turns when open replaces it */
+details.change-group > summary { cursor: pointer; display: flex; align-items: center; gap: 10px; min-height: var(--touch); color: var(--text-2); font-weight: 600; list-style: none; }
+details.change-group > summary::-webkit-details-marker { display: none; }
+details.change-group > summary::before { content: ""; flex: none; width: 7px; height: 7px; margin: 0 4px 0 2px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .15s; }
+details.change-group[open] > summary::before { transform: rotate(45deg); }
+details.change-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 details.change-group > summary .count { font-size: 12px; font-weight: 500; color: var(--muted); background: var(--raised); padding: 1px 8px; border-radius: 999px; }
 details.change-group > .changes { display: flex; flex-direction: column; gap: 8px; }
 .change-split { margin: 0; }
@@ -197,6 +202,8 @@ fieldset.chips { border: 0; padding: 0; margin: 0; }
 label.chip { position: relative; cursor: pointer; }
 label.chip input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
 label.chip:has(input:checked) { background: var(--nav-selected); border-color: var(--accent); color: var(--text); }
+/* a check mark, so the state does not rest on colour alone (WCAG 1.4.1); the checkbox itself tells screen readers */
+label.chip:has(input:checked)::before { content: "\2713"; content: "\2713" / ""; font-weight: 700; }
 label.chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pkg-path { font-size: 12px; }
 /* live dashboard */
@@ -324,6 +331,7 @@ form#debloat td:has(> fieldset.seg) { width: 1%; white-space: nowrap; }
   table.stack-sm td { padding: 0; border: 0; }
   table.stack-sm td[data-label]::before { content: attr(data-label) " "; color: var(--muted); font-size: 12px; }
   table.stack-sm td.nolabel::before { content: none; }
+  table.stack-sm td[data-label]:empty { display: none; }  /* no bare label for an empty cell */
   form#debloat table.stack-sm tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 10px 12px; gap: 6px 10px; }
   form#debloat table.stack-sm tr > td:first-child { grid-column: 1 / -1; }
   form#debloat table.stack-sm tr > td[colspan] { grid-column: 1 / -1; }

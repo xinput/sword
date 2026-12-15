@@ -148,6 +148,19 @@
     nav.scrollLeft += r.left - n.left - (n.width - r.width) / 2;
   });
 
+  // a filter form applies a choice made with a pointer at once; a keyboard user moving through the options
+  // with the arrow keys gets no page change per key (WCAG 3.2.2) and uses the Filter button
+  document.querySelectorAll("form[data-autosubmit]").forEach(function (form) {
+    var byPointer = null;
+    form.addEventListener("pointerdown", function (e) { byPointer = e.target.closest("select, input"); });
+    form.addEventListener("keydown", function () { byPointer = null; });
+    form.addEventListener("change", function (e) {
+      if (!byPointer || byPointer !== e.target) return;
+      byPointer = null;
+      if (form.requestSubmit) form.requestSubmit(); else form.submit();
+    });
+  });
+
   // pull to reload: from the top of the page, pull down past THRESHOLD and release
   var THRESHOLD = 80;
   var startY = null, pulled = 0, ptr = null;
@@ -164,12 +177,24 @@
     }
     return ptr;
   }
+  // a pinch-zoomed page pans with the same gesture: no pull to reload then
+  function zoomed() {
+    var vv = window.visualViewport;
+    return !!vv && (vv.scale > 1.01 || vv.offsetTop > 0);
+  }
+  function cancel() {
+    startY = null;
+    pulled = 0;
+    if (ptr) ptr.style.transform = "";
+  }
   document.addEventListener("touchstart", function (e) {
-    startY = e.touches.length === 1 && window.scrollY <= 0 && !scrolledInside(e.target) ? e.touches[0].clientY : null;
+    if (e.touches.length !== 1) { cancel(); return; }  // a second finger: a pinch, not a pull
+    startY = window.scrollY <= 0 && !zoomed() && !scrolledInside(e.target) ? e.touches[0].clientY : null;
     pulled = 0;
   }, { passive: true });
   document.addEventListener("touchmove", function (e) {
     if (startY === null) return;
+    if (e.touches.length !== 1 || zoomed()) { cancel(); return; }
     pulled = Math.max(0, e.touches[0].clientY - startY);
     if (!pulled) return;
     var p = indicator(), ready = pulled >= THRESHOLD;
