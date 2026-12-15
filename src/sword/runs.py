@@ -265,11 +265,16 @@ class RunManager:
         """Run in a pool thread; never raises. Returns (device, final status)."""
         status = "failed"
         try:
+            waited = not held
             if not held:
                 held = self._wait_for(lock)
             if not held:
                 reason = "sword is shutting down" if self._stopping.is_set() else "lock timeout"
                 status = self._fail(run_id, req, reason)
+                return req.device, status
+            if waited and (changed := self._device_changed(req.device, config)):
+                lock.release()
+                status = self._fail(run_id, req, f"{changed}: device was renamed or changed while queued")
                 return req.device, status
             with self._guard:
                 self._active[req.device] = run_id
@@ -295,6 +300,31 @@ class RunManager:
             self._unschedule(req)
             self._finish(run_id)
         return req.device, status
+
+    def _device_changed(self, name: str, config: Config) -> str | None:
+        """Why the run's config copy no longer matches the current config for `name`; None when it still does.
+
+        A run that waited for the device lock took its copy at submit time; a rename or a new host or port saved
+        meanwhile would otherwise run it under the old name or against the old address.
+        """
+        try:
+            current = self.get_config()
+        except Exception:
+            log.exception("cannot read the current config for %s", name)
+            return None
+        if current is None:  # the config became invalid: nothing to compare with
+            return None
+        try:
+            old = config.device(name)
+        except KeyError:
+            return None  # run_device reports an unknown device itself
+        try:
+            new = current.device(name)
+        except KeyError:
+            return f"{name} is no longer configured"
+        if (new.host, new.port) != (old.host, old.port):
+            return f"{name} is now {new.host}:{new.port}, was {old.host}:{old.port}"
+        return None
 
     def _wait_for(self, lock: threading.Lock) -> bool:
         """Wait up to SCHEDULE_LOCK_TIMEOUT for a busy device; give up at once when shutting down."""
