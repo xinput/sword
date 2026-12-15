@@ -838,3 +838,30 @@ def test_installed_version_code_decides_a_downgrade():
     state = make_state(installed=frozenset({"com.a"}), versions={"a": "1.0"}, version_codes={"a": 20})
     p = plan(state, cfg, profile, {"a": dataclasses.replace(rel("a", "2.0"), version_code=19)})
     assert p.steps == [] and "not downgrading" in p.warnings[0]
+
+
+def test_restore_from_profile_reinstalls_an_uninstalled_launcher_and_keyboard_before_switching_back():
+    # the launcher and keyboard from before sword were uninstalled by the profile: reinstall, then switch to them
+    profile = Profile(
+        apps=["kb", "lau"],
+        keyboard="kb",
+        launcher=Launcher(app="lau", activity=LAUNCHER_ACT),
+        uninstall=[STOCK, "com.old.kb"],
+    )
+    state = make_state(
+        known=frozenset({"com.kb", "com.new.launcher", STOCK, "com.old.kb"}),
+        installed=frozenset({"com.kb", "com.new.launcher"}),
+        default_ime="com.kb/.Ime",
+        home=LAUNCHER_ACT,
+    )
+    p = restore_from_profile(state, profile, {}, home=f"{STOCK}/.Main", ime="com.old.kb/.Ime")
+    assert ids(p) == [
+        f"reinstall_pkg:{STOCK}",
+        "reinstall_pkg:com.old.kb",
+        f"set_home:{STOCK}/.Main",
+        "set_ime:com.old.kb",
+    ]
+    by_id = {s.id: s for s in p.steps}
+    assert by_id[f"set_home:{STOCK}/.Main"].depends_on == (f"reinstall_pkg:{STOCK}",)
+    assert by_id["set_ime:com.old.kb"].depends_on == ("reinstall_pkg:com.old.kb",)
+    assert not any("not on the device" in w for w in p.warnings)
