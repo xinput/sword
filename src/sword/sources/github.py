@@ -1,5 +1,6 @@
 """GitHub releases: latest-release and release-history lookups (cached) and asset pattern matching."""
 
+import hashlib
 import logging
 import re
 import threading
@@ -8,14 +9,18 @@ from pathlib import Path
 
 import httpx
 
-from .models import SourceError, abi_regex
+from .models import ABI_RES, SourceError, abi_regex
 from .url import read_json, write_json
 
 log = logging.getLogger(__name__)
 
 API = "https://api.github.com"
 RELEASE_TTL = 3600
+# releases kept in the history: this many that are no pre-release and have an asset for the app
 HISTORY_SIZE = 15
+# releases per history page (GitHub's maximum) and pages read at most: nightlies can fill page after page
+HISTORY_PAGE = 100
+HISTORY_PAGES = 3
 # without a Retry-After header GitHub asks to wait at least a minute after a secondary rate limit
 SECONDARY_WAIT = 60.0
 
@@ -84,12 +89,40 @@ def fetch_latest(client: httpx.Client, repo: str, token: str | None) -> dict:
     return data
 
 
-def fetch_history(client: httpx.Client, repo: str, token: str | None) -> list[dict]:
-    url = f"{API}/repos/{repo}/releases?per_page={HISTORY_SIZE}"
-    data = _get_json(client, url, token)
-    if not isinstance(data, list):
-        raise SourceError(f"GitHub request {url} returned an unexpected response")
-    return [r for r in data if isinstance(r, dict) and not r.get("draft")]
+def fetch_history(client: httpx.Client, repo: str, token: str | None, patterns: list[str] | None = None) -> list[dict]:
+    """Releases of `repo`, newest first, drafts removed.
+
+    Pages are read until HISTORY_SIZE releases that are no pre-release (and, with `patterns`, have an asset that
+    one of them matches for some ABI) are found, the repo has no more, or HISTORY_PAGES pages were read. A failing
+    later page (rate limit, backoff) keeps the releases already read.
+    """
+    out: list[dict] = []
+    for page in range(1, HISTORY_PAGES + 1):
+        url = f"{API}/repos/{repo}/releases?per_page={HISTORY_PAGE}&page={page}"
+        try:
+            data = _get_json(client, url, token)
+        except SourceError:
+            if not out:
+                raise
+            log.warning("release history of %s cut short after page %d", repo, page - 1, exc_info=True)
+            break
+        if not isinstance(data, list):
+            raise SourceError(f"GitHub request {url} returned an unexpected response")
+        out += [r for r in data if isinstance(r, dict) and not r.get("draft")]
+        if len(data) < HISTORY_PAGE or _wanted(out, repo, patterns) >= HISTORY_SIZE:
+            break
+    return out
+
+
+def _wanted(releases: list[dict], repo: str, patterns: list[str] | None) -> int:
+    """How many of `releases` are no pre-release and (with `patterns`) have an asset for some ABI."""
+    count = 0
+    for rel in releases:
+        if rel.get("prerelease"):
+            continue
+        if patterns is None or any(find_asset(rel, repo, patterns, abi) for abi in ABI_RES):
+            count += 1
+    return count
 
 
 def _fresh(cached: dict) -> bool:
@@ -117,15 +150,24 @@ def latest_release(client: httpx.Client, cache_dir: Path, repo: str, token: str 
     return release
 
 
-def release_history(client: httpx.Client, cache_dir: Path, repo: str, token: str | None) -> list[dict]:
-    """The newest releases of `repo` (newest first, drafts removed), cached like `latest_release`."""
-    path = cache_dir / "releases" / f"{repo.replace('/', '__')}__history.json"
+def release_history(
+    client: httpx.Client, cache_dir: Path, repo: str, token: str | None, patterns: list[str] | None = None
+) -> list[dict]:
+    """The newest releases of `repo` (newest first, drafts removed), cached like `latest_release`.
+
+    With `patterns`, enough pages are read for HISTORY_SIZE releases with a matching asset (see `fetch_history`);
+    the cache is then kept per pattern list, since another app of the same repo may match other assets.
+    """
+    name = repo.replace("/", "__")
+    if patterns is not None:
+        name += "__" + hashlib.sha256("\0".join(patterns).encode()).hexdigest()[:12]
+    path = cache_dir / "releases" / f"{name}__history.json"
     cached = read_json(path)
     stale = cached.get("releases") if isinstance(cached.get("releases"), list) else None
     if stale is not None and _fresh(cached):
         return stale
     try:
-        releases = fetch_history(client, repo, token)
+        releases = fetch_history(client, repo, token, patterns)
     except SourceError as e:
         if stale is None:
             raise

@@ -85,13 +85,19 @@ class Sources:
         if not isinstance(source, GithubSource):
             return []
         repo = source.github
-        cached = {e.source_url: e.version for e in self.cache.entries(app_id) if e.source_url}
+        # with `extract` every ABI shares one asset URL: only this ABI's (or a universal) cached APK counts
+        cached = {
+            e.source_url: e.version
+            for e in reversed(self.cache.entries(app_id))  # newest last: it wins
+            if e.source_url and e.abi in (abi, UNIVERSAL)
+        }
+        key_abi = _key_abi(source.extract, abi)
         out = []
-        for rel in github.release_history(self.client, self.cache_dir, repo, self.github_token):
+        for rel in github.release_history(self.client, self.cache_dir, repo, self.github_token, source.assets):
             url = github.find_asset(rel, repo, source.assets, abi)
             if url is None:
                 continue
-            known = self._known_version(url)
+            known = self._known_version(url, key_abi)
             out.append(
                 HistoryEntry(
                     str(rel.get("tag_name") or ""),
@@ -135,10 +141,11 @@ class Sources:
                 app_id, best.version, best.source_url or _cache_url(best), None, version_code=best.version_code, abi=abi
             )
         )
+        key_abi = _key_abi(source.extract, abi)
         for h in history:
             if h.prerelease:
                 continue
-            known = self._known_version(h.url)
+            known = self._known_version(h.url, key_abi)
             if h.cached_version is not None:
                 version, code = h.cached_version, known[1] if known else None
             elif known is not None:
@@ -148,11 +155,11 @@ class Sources:
                 path = self.fetch_apk(Release(app_id, None, h.url, h.tag, abi=abi), source.extract)
                 info = apk_info(path)
                 version, code = info.version_name, info.version_code
-                self._learn(h.url, info)
-                if version in app.skip and path == self._apk_path(h.url, _key_abi(source.extract, abi)):
+                self._learn(h.url, key_abi, info)
+                if version in app.skip and path == self._apk_path(h.url, key_abi):
                     path.unlink(missing_ok=True)  # a blocked download is never installed: do not keep it
                 elif version not in app.skip:
-                    self._stage(path, h.url, _key_abi(source.extract, abi), version)
+                    self._stage(path, h.url, key_abi, version, code)
             if version in app.skip:
                 continue
             found = Release(app_id, version, h.url, h.tag, version_code=code, abi=abi)
@@ -170,15 +177,14 @@ class Sources:
         if release.url.startswith(CACHE_SCHEME):
             return self._fetch_cached(release)
         for e in self.cache.entries(release.app_id):
-            # a URL source keeps one URL across versions: the cached file must be the requested version
-            same = e.source_url == release.url and release.version in (None, e.version)
-            if same and self.cache.verify(e):
+            if self._cached_match(e, release) and self.cache.verify(e):
                 return e.path
         abi = _key_abi(extract, release.abi)
         if release.version is not None:
             # the file staged when this version was resolved: a later resolve of the same URL (a URL source that
-            # now serves another version) writes the unversioned file, never this one
-            staged = self._apk_path(release.url, abi, release.version)
+            # now serves another version) writes the unversioned file, never this one. With the versionCode known
+            # only the file staged for that build counts: a rebuild keeps its versionName
+            staged = self._apk_path(release.url, abi, release.version, release.version_code)
             if staged.is_file():
                 _touch(staged)
                 return staged
@@ -186,11 +192,33 @@ class Sources:
         with self._url_lock(release.url):
             # without a staged file: what the URL served last or serves now; the caller checks that it is
             # `release.version` (see Executor.install)
-            if path.exists():
+            if path.exists() and not self._stale(path, release):
                 _touch(path)
             else:
                 download(self.client, release.url, path, extract, abi=release.abi)
         return path
+
+    @staticmethod
+    def _cached_match(e: CacheEntry, release: Release) -> bool:
+        """Whether the cached APK `e` is the build `release` asks for."""
+        # a URL source keeps one URL across versions: the cached file must be the requested version
+        if e.source_url != release.url or release.version not in (None, e.version):
+            return False
+        # an archive (`extract`) or a tag rollback shares one URL between ABIs: only this device's ABI fits
+        if release.abi is not None and e.abi not in (release.abi, UNIVERSAL):
+            return False
+        # a rebuild under the same versionName: the cached older build is not it
+        return release.version_code is None or e.version_code == release.version_code
+
+    @staticmethod
+    def _stale(path: Path, release: Release) -> bool:
+        """Whether the last download at `path` is another build than the release's known versionCode."""
+        if release.version_code is None:
+            return False
+        try:
+            return apk_info(path).version_code != release.version_code
+        except SourceError:
+            return True
 
     def store(self, app_id: str, abi: str, path: Path, url: str) -> CacheEntry:
         # `path` is left alone on purpose: the caller still installs from it (see Executor.install),
@@ -224,16 +252,23 @@ class Sources:
             raise SourceError(f"cached APK of {release.app_id} {version} ({abi}) is missing or corrupt")
         return entry.path
 
-    def _apk_path(self, url: str, abi: str | None = None, version: str | None = None) -> Path:
+    def _apk_path(self, url: str, abi: str | None = None, version: str | None = None, code: int | None = None) -> Path:
         """Staging file of a download: per URL, per ABI when an archive member is extracted for it, and per
-        resolved version, so parallel resolves of a URL that changes what it serves never swap files under a run.
+        resolved version (and versionCode), so parallel resolves of a URL that changes what it serves never swap
+        files under a run.
         """
         key = url + (f"\0abi={abi}" if abi else "") + (f"\0version={version}" if version else "")
+        if version and code is not None:
+            key += f"\0code={code}"
         return self.cache_dir / "apk" / f"{hashlib.sha256(key.encode()).hexdigest()}.apk"
 
-    def _stage(self, path: Path, url: str, abi: str | None, version: str) -> None:
-        """Keep `path` (just read as `version`) as that version's staging file; best effort."""
-        staged = self._apk_path(url, abi, version)
+    def _stage(self, path: Path, url: str, abi: str | None, version: str, code: int | None = None) -> None:
+        """Keep `path` (just read as `version` / `code`) as that version's staging files; best effort."""
+        self._stage_as(path, url, self._apk_path(url, abi, version))
+        if code is not None:
+            self._stage_as(path, url, self._apk_path(url, abi, version, code))
+
+    def _stage_as(self, path: Path, url: str, staged: Path) -> None:
         if staged == path:
             return
         tmp = staged.with_name(f".{staged.name}.{threading.get_ident()}.tmp")
@@ -244,34 +279,38 @@ class Sources:
                 shutil.copyfile(path, tmp)
             os.replace(tmp, staged)
         except OSError as e:
-            log.warning("cannot stage %s %s: %s", url, version, e)
+            log.warning("cannot stage %s as %s: %s", url, staged.name, e)
         finally:
             tmp.unlink(missing_ok=True)
 
-    def _known_version(self, url: str) -> tuple[str, int | None] | None:
-        """(versionName, versionCode) read from the asset at `url` before; None when never read."""
-        value = read_json(self.cache_dir / "versions.json").get(url)
-        if isinstance(value, str):  # written before versionCodes were kept
-            return value, None
-        if isinstance(value, dict) and isinstance(value.get("name"), str):
+    def _known_version(self, url: str, abi: str | None = None) -> tuple[str, int | None] | None:
+        """(versionName, versionCode) read from the asset at `url` (its member for `abi`, see `_key_abi`) before;
+        None when never read.
+
+        An entry without a versionCode (a plain string, written before versionCodes were kept) counts as never
+        read: the APK is read once more to learn it. An APK without a versionCode is kept as `"code": null`.
+        """
+        value = read_json(self.cache_dir / "versions.json").get(_state_key(url, abi))
+        if isinstance(value, dict) and isinstance(value.get("name"), str) and "code" in value:
             code = value.get("code")
             return value["name"], code if isinstance(code, int) and not isinstance(code, bool) else None
         return None
 
-    def _learn(self, url: str, info: ApkInfo) -> None:
-        self._remember("versions.json", url, {"name": info.version_name, "code": info.version_code})
+    def _learn(self, url: str, abi: str | None, info: ApkInfo) -> None:
+        self._remember("versions.json", _state_key(url, abi), {"name": info.version_name, "code": info.version_code})
 
     def _resolve_github(self, app_id: str, source: GithubSource, abi: str) -> Release:
         repo = source.github
         rel = github.latest_release(self.client, self.cache_dir, repo, self.github_token)
         url = github.match_asset(rel, repo, source.assets, abi)
         tag = rel.get("tag_name")
-        known = self._known_version(url)
+        key_abi = _key_abi(source.extract, abi)
+        known = self._known_version(url, key_abi)
         if known is None:
             path = self.fetch_apk(Release(app_id, None, url, tag, abi=abi), source.extract)
             info = apk_info(path)
-            self._learn(url, info)
-            self._stage(path, url, _key_abi(source.extract, abi), info.version_name)
+            self._learn(url, key_abi, info)
+            self._stage(path, url, key_abi, info.version_name, info.version_code)
             known = info.version_name, info.version_code
         return Release(app_id, known[0], url, tag, version_code=known[1], abi=abi)
 
@@ -283,12 +322,16 @@ class Sources:
 
     def _resolve_url_locked(self, app_id: str, source: UrlSource, url: str, abi: str | None) -> Release:
         state_path = self.cache_dir / "urls.json"
-        state = read_json(state_path)
-        entry = state.get(url) if isinstance(state.get(url), dict) else {}
         key_abi = _key_abi(source.extract, abi)
+        # per ABI with `extract`: each ABI's member has its own version, versionCode and staging file. An entry
+        # kept under the bare URL before that (or one without a versionCode) is unknown here: no conditional
+        # request, so the full download is read again
+        key = _state_key(url, key_abi)
+        state = read_json(state_path)
+        entry = state.get(key) if isinstance(state.get(key), dict) else {}
         path = self._apk_path(url, key_abi)
         headers: dict[str, str] = {}
-        if entry.get("version") and path.exists():
+        if entry.get("version") and "version_code" in entry and path.exists():
             if entry.get("etag"):
                 headers["If-None-Match"] = entry["etag"]
             if entry.get("last_modified"):
@@ -296,21 +339,20 @@ class Sources:
         resp_headers = download(self.client, url, path, source.extract, headers, abi)
         if resp_headers is None:
             _touch(path)  # still current: keep prune_downloads from deleting what the next 304 relies on
-            self._stage(path, url, key_abi, entry["version"])
             code = entry.get("version_code")
-            return Release(
-                app_id, entry["version"], url, None, version_code=code if isinstance(code, int) else None, abi=abi
-            )
+            code = code if isinstance(code, int) and not isinstance(code, bool) else None
+            self._stage(path, url, key_abi, entry["version"], code)
+            return Release(app_id, entry["version"], url, None, version_code=code, abi=abi)
         info = apk_info(path)
         version = info.version_name
-        self._stage(path, url, key_abi, version)
+        self._stage(path, url, key_abi, version, info.version_code)
         entry = {
             "etag": resp_headers.get("ETag"),
             "last_modified": resp_headers.get("Last-Modified"),
             "version": version,
             "version_code": info.version_code,
         }
-        self._remember("urls.json", url, entry)
+        self._remember("urls.json", key, entry)
         return Release(app_id, version, url, None, version_code=info.version_code, abi=abi)
 
 
@@ -329,6 +371,11 @@ def _cache_url(entry: CacheEntry) -> str:
 def _key_abi(extract: str | None, abi: str | None) -> str | None:
     """The ABI a staging file depends on: only an archive member is picked per ABI."""
     return abi if extract else None
+
+
+def _state_key(url: str, abi: str | None) -> str:
+    """Key of `versions.json` / `urls.json`: the URL, plus the ABI when an archive member is picked per ABI."""
+    return f"{url} abi={abi}" if abi else url
 
 
 def _same_source(source: object, url: str) -> bool:
