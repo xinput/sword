@@ -68,3 +68,17 @@ def test_delete_refused_while_run_queued(make_client) -> None:
     assert name in [d.name for d in st.config.devices]
     with st.manager.device_lock(name) as held:
         assert held  # the refusal let go of the lock
+
+
+# -- the flash survives htmx partial requests ---------------------------------------------
+
+
+def test_htmx_partial_does_not_consume_the_flash(make_client) -> None:
+    client = make_client()
+    client.cookies.set("flash", "saved")
+    r = client.get("/devices", headers={"HX-Request": "true"})
+    assert r.status_code == 200 and "saved" not in r.text
+    assert "flash" not in r.headers.get("set-cookie", "")
+    r = client.get("/devices")
+    assert "saved" in r.text
+    assert 'flash=""' in r.headers.get("set-cookie", "")  # the full page shows it once, then it is gone

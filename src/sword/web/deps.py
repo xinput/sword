@@ -195,7 +195,9 @@ def _next_fire(fn: Callable[[], Any]) -> Any:
 
 def render(request: Request, name: str, status_code: int = 200, **ctx: Any) -> Response:
     st = get_state(request)
-    raw = request.cookies.get(FLASH)
+    # only a full page shows (and so consumes) the flash: an htmx partial, e.g. a poll from another tab, would
+    # delete it unseen
+    raw = None if request.headers.get("HX-Request") else request.cookies.get(FLASH)
     ctx.setdefault("nav", nav_for(request.url.path))
     ctx.update(
         next_apply=_next_fire(st.scheduler.next_run),
