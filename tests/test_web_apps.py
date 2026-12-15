@@ -513,8 +513,9 @@ def test_rollback_form_lists_cached_then_history(rb) -> None:
     r = rb.get("/apps/smarttube/rollback")
     assert r.status_code == 200
     t = r.text
-    # cached (matching ABI or universal) first, then uncached history; other-ABI cache hidden
-    assert t.index('value="29.0"') < t.index('value="27.0"') < t.index('value="tag:31.0"')
+    # cached (matching ABI or universal) first, then uncached history; other-ABI cache hidden. A cached GitHub
+    # release goes by its tag, so other-ABI devices fetch their own asset
+    assert t.index('value="tag:29.0"') < t.index('value="27.0"') < t.index('value="tag:31.0"')
     assert "cached" in t and 'value="28.0"' not in t
     assert state(rb).sources.abis == ["arm64-v8a"]
     assert 'name="block" checked' in t.replace("\n", " ") or 'name="block" value="1" checked' in t
@@ -572,7 +573,8 @@ def test_rollback_submit_blocks_then_starts_runs(rb) -> None:
         ("rollback", "Lounge", "manual"),
         ("rollback", "Study", "manual"),
     ]
-    assert reqs[0].rollback.app_id == "smarttube" and reqs[0].rollback.target == "29.0"
+    # the versionName of a cached GitHub release is taken as its tag
+    assert reqs[0].rollback.app_id == "smarttube" and reqs[0].rollback.target == "tag:29.0"
     assert reqs[0].rollback.allow_data_loss is True
 
 
@@ -631,7 +633,7 @@ def test_rollback_form_preselects_with_installed_version_cached(rb) -> None:
     )
     t = rb.get("/apps/smarttube/rollback").text
     assert 'value="30.0"' not in t
-    assert '<input type="radio" name="target" value="29.0" checked' in t
+    assert '<input type="radio" name="target" value="tag:29.0" checked' in t
     assert 'name="device" value="Lounge" checked' in t and 'name="device" value="Study" checked' in t
 
 

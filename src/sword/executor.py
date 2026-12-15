@@ -4,6 +4,7 @@ import dataclasses
 import logging
 import re
 import shlex
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from sword.db import BackupRow, Run, Snapshot, StepRow
 from sword.planner import OTA_PACKAGE, Plan, Step, plan, restore_from_backup, restore_from_profile
 from sword.settings import Settings
 from sword.sources import CACHE_SCHEME, Release, SourceError, Sources
+from sword.sources.models import tag_version
 from sword.state import (
     HOME_CMD,
     DeviceState,
@@ -41,6 +43,8 @@ IME_POLLS = 10
 IME_INTERVAL = 1.0
 # Android's answer to `install -r -d` of an older release build; only this one may lead to an uninstall
 DOWNGRADE_REFUSED = re.compile(r"\bINSTALL_FAILED_VERSION_DOWNGRADE\b")
+# pulling the installed APK to read its signer (rollback with data loss only)
+PULL_TIMEOUT = 300.0
 DOWNGRADE_MESSAGE = "Android refused the downgrade. Retry with 'allow data loss' (app settings and logins are lost)."
 
 log = logging.getLogger(__name__)
@@ -257,13 +261,11 @@ class _Runner:
             try:
                 release = self.sources.resolve(app_id, app, state.abi)
                 if not isinstance(app.source, PlaystoreSource) and release.version in app.skip:
-                    # blocked: an installed app stays where it is (never a downgrade), a missing one gets the
-                    # newest unblocked version; with none the planner warns and adds no step
+                    # blocked: the newest unblocked version instead, for a missing app and an installed one alike
+                    # (an installed blocked version moves on to a newer unblocked build); the planner never
+                    # installs it over a newer installed version. With none it warns and adds no step
                     blocked = dataclasses.replace(release, blocked=True)
-                    if app.package in state.installed:
-                        release = blocked
-                    else:
-                        release = self.sources.resolve_unblocked(app_id, app, state.abi) or blocked
+                    release = self.sources.resolve_unblocked(app_id, app, state.abi) or blocked
                 self.releases[app_id] = release
             except (SourceError, OSError) as e:
                 self.unresolved.add(app_id)
@@ -357,10 +359,19 @@ class _Runner:
         # staging file replaced meanwhile, must not install something the plan never chose
         if release.version is not None and info.version_name != release.version:
             return False, f"APK version {info.version_name} does not match the resolved release {release.version}"
+        if (
+            release.version_code is not None
+            and info.version_code is not None
+            and info.version_code != release.version_code
+        ):
+            # a rebuild under the same versionName: an older build would be "updated" again on every apply
+            return False, (
+                f"APK versionCode {info.version_code} does not match the resolved release "
+                f"{release.version} ({release.version_code})"
+            )
         app = self.config.apps.get(step.target)
         if app is not None and info.version_name in app.skip:
             return False, f"{info.version_name} is blocked; not installing it"
-        self.store(step.target, path, release.url)
         notes = []
         if step.before is not None:
             # an update kills the running app mid-write; SmartTube and others lose their settings that way
@@ -368,7 +379,16 @@ class _Runner:
             if not stop.ok:
                 notes.append(f"force-stop {expected} failed: {_output(stop) or 'no output'}")
         r = self.adb.install(self.serial, path)
+        if r.ok:
+            # only an APK Android accepted goes into the cache: a rejected one (another signer, ...) must never
+            # become a rollback target or the recorded signer of the app
+            self.store(step.target, path, release.url)
         return r.ok, "\n".join([*notes, _output(r)]).strip()
+
+    def stored(self, app_id: str, path: Path, url: str | None) -> None:
+        """`store` for a rollback target that came from a download (a cached target has no URL)."""
+        if url is not None:
+            self.store(app_id, path, url)
 
     def store(self, app_id: str, path: Path, url: str) -> None:
         """Keep a checked APK in the cache; best effort, a failure never fails the step."""
@@ -477,31 +497,86 @@ class _Runner:
             return self.sources.fetch_apk(Release(spec.app_id, None, url, None, abi=self.abi), extract), url
         entry = self.sources.cache.get(spec.app_id, spec.target, self.abi)
         if entry is None:
-            raise SourceError(f"{app.name} {spec.target} is not in the APK cache")
+            # cached for another ABI only (the form lists the first device's cache): the GitHub release of that
+            # version, with the asset for this device's ABI
+            url = self.history_url(spec, app)
+            if url is None:
+                raise SourceError(f"{app.name} {spec.target} is not in the APK cache for {self.abi}")
+            return self.sources.fetch_apk(Release(spec.app_id, spec.target, url, None, abi=self.abi), extract), url
         cache_url = f"{CACHE_SCHEME}{spec.app_id}/{entry.version}/{entry.abi}"
         release = Release(spec.app_id, entry.version, cache_url, None, abi=self.abi)
         return self.sources.fetch_apk(release, extract), None
 
-    def signer_change(self, spec: RollbackSpec, current: str | None, signer: str | None) -> str | None:
+    def history_url(self, spec: RollbackSpec, app: App) -> str | None:
+        """Asset URL for this device's ABI of the GitHub history release of versionName `spec.target`, if any."""
+        if isinstance(app.source, PlaystoreSource) or not hasattr(app.source, "github"):
+            return None
+        try:
+            history = self.sources.history(spec.app_id, app, self.abi)
+        except SourceError as e:
+            log.warning("no release history of %s: %s", spec.app_id, e)
+            return None
+        # the asset's versionName when known, else the tag as one (v1.2.3 -> 1.2.3)
+        for h in history:
+            if (h.version or h.cached_version) == spec.target:
+                return h.url
+        for h in history:
+            if h.version is None and h.cached_version is None and tag_version(h.tag) == spec.target:
+                return h.url
+        return None
+
+    def signer_change(self, spec: RollbackSpec, app: App, current: str | None, signer: str | None) -> str | None:
         """Why the uninstall + install may not go on: the target is signed by someone else than the installed app.
 
         Android's same-signer check only guards an install over the app; after an uninstall nothing does. The
-        installed app's signer is the one recorded in the APK cache (that version, else the app's newest).
+        installed app's signer is the one recorded in the APK cache for exactly the installed version, else the
+        one read from the installed APK on the device. Unknown either way: refused unless a signer change is
+        allowed.
         """
         if spec.allow_signer_change or signer is None:
             return None
         cache = getattr(self.sources, "cache", None)
         try:
-            known = cache.signer(spec.app_id, current) if hasattr(cache, "signer") else None
+            known = cache.signer(spec.app_id, current) if hasattr(cache, "signer") and current is not None else None
         except Exception:
             log.exception("cannot read the recorded signer of %s", spec.app_id)
             known = None
-        if known is None or known == signer:
+        if known is None:
+            known = self.installed_signer(app.package)
+        if known is None:
+            return (
+                f"cannot tell who signed the installed {app.name} {current or ''}".rstrip()
+                + " (not in the APK cache, and its APK cannot be read from the device); refusing to uninstall it "
+                "for an APK that may come from another signer. Allow a signer change to go on anyway."
+            )
+        if known == signer:
             return None
         return (
             f"the APK is signed by a different certificate ({signer[:16]}…) than the installed app ({known[:16]}…); "
             "refusing to uninstall it for an APK from another signer. Allow a signer change to go on anyway."
         )
+
+    def installed_signer(self, pkg: str) -> str | None:
+        """Signer of the APK of `pkg` installed on the device (pulled and read); None when that fails."""
+        r = self.sh("pm", "path", shlex.quote(pkg))
+        if not r.ok:
+            return None
+        paths = [
+            ln.strip().removeprefix("package:") for ln in r.stdout.splitlines() if ln.strip().startswith("package:")
+        ]
+        remote = next((p for p in paths if p.endswith("/base.apk")), paths[0] if paths else None)
+        if not remote:
+            return None
+        try:
+            with tempfile.TemporaryDirectory(prefix="sword-signer-") as tmp:
+                local = Path(tmp) / "base.apk"
+                pulled = self.adb.pull(self.serial, remote, local, timeout=PULL_TIMEOUT)
+                if not pulled.ok or not local.is_file():
+                    return None
+                return self.sources.apk_info(local).signer
+        except (SourceError, OSError) as e:
+            log.warning("cannot read the signer of the installed %s: %s", pkg, e)
+            return None
 
     def rollback_checks(self, spec: RollbackSpec, app: App, state: DeviceState) -> None:
         """Refusals that need the device state; they run before the backup, so nothing is written or changed."""
@@ -576,8 +651,6 @@ class _Runner:
             # a history URL names its version only now; a blocked version is never installed, not even here
             msg = f"{app.name} {info.version_name} is blocked; remove it from the blocked versions to roll back to it"
             raise self.fail_step(step, msg)
-        if url is not None:
-            self.store(spec.app_id, path, url)
         self.event("info", f"{step.id}: start", step.id)
         t0 = self.clock()
         # as for an update: a running app killed mid-write by the install loses its settings
@@ -585,6 +658,7 @@ class _Runner:
         note = "" if stop.ok else f"force-stop {pkg} failed: {_output(stop) or 'no output'}"
         r = self.adb.install(self.serial, path, downgrade=True)
         if r.ok:
+            self.stored(spec.app_id, path, url)
             self.ok_step(step, "\n".join(p for p in (note, _output(r)) if p), self.ms_since(t0))
             return
         out = _output(r) or "install failed"
@@ -593,7 +667,7 @@ class _Runner:
             raise self.fail_step(step, out, self.ms_since(t0))
         if not spec.allow_data_loss:
             raise self.fail_step(step, f"{DOWNGRADE_MESSAGE}\n{out}", self.ms_since(t0), DOWNGRADE_MESSAGE)
-        refused = self.signer_change(spec, current, info.signer)
+        refused = self.signer_change(spec, app, current, info.signer)
         if refused is not None:
             raise self.fail_step(step, f"{refused}\n{out}", self.ms_since(t0), refused)
         # the data-losing path the user allowed: full uninstall, then a plain install
@@ -627,6 +701,7 @@ class _Runner:
             gone = "is now" if u.ok or still is False else "may now be"
             msg = f"{app.name} {gone} uninstalled; the next apply reinstalls the newest unblocked version"
             raise self.fail_step(step, out, ms, msg)
+        self.stored(spec.app_id, path, url)
         self.ok_step(step, out, ms)
 
     def reset_roles(self, app_id: str, state: DeviceState) -> None:
