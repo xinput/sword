@@ -71,6 +71,9 @@ class RunManager:
         # (device, status) of the failures the last scheduled apply summary reported, so the same ones are not
         # sent again every night (in memory: after a restart they are reported once more)
         self._last_scheduled_bad: frozenset[tuple[str, str]] = frozenset()
+        # (device, status) of the failed or partial scheduled checks already reported, so a device that stays in
+        # the same state is not reported again on every drift tick (in memory, like the above)
+        self._last_check_bad: frozenset[tuple[str, str]] = frozenset()
         # devices with a scheduled (non-check) run queued, waiting for the lock or running: the next scheduled
         # run skips them instead of piling up behind the device lock
         self._scheduled: set[str] = set()
@@ -354,13 +357,16 @@ class RunManager:
 
         With `report_failed` (scheduled checks) a check that failed is also reported: it records no drift state,
         so the drift notices alone would say nothing, night after night. So is a partial check (a release that
-        could not be resolved), whose drift status keeps that app's previous entries.
+        could not be resolved), whose drift status keeps that app's previous entries. A device is reported when
+        it enters such a state, not again while it stays in it; a partial-only report is not high priority.
         """
         try:
             results = _finished(futures)
             devices = [device for device, _ in results]
             # a partial check could not resolve some releases: its drift status is incomplete, so say so
             failed = [(d, st) for d, st in results if st in ("failed", "partial")] if report_failed else []
+            if report_failed:
+                failed = self._new_check_failures(devices, failed)
             config = self.get_config()
             notifier = self.notifier_factory(config)
         except Exception:
@@ -376,18 +382,31 @@ class RunManager:
                 except Exception:  # one device's failure must not hold back the others
                     log.exception("drift notification of %s failed", device)
             if failed:
+                any_failed = any(st == "failed" for _, st in failed)
                 try:
                     notifier.send(
-                        f"S.W.O.R.D.: check failed on {len(failed)} device(s)",
+                        f"S.W.O.R.D.: check {'failed' if any_failed else 'incomplete'} on {len(failed)} device(s)",
                         "\n".join(
                             f"{d}: check failed" if st == "failed" else f"{d}: check incomplete (release unknown)"
                             for d, st in failed
                         )
                         + "\nSee Activity for the reason.",
-                        "high",
+                        "high" if any_failed else "default",
                     )
                 except Exception:
                     log.exception("failed-check notification failed")
+
+    def _new_check_failures(self, devices: list[str], failed: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """The (device, status) pairs of `failed` not reported by an earlier scheduled check; remember them.
+
+        A device without a result this time (skipped while busy) keeps its earlier entry, so it is not reported
+        again when its next check fails the same way.
+        """
+        checked = set(devices)
+        with self._guard:
+            last = self._last_check_bad
+            self._last_check_bad = frozenset(failed) | frozenset(p for p in last if p[0] not in checked)
+        return [p for p in failed if p not in last]
 
     # -- event bus ------------------------------------------------------------
 

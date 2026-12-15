@@ -753,3 +753,39 @@ def test_scheduled_apply_skips_device_with_scheduled_run_pending(mk):
     third = m.start_all("apply", "schedule")
     assert len(third) == 2
     drain(sm, third)
+
+
+def _check_notices(spy) -> list[tuple]:
+    return [s for s in spy.sent if s[0].startswith("S.W.O.R.D.: check")]
+
+
+def test_scheduled_check_does_not_repeat_the_same_failure(mk):
+    # the drift check runs every tick: a device stuck partial (release unknown) must not page every time
+    make, fake, spy, sm, _ = mk
+    m = make()
+    fake.gate("a").set()
+    fake.gate("b").set()
+    fake.status = {"a": "partial", "b": "ok"}
+    _settle(m, sm, m.start_all("check", "schedule"))
+    assert _check_notices(spy) == [
+        (
+            "S.W.O.R.D.: check incomplete on 1 device(s)",
+            "a: check incomplete (release unknown)\nSee Activity for the reason.",
+            "default",
+        )
+    ]
+    _settle(m, sm, m.start_all("check", "schedule"))
+    assert len(_check_notices(spy)) == 1  # same state: no repeat
+    fake.status = {"a": "partial", "b": "failed"}
+    _settle(m, sm, m.start_all("check", "schedule"))
+    assert _check_notices(spy)[-1] == (
+        "S.W.O.R.D.: check failed on 1 device(s)",
+        "b: check failed\nSee Activity for the reason.",
+        "high",
+    )  # only the new failure, at high priority
+    fake.status = {"a": "ok", "b": "failed"}
+    _settle(m, sm, m.start_all("check", "schedule"))
+    fake.status = {"a": "partial", "b": "failed"}
+    _settle(m, sm, m.start_all("check", "schedule"))
+    assert _check_notices(spy)[-1][1].startswith("a: check incomplete")  # back after a clean check: reported
+    assert len(_check_notices(spy)) == 3
