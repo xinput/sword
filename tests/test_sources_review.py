@@ -363,5 +363,6 @@ def test_cache_records_version_code_and_signer_and_orders_by_code(tmp_path, monk
     entries = ApkCache(tmp_path / "apk").entries("app")  # read back from index.json
     assert [(e.version, e.version_code, e.signer) for e in entries] == [("2.0-beta", 20, "s1"), ("10.0", 5, None)]
     assert cache.signer("app", "2.0-beta") == "s1"
-    assert cache.signer("app", "10.0") == "s1"  # unsigned or unknown: the app's newest recorded signer
-    assert cache.signer("other") is None
+    assert cache.signer("app", "10.0") is None  # unsigned: never another version's signer
+    assert cache.signer("app", "3.0") is None  # not cached: unknown, not the newest entry's signer
+    assert cache.signer("other", "1.0") is None

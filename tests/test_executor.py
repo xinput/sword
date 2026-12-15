@@ -92,6 +92,9 @@ class StubSources:
         self.unblocked_calls.append(app_id)
         return self.unblocked.get(app_id)
 
+    def history(self, app_id: str, app: App, abi: str) -> list:
+        return []
+
     def store(self, app_id: str, abi: str, path: Path, url: str) -> None:
         if self.store_error is not None:
             raise self.store_error
@@ -900,7 +903,8 @@ def test_apply_keeps_installed_when_latest_blocked(env, tmp_path):
     assert status == "ok"
     assert "install_apk:smarttube" not in steps(env[1])
     assert mutating(adb) == []
-    assert sources.unblocked_calls == []
+    # no unblocked version known: it stays where it is
+    assert sources.unblocked_calls == ["smarttube"]
     assert any(e.level == "warn" and e.message == "SmartTube 29.0 skipped (blocked), staying on 28.5" for e in events)
 
 
@@ -1093,7 +1097,7 @@ def test_rollback_package_mismatch_refused_before_change(env, tmp_path):
     adb = up_to_date_adb()
     status, _ = rollback(env, adb, default_sources(tmp_path), target="27.0")
     assert status == "failed" and mutating(adb) == []
-    assert runs(env[1])[-1].summary == "SmartTube 27.0 is not in the APK cache"
+    assert runs(env[1])[-1].summary == "SmartTube 27.0 is not in the APK cache for arm64-v8a"
 
 
 def test_rollback_backup_before_any_change(env, tmp_path):
@@ -1758,7 +1762,8 @@ def test_rollback_refuses_to_uninstall_for_an_apk_of_another_signer(env, tmp_pat
 
 def test_rollback_signer_change_allowed_or_unknown_goes_on(env, tmp_path):
     apk = tmp_path / APK
-    for recorded, signer, allow in (("a" * 64, "b" * 64, True), (None, "b" * 64, False), ("a" * 64, "a" * 64, False)):
+    # an unknown installed signer is refused now (see test_rollback_refuses_with_the_installed_signer_unknown)
+    for recorded, signer, allow in (("a" * 64, "b" * 64, True), (None, "b" * 64, True), ("a" * 64, "a" * 64, False)):
         adb = up_to_date_adb()
         adb.replies[f"install {SER} {apk} -d"] = DOWNGRADE
         sources = signer_sources(tmp_path, recorded, signer)
