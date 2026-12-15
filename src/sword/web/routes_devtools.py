@@ -5,7 +5,7 @@ import posixpath
 import re
 import secrets
 import shlex
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -26,7 +26,7 @@ from sword.devtools import packages as pk
 from sword.devtools.live import DeviceOffline, audit, open_device
 from sword.web.deps import AppState, ConfigInvalid, get_state, moved, redirect, render, templates
 from sword.web.protection import component_package, profile_roles, protection_reason, snapshot_live
-from sword.web.routes_devices import device_frame
+from sword.web.routes_devices import device_busy, device_frame
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -605,6 +605,38 @@ def file_mkdir(
     return _file_write(st, device, "mkdir", target, folder, lambda adb, ser: fs.mkdir(adb, ser, folder, n))
 
 
+# the most body an upload may send: the file plus room for the boundaries and the small text fields
+UPLOAD_BODY_LIMIT = fs.UPLOAD_LIMIT + 1024**2
+
+
+class _CountedBody:
+    """The request body as one async iterator that counts what it read, so a refusal can drain the rest.
+
+    Answering before the client finished sending makes the server close the connection with the body unread, and
+    browsers then show a connection reset instead of the answer. `drain()` reads and discards the rest, up to
+    UPLOAD_BODY_LIMIT in all.
+    """
+
+    def __init__(self, chunks: AsyncIterator[bytes]):
+        self._chunks = chunks
+        self.read = 0
+
+    def __aiter__(self) -> "_CountedBody":
+        return self
+
+    async def __anext__(self) -> bytes:
+        chunk = await self._chunks.__anext__()
+        self.read += len(chunk)
+        return chunk
+
+    async def drain(self) -> None:
+        try:
+            while self.read <= UPLOAD_BODY_LIMIT:
+                await self.__anext__()
+        except (StopAsyncIteration, ClientDisconnect):
+            pass
+
+
 @router.post("/devices/{name}/files/upload")
 async def file_upload(request: Request, name: str) -> Response:
     """Multipart `file`, `path` (folder), `overwrite`: streamed to <data>/tmp, then pushed under the device lock.
@@ -614,8 +646,10 @@ async def file_upload(request: Request, name: str) -> Response:
     """
     st = get_state(request)
     device = _device(st, name)
-    if device.name in st.manager.active():
-        # refuse before the body arrives: a run would only refuse the push after the whole upload
+    body = _CountedBody(request.stream())
+    if await run_in_threadpool(device_busy, st, device.name):
+        # refuse before storing anything: a run would only refuse the push after the whole upload
+        await body.drain()
         raise HTTPException(409, f"a run is active on {device.name}")
     tmp = st.settings.tmp_dir
     tmp.mkdir(parents=True, exist_ok=True)
@@ -624,16 +658,16 @@ async def file_upload(request: Request, name: str) -> Response:
     try:
         with local.open("xb") as out:
             try:
-                up = await fs.receive_upload(
-                    request.stream(), request.headers.get("content-type", ""), out, fs.UPLOAD_LIMIT
-                )
+                up = await fs.receive_upload(body, request.headers.get("content-type", ""), out, fs.UPLOAD_LIMIT)
             except ClientDisconnect:
                 # the client is gone mid-body: nothing to push and nobody to answer; the temp file goes in `finally`
                 log.info("upload to %s: client disconnected", device.name)
                 return Response(status_code=400)
             except fs.UploadTooLarge:
+                # past the limit there is nothing more to read: the rest of the body is left unread
                 raise HTTPException(413, "the file is larger than 2 GiB") from None
             except ValueError as e:
+                await body.drain()
                 raise HTTPException(400, str(e)) from None
         if up.filename is None:
             raise HTTPException(400, "no file given")
