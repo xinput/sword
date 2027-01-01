@@ -19,7 +19,7 @@ dependencies = [
     "pydantic-settings",
     "pyyaml",
     "httpx",
-    "apscheduler>=3.11,<4",
+    "apscheduler>=3.11.4,<4",
     "pyaxmlparser",
     "python-multipart",
     "packaging",
@@ -33,7 +33,7 @@ dev = [
     "ruff",
     "playwright",
     "pytest-playwright",
-    "httpx2>=2.16.2",
+    "httpx2>=2.18.4",
 ]
 
 [build-system]
